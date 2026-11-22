@@ -351,4 +351,13 @@ describe("sectionItemOps", () => {
     expect(out.applied).toBe(true);
     expect(out.content).not.toContain("Going Outside");
   });
+
+  it("applySectionChanges keeps inline headers inline when body only has trailing newlines", () => {
+    const base = "[Species]: Human\n[Gender]: Female";
+    const updated = applySectionChanges(base, [
+      { header: "Species", body: "Elf\n" },
+    ]);
+    expect(updated).toContain("[Species]: Elf");
+    expect(updated).not.toContain("[Species]\nElf");
+  });
 });

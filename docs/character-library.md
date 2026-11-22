@@ -249,11 +249,12 @@ button:
 ### The conversation
 
 Messages render as markdown (headings, lists, bold, quotes) and carry **Copy**, **Edit** (user
-messages), **Revert & Retry** and **Regenerate** (replies). Editing a user message truncates what
-follows and re-asks only when that message was the last one; Revert & Retry confirms only when
-later messages would be dropped. Sessions persist per character in localStorage for saved
-characters - an unsaved new character keeps its discard warning. Applying proposals writes into the
-editor's draft, so nothing reaches disk until the character is saved.
+messages), **Regenerate** (latest reply), and **Revert & Retry** (earlier replies). Editing a user
+message truncates what follows and re-asks only when that message was the last one; Revert & Retry
+confirms when later messages would be dropped. Sessions persist beside each saved character on disk
+at `data/characters/<slug>/brainstorm/session.json` — an unsaved new character keeps its discard
+warning. Applying proposals writes into the editor's draft, so neither sheet edits nor uncommitted
+applied flags reach disk until the character is saved.
 
 ---
 

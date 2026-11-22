@@ -18,7 +18,9 @@ import {
 import { buildBrainstormSession } from "../src/engine/brainstorm";
 import {
   characterFolderForId,
+  computeStorageBreakdown,
   createCharacterTemplateRecord,
+  deleteCharacterTemplateRecord,
   listCharacterTemplates,
 } from "../src/server/store";
 
@@ -114,5 +116,56 @@ describe("the on-disk brainstorm session", () => {
     // A session stored as a sibling `*.json` would have been read as a record version, failed
     // validation and been quarantined to `.bak` — the subfolder is what keeps that from happening.
     expect(readdirSync(folder).filter((f) => f.endsWith(".bak"))).toEqual([]);
+  });
+
+  it("does not resolve quarantined .bak character folders after deletion", () => {
+    const dir = tempDir();
+    const created = createCharacterTemplateRecord("Quarantine Guard", dir);
+    writeBrainstormSession(created.id, buildBrainstormSession(MESSAGES), dir);
+    expect(characterFolderForId(created.id, dir)).not.toBeNull();
+
+    expect(deleteCharacterTemplateRecord(created.id, dir)).toBe(true);
+
+    // The folder now lives at `<slug>.bak/` — characterFolderForId and session APIs must ignore it.
+    expect(characterFolderForId(created.id, dir)).toBeNull();
+    expect(readBrainstormSession(created.id, dir)).toBeNull();
+    expect(
+      writeBrainstormSession(created.id, buildBrainstormSession(MESSAGES), dir),
+    ).toBeNull();
+  });
+
+  it("counts brainstorm/session.json in storage jsonBytes without inflating versionFilesCount", () => {
+    const dir = tempDir();
+    const empty = tempDir();
+    const created = createCharacterTemplateRecord("Storage Metrics", dir);
+
+    const before = computeStorageBreakdown({
+      charactersDir: dir,
+      playthroughsDir: empty,
+      personasDir: empty,
+      lorebooksDir: empty,
+      imagesDir: empty,
+      settingsDir: empty,
+    });
+    const beforeItem = before.largestCharacters.find((i) =>
+      i.name === "Storage Metrics",
+    )!;
+
+    writeBrainstormSession(created.id, buildBrainstormSession(MESSAGES), dir);
+
+    const after = computeStorageBreakdown({
+      charactersDir: dir,
+      playthroughsDir: empty,
+      personasDir: empty,
+      lorebooksDir: empty,
+      imagesDir: empty,
+      settingsDir: empty,
+    });
+    const afterItem = after.largestCharacters.find((i) =>
+      i.name === "Storage Metrics",
+    )!;
+
+    expect(afterItem.jsonBytes).toBeGreaterThan(beforeItem.jsonBytes);
+    expect(afterItem.versionCount).toBe(beforeItem.versionCount);
   });
 });

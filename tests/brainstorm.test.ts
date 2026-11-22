@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   BRAINSTORM_MESSAGE_LIMIT,
   BRAINSTORM_STORAGE_VERSION,
+  applyAllBrainstormChanges,
+  applyBrainstormField,
+  applyBrainstormSection,
   brainstormHistoryContent,
   brainstormStorageKey,
   buildBrainstormSession,
@@ -11,6 +14,7 @@ import {
   parseBrainstormReply,
   parseBrainstormSession,
   sanitiseTagList,
+  stripUncommittedAppliedChanges,
   toProposal,
   trimBrainstormMessages,
 } from "../src/engine/brainstorm";
@@ -269,8 +273,9 @@ describe("sections the format does not have", () => {
     expect(parsed.newSections).toEqual([]);
   });
 
-  it("does not add a twin of a section the sheet already has", () => {
-    // The hazard the guard was aimed at, handled properly: a near-miss is that section, not a new one.
+  it("does not add a twin of a section the sheet already has and deduplicates canonical matches (last wins)", () => {
+    // The hazard the guard was aimed at, handled properly: a near-miss is that section, not a new one,
+    // and duplicate canonical hits deduplicate cleanly so Apply keys never collide.
     const parsed = parseBrainstormReply(
       blockWith([
         { header: "Likes & Dislikes", body: "- Sunbeams" },
@@ -279,10 +284,9 @@ describe("sections the format does not have", () => {
       ]),
       SECTIONS,
     );
-    expect(parsed.proposedChanges?.sections?.map((s) => s.header)).toEqual([
-      "Likes",
-      "Personality",
-      "Likes",
+    expect(parsed.proposedChanges?.sections).toEqual([
+      { header: "Likes", body: "- Naps" },
+      { header: "Personality", body: "- Warm" },
     ]);
     expect(parsed.newSections).toEqual([]);
     expect(parsed.unmappedHeaders).toEqual([]);
@@ -474,5 +478,144 @@ describe("a session read back from the store", () => {
     expect(session?.messages).toEqual([
       { id: "1", role: "user", content: "hi" },
     ]);
+  });
+});
+
+describe("parser resilience, unicode headers, and pure apply/persistence helpers", () => {
+  it("strips <think> reasoning blocks before reading prose and proposals", () => {
+    const text = [
+      "<think>Let me consider ```json {\"proposedChanges\":{\"name\":\"Wrong\"}} ``` first.</think>",
+      "Updated her likes.",
+      "",
+      "```json",
+      '{"proposedChanges":{"sections":[{"header":"Likes","body":"- oolong tea"}]}}',
+      "```",
+    ].join("\n");
+    const parsed = parseBrainstormReply(text, SECTIONS);
+    expect(parsed.reply).toBe("Updated her likes.");
+    expect(parsed.reply).not.toContain("<think>");
+    expect(parsed.proposedChanges?.name).toBeUndefined();
+    expect(parsed.proposedChanges?.sections).toEqual([
+      { header: "Likes", body: "- oolong tea" },
+    ]);
+  });
+
+  it("repairs raw newlines, escaped apostrophes, and trailing commas inside proposal JSON", () => {
+    const text = [
+      "Here is the revised personality:",
+      "```json",
+      '{ "proposedChanges": { "sections": [ { "header": "Personality", "body": "- She\\\'s 5\'7\\"\n- Calm under pressure" }, ], } }',
+      "```",
+    ].join("\n");
+    const parsed = parseBrainstormReply(text, SECTIONS);
+    expect(parsed.reply).toBe("Here is the revised personality:");
+    expect(parsed.proposedChanges?.sections).toEqual([
+      { header: "Personality", body: "- She's 5'7\"\n- Calm under pressure" },
+    ]);
+  });
+
+  it("recovers a bare fenced proposal block when the model omits the json tag", () => {
+    const text = [
+      "Trimmed her tags.",
+      "```",
+      '{"proposedChanges":{"tags":["elf"]}}',
+      "```",
+    ].join("\n");
+    const parsed = parseBrainstormReply(text, SECTIONS);
+    expect(parsed.reply).toBe("Trimmed her tags.");
+    expect(parsed.proposedChanges?.tags).toEqual(["elf"]);
+    expect(parsed.hadBlock).toBe(true);
+  });
+
+  it("keeps distinct non-ASCII section headers from colliding in fingerprint()", () => {
+    const jpSections = ["性格", "外見"];
+    const { proposal } = toProposal(
+      {
+        sections: [
+          { header: "[外見]", body: "- 黒髪" },
+          { header: "[性格]", body: "- 冷静" },
+        ],
+      },
+      jpSections,
+    );
+    expect(proposal?.sections).toEqual([
+      { header: "外見", body: "- 黒髪" },
+      { header: "性格", body: "- 冷静" },
+    ]);
+  });
+
+  it("preserves explicit empty tags: [] for full-list replacement and clears tags on apply", () => {
+    const { proposal } = toProposal({ tags: [] }, SECTIONS);
+    expect(proposal).toEqual({ tags: [] });
+
+    const base = {
+      name: "Mira",
+      content: "[Likes]\n- Tea",
+      creatorNotes: "Notes",
+      tags: ["elf", "mage"],
+    };
+    expect(applyBrainstormField(base, { tags: ["elf"] }, "tags").tags).toEqual([
+      "elf",
+    ]);
+    expect(applyBrainstormField(base, { tags: [] }, "tags").tags).toEqual([]);
+  });
+
+  it("applyAllBrainstormChanges does not mark skipped sections applied when fullContent replaces the sheet", () => {
+    const base = {
+      name: "Mira",
+      content: "[Likes]\n- Tea",
+      creatorNotes: "",
+      tags: ["old"],
+    };
+    const { form, appliedKeys } = applyAllBrainstormChanges(base, {
+      fullContent: "[Species]: Elf\n\n[Likes]\n- Coffee",
+      sections: [{ header: "Likes", body: "- Ignored" }],
+      tags: ["new"],
+    });
+    expect(form.content).toBe("[Species]: Elf\n\n[Likes]\n- Coffee");
+    expect(form.tags).toEqual(["new"]);
+    expect(appliedKeys.fullContent).toBe(true);
+    expect(appliedKeys.tags).toBe(true);
+    expect(appliedKeys["section:likes"]).toBeUndefined();
+
+    const secUpdated = applyBrainstormSection(base, {
+      header: "Likes",
+      body: "- Matcha",
+    });
+    expect(secUpdated.content).toContain("- Matcha");
+  });
+
+  it("preserves trailing-comma-like sequences inside JSON string literals", () => {
+    const text = [
+      "Kept punctuation intact.",
+      "```json",
+      '{"proposedChanges":{"sections":[{"header":"Personality","body":"Likes syntax like , } and , ] in prose",},],}}',
+      "```",
+    ].join("\n");
+    const parsed = parseBrainstormReply(text, SECTIONS);
+    expect(parsed.reply).toBe("Kept punctuation intact.");
+    expect(parsed.proposedChanges?.sections).toEqual([
+      { header: "Personality", body: "Likes syntax like , } and , ] in prose" },
+    ]);
+  });
+
+  it("stripUncommittedAppliedChanges removes draft applied flags while preserving committed ones", () => {
+    const saved = new Map<string, Record<string, boolean>>([
+      ["m1", { "section:likes": true }],
+    ]);
+    const live: Array<{ id: string; appliedChanges?: Record<string, boolean> }> =
+      [
+        {
+          id: "m1",
+          appliedChanges: { "section:likes": true, tags: true },
+        },
+        {
+          id: "m2",
+          appliedChanges: { name: true },
+        },
+      ];
+    const projected = stripUncommittedAppliedChanges(live, saved);
+    expect(projected[0]?.appliedChanges).toEqual({ "section:likes": true });
+    expect(projected[1]?.appliedChanges).toBeUndefined();
   });
 });

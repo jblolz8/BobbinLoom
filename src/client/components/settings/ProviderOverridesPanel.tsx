@@ -176,6 +176,19 @@ export function ProviderOverridesPanel({
     }
   }
 
+  const isTextOverrideMissing = (id: string) =>
+    registry !== null && !!id && !textConnections.some((t) => t.id === id);
+
+  const textOptionsFor = (selectedId: string) => {
+    if (isTextOverrideMissing(selectedId)) {
+      return [
+        ...textOptions,
+        { value: selectedId, label: `${selectedId} (not found)` },
+      ];
+    }
+    return textOptions;
+  };
+
   function renderOverrideStatusBadge(
     selectedId?: string | null,
     missing = false,
@@ -183,7 +196,7 @@ export function ProviderOverridesPanel({
     if (missing) {
       return (
         <Badge variant="warning" size="xs" leftIcon="AlertTriangle">
-          Writer missing
+          Provider missing
         </Badge>
       );
     }
@@ -243,9 +256,12 @@ export function ProviderOverridesPanel({
                   icon="Sparkles"
                   label="New Story Setup"
                   value={genProviderId}
-                  options={textOptions}
+                  options={textOptionsFor(genProviderId)}
                   ariaLabel="New Story Setup Provider"
-                  badges={renderOverrideStatusBadge(genProviderId)}
+                  badges={renderOverrideStatusBadge(
+                    genProviderId,
+                    isTextOverrideMissing(genProviderId),
+                  )}
                   onChange={(val) => {
                     void setGenerationTextProvider(val || null)
                       .then(setRegistry)
@@ -263,9 +279,12 @@ export function ProviderOverridesPanel({
                   icon="BookOpen"
                   label="Close Chapter & Summary"
                   value={chapterProviderId}
-                  options={textOptions}
+                  options={textOptionsFor(chapterProviderId)}
                   ariaLabel="Close Chapter Provider"
-                  badges={renderOverrideStatusBadge(chapterProviderId)}
+                  badges={renderOverrideStatusBadge(
+                    chapterProviderId,
+                    isTextOverrideMissing(chapterProviderId),
+                  )}
                   onChange={(val) => {
                     void setChapterTextProvider(val || null)
                       .then(setRegistry)
@@ -283,9 +302,12 @@ export function ProviderOverridesPanel({
                   icon="UserPlus"
                   label="Character Creator & NPCs"
                   value={charProviderId}
-                  options={textOptions}
+                  options={textOptionsFor(charProviderId)}
                   ariaLabel="Character Creator Provider"
-                  badges={renderOverrideStatusBadge(charProviderId)}
+                  badges={renderOverrideStatusBadge(
+                    charProviderId,
+                    isTextOverrideMissing(charProviderId),
+                  )}
                   onChange={(val) => {
                     void setCharacterTextProvider(val || null)
                       .then(setRegistry)
@@ -303,9 +325,12 @@ export function ProviderOverridesPanel({
                   icon="Bot"
                   label="AI Brainstorm Assistant"
                   value={brainstormProviderId}
-                  options={textOptions}
+                  options={textOptionsFor(brainstormProviderId)}
                   ariaLabel="AI Brainstorm Assistant Provider"
-                  badges={renderOverrideStatusBadge(brainstormProviderId)}
+                  badges={renderOverrideStatusBadge(
+                    brainstormProviderId,
+                    isTextOverrideMissing(brainstormProviderId),
+                  )}
                   onChange={(val) => {
                     const prev = brainstormProviderId;
                     setBrainstormProviderId(val);
@@ -326,9 +351,12 @@ export function ProviderOverridesPanel({
                   icon="Tag"
                   label="AI Tagging (Playthroughs & Characters)"
                   value={tagProviderId}
-                  options={textOptions}
+                  options={textOptionsFor(tagProviderId)}
                   ariaLabel="AI Tagging Provider"
-                  badges={renderOverrideStatusBadge(tagProviderId)}
+                  badges={renderOverrideStatusBadge(
+                    tagProviderId,
+                    isTextOverrideMissing(tagProviderId),
+                  )}
                   onChange={(val) => {
                     void setTagTextProvider(val || null)
                       .then(setRegistry)

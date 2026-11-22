@@ -44,6 +44,12 @@ import {
   toRevertRequestAnchor,
   type RevertTarget,
 } from "../../engine/chapterRevert";
+import { ApiError } from "../api/client";
+
+function toRawError(e: unknown): string {
+  if (e instanceof ApiError) return e.rawBody || e.message;
+  return e instanceof Error ? e.message : String(e);
+}
 
 const DRAFT_KEY_PREFIX = "bobbinloom_draft_";
 
@@ -618,7 +624,7 @@ export function usePlaythrough() {
         );
         setFailedNotice(null);
       } else {
-        const rawErr = e instanceof Error ? e.message : String(e);
+        const rawErr = toRawError(e);
         setFailedNotice({
           message: isContinue
             ? "Continue failed — nothing was sent."
@@ -643,7 +649,7 @@ export function usePlaythrough() {
   function reportImageFailure(e: unknown, startTime: number, message: string) {
     setFailedNotice({
       message,
-      rawError: e instanceof Error ? e.message : String(e),
+      rawError: toRawError(e),
       durationMs: Math.round(performance.now() - startTime),
     });
   }
@@ -1367,7 +1373,7 @@ export function usePlaythrough() {
       } else {
         setFailedNotice({
           message: "Retry failed — the response is unchanged.",
-          rawError: e instanceof Error ? e.message : String(e),
+          rawError: toRawError(e),
           durationMs,
         });
       }
@@ -1397,7 +1403,7 @@ export function usePlaythrough() {
       setRawInput(null);
       setRawOutput(null);
     } catch (e) {
-      const rawErr = e instanceof Error ? e.message : String(e);
+      const rawErr = toRawError(e);
       setTruncateTarget(null);
       setFailedNotice({
         message: "Delete up to here failed — nothing was changed.",
@@ -1444,7 +1450,7 @@ export function usePlaythrough() {
           /* the meter keeps its last value on failure */
         });
     } catch (e) {
-      const rawErr = e instanceof Error ? e.message : String(e);
+      const rawErr = toRawError(e);
       setRevertTarget(null);
       setFailedNotice({
         message: "Revert failed — nothing was changed.",
@@ -1469,7 +1475,7 @@ export function usePlaythrough() {
       setBranchTarget(null);
       resetTurnState(branched);
     } catch (e) {
-      const rawErr = e instanceof Error ? e.message : String(e);
+      const rawErr = toRawError(e);
       setBranchTarget(null);
       setFailedNotice({
         message: "Branch failed — nothing was changed.",

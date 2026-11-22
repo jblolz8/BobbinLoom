@@ -54,6 +54,7 @@ import {
   dataDir as defaultDataDir,
   imagesDir as defaultImagesDir,
   providerManager,
+  sendAiRouteError,
   settingsDir,
 } from "./helpers";
 import type { ProviderManager } from "../providerManager";
@@ -436,13 +437,7 @@ export const playthroughRoutes: FastifyPluginAsync<
       );
       return { tags };
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (message.includes("abort")) {
-        return reply.code(499).send({ error: "Request aborted" });
-      }
-      return reply
-        .code(502)
-        .send({ error: `Tag suggestion failed: ${message}` });
+      return sendAiRouteError(reply, controller, "Tag suggestion", e);
     }
   });
 

@@ -449,6 +449,39 @@ export function estimateTokens(chars: number, scale = 1): number {
 }
 
 /**
+ * Walks messages from newest backwards, keeping whole messages while they fit
+ * `budgetTokens`. Always keeps at least `minMessages` so the model retains
+ * immediate conversational context even under a tight window.
+ */
+export function selectMessagesForBudget(
+  messages: ReadonlyArray<{ role: PromptMessage["role"]; content: string }>,
+  budgetTokens: number,
+  scale = 1,
+  minMessages = MIN_HISTORY_MESSAGES,
+): { history: PromptMessage[]; droppedChars: number } {
+  const kept: PromptMessage[] = [];
+  let used = 0;
+  let droppedChars = 0;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    const cost =
+      estimateTokens(message.content.length, scale) +
+      PROMPT_MESSAGE_OVERHEAD_TOKENS;
+    if (kept.length >= minMessages && used + cost > budgetTokens) {
+      droppedChars = messages
+        .slice(0, i + 1)
+        .reduce((n, m) => n + m.content.length, 0);
+      break;
+    }
+    kept.push({ role: message.role, content: message.content });
+    used += cost;
+  }
+
+  return { history: kept.reverse(), droppedChars };
+}
+
+/**
  * Walks visible history from the newest message backwards, keeping whole
  * messages while they fit `budgetTokens`. The newest exchange is always kept
  * (MIN_HISTORY_MESSAGES) even if it alone exceeds the budget — dropping it
@@ -460,26 +493,7 @@ export function selectHistory(
   scale = 1,
 ): { history: PromptMessage[]; droppedChars: number } {
   const visible = state.messages.filter((m) => !m.hidden);
-  const kept: PromptMessage[] = [];
-  let used = 0;
-  let droppedChars = 0;
-
-  for (let i = visible.length - 1; i >= 0; i -= 1) {
-    const message = visible[i];
-    const cost =
-      estimateTokens(message.content.length, scale) +
-      PROMPT_MESSAGE_OVERHEAD_TOKENS;
-    if (kept.length >= MIN_HISTORY_MESSAGES && used + cost > budgetTokens) {
-      droppedChars = visible
-        .slice(0, i + 1)
-        .reduce((n, m) => n + m.content.length, 0);
-      break;
-    }
-    kept.push({ role: message.role, content: message.content });
-    used += cost;
-  }
-
-  return { history: kept.reverse(), droppedChars };
+  return selectMessagesForBudget(visible, budgetTokens, scale, MIN_HISTORY_MESSAGES);
 }
 
 /** STORY SO FAR block: the latest meta-summary plus the newest verbatim chapters. */

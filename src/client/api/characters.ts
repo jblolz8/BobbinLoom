@@ -4,7 +4,7 @@ import type {
   ClothingItem,
   Playthrough,
 } from "../../schemas";
-import { request } from "./client";
+import { ApiError, parseApiErrorMessage, request } from "./client";
 import type { BrainstormSession } from "../../engine/brainstorm";
 
 export type CharacterTemplateUpdate = Partial<
@@ -65,7 +65,10 @@ export function getBrainstormSession(
 ): Promise<BrainstormSession | null> {
   return request<BrainstormSession | null>(
     `/api/characters/${characterId}/brainstorm`,
-  ).catch(() => null);
+  ).catch((err: unknown) => {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  });
 }
 
 /** Stores the whole thread. Unusable entries are dropped server-side and the tail is trimmed there, so a
@@ -140,14 +143,10 @@ export async function downloadCharacterExport(
     `/api/characters/${encodeURIComponent(id)}/export?${query.toString()}`,
   );
   if (!res.ok) {
-    let errText = "Failed to export character card.";
-    try {
-      const json = (await res.json()) as { error?: string };
-      if (json.error) errText = json.error;
-    } catch {
-      /* ignore */
-    }
-    throw new Error(errText);
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      parseApiErrorMessage(text, res.status, "Failed to export character card."),
+    );
   }
   const actualFormat = (res.headers.get("X-Export-Format") ||
     options.format) as "webp" | "png" | "json";

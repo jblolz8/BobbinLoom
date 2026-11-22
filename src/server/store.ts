@@ -90,11 +90,13 @@ function quarantineFolder(dir: string): string | null {
   }
 }
 
-/** True if any *.json file in `folder` parses with the given id. */
+/** True if any active *.json file in `folder` parses with the given id. */
 function folderContainsId(folder: string, id: string): boolean {
   let files: string[];
   try {
-    files = readdirSync(folder).filter((f) => f.endsWith(".json"));
+    files = readdirSync(folder).filter(
+      (f) => f.endsWith(".json") && !isBackupEntryName(f) && !isTempEntryName(f),
+    );
   } catch {
     return false;
   }
@@ -104,12 +106,19 @@ function folderContainsId(folder: string, id: string): boolean {
   });
 }
 
-/** Absolute path of the subfolder whose files contain `id` (or null). */
+/** Absolute path of the active subfolder whose files contain `id` (or null).
+ *  Skips quarantined `.bak` / `.bak.<timestamp>` and temp folders so deleted records
+ *  are never resolved back into live APIs. */
 function findFolderContainingId(dir: string, id: string): string | null {
   let folders: string[];
   try {
     folders = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
+      .filter(
+        (e) =>
+          e.isDirectory() &&
+          !isBackupEntryName(e.name) &&
+          !isTempEntryName(e.name),
+      )
       .map((e) => e.name);
   } catch {
     return null;
@@ -713,12 +722,7 @@ export function characterFolderForId(
   id: string,
   dir: string = CHARACTERS_DIR,
 ): string | null {
-  const record = listCharacterTemplates(dir).find((t) => t.id === id);
-  if (!record) return null;
-  return (
-    findFolderContainingId(dir, id) ??
-    characterFolderPath(dir, slugify(displayTitle(record)))
-  );
+  return findFolderContainingId(dir, id);
 }
 
 function characterFilePath(
@@ -3025,7 +3029,7 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
         const lower = file.toLowerCase();
         if (lower.endsWith(".json")) {
           jsonBytes += sz;
-          if (!lower.endsWith(".card.json") && !lower.endsWith("brainstorm.json")) {
+          if (!lower.endsWith(".card.json")) {
             versionFilesCount += 1;
           }
         } else if (
@@ -3038,6 +3042,16 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
         } else {
           jsonBytes += sz;
         }
+      }
+
+      // Include nested brainstorm/session.json without inflating versionFilesCount.
+      try {
+        const sessionStat = statSync(join(folderPath, "brainstorm", "session.json"));
+        if (sessionStat.isFile()) {
+          jsonBytes += sessionStat.size;
+        }
+      } catch {
+        // No brainstorm session file for this character.
       }
 
       const totalFolderBytes = jsonBytes + imageBytes;

@@ -9,6 +9,7 @@ import {
 } from "../appSettingsStore";
 import { createProviderManager } from "../providerManager";
 import { atomicWriteJson } from "../persistence";
+import { TimeoutError } from "../provider/openaiClient";
 
 export { loadAppSettings, saveAppSettings, saveViewPreferences };
 
@@ -83,4 +84,25 @@ export function abortOnClientDisconnect(reply: FastifyReply): AbortController {
     if (!reply.raw.writableEnded) controller.abort();
   });
   return controller;
+}
+
+/**
+ * Unified error reply mapper for AI routes: distinguishes true client disconnects
+ * (`controller.signal.aborted` → 499) from upstream LLM timeouts (`TimeoutError` → 504)
+ * and general provider failures (502).
+ */
+export function sendAiRouteError(
+  reply: FastifyReply,
+  controller: AbortController,
+  actionLabel: string,
+  error: unknown,
+) {
+  if (controller.signal.aborted) {
+    return reply.code(499).send({ error: "Request aborted" });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof TimeoutError) {
+    return reply.code(504).send({ error: `${actionLabel} timed out: ${message}` });
+  }
+  return reply.code(502).send({ error: `${actionLabel} failed: ${message}` });
 }

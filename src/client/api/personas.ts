@@ -1,5 +1,5 @@
 import type { ExportFormat } from "../../schemas";
-import { request } from "./client";
+import { parseApiErrorMessage, request } from "./client";
 
 export type Persona = {
   id: string;
@@ -108,14 +108,10 @@ export async function downloadPersonaExport(
     `/api/personas/${encodeURIComponent(id)}/export?format=${encodeURIComponent(format)}`,
   );
   if (!res.ok) {
-    let errText = "Failed to export persona.";
-    try {
-      const json = (await res.json()) as { error?: string };
-      if (json.error) errText = json.error;
-    } catch {
-      /* ignore */
-    }
-    throw new Error(errText);
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      parseApiErrorMessage(text, res.status, "Failed to export persona."),
+    );
   }
   const actualFormat = (res.headers.get("X-Export-Format") ||
     format) as ExportFormat;

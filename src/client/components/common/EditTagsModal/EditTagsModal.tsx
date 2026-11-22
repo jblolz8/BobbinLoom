@@ -301,11 +301,14 @@ export function EditTagsModal({
       // Default selection: all new additions + confirmed existing tags checked; suggested removals unchecked
       setStagedSelectedSet(new Set([...added, ...kept]));
     } catch (e) {
-      if (controller.signal.aborted) return;
-      const msg = e instanceof Error ? e.message : String(e);
-      if (!msg.toLowerCase().includes("abort")) {
-        setAiError(msg);
+      if (
+        controller.signal.aborted ||
+        (e instanceof DOMException && e.name === "AbortError")
+      ) {
+        return;
       }
+      const msg = e instanceof Error ? e.message : String(e);
+      setAiError(msg);
     } finally {
       if (abortControllerRef.current === controller) {
         setAiLoading(false);

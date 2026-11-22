@@ -1,92 +1,10 @@
-/**
- * Escape raw control characters (U+0000–U+001F) that appear inside double-quoted
- * string literals, and drop backslashes before characters that are not valid JSON
- * escapes (models habitually emit `\'` for apostrophes — invalid JSON). Strict JSON
- * forbids both; some models emit them in prose fields (character sheets, summaries)
- * despite valid examples. The scanner tracks in-string and escape state so valid
- * sequences like \\n or \\" are never double-escaped, and control chars only used
- * as whitespace between tokens are left untouched.
- */
-export function repairRawControlChars(text: string): string {
-  const VALID_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t", "u"]);
+import {
+  parseStrictOrRepaired,
+  repairRawControlChars,
+  stripThinkBlocks,
+} from "../../engine/jsonRepair";
 
-  let out = "";
-  let inString = false;
-  let escaped = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const code = ch.charCodeAt(0);
-
-    if (!inString) {
-      out += ch;
-      if (ch === '"') inString = true;
-      continue;
-    }
-
-    if (escaped) {
-      escaped = false;
-      if (code < 0x20) {
-        out += escapeControlChar(code);
-        continue;
-      }
-      if (VALID_ESCAPES.has(ch)) {
-        out += "\\" + ch;
-      } else {
-        out += ch;
-      }
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (ch === '"') {
-      out += ch;
-      inString = false;
-      continue;
-    }
-    if (code < 0x20) {
-      out += escapeControlChar(code);
-      continue;
-    }
-
-    out += ch;
-  }
-
-  return out;
-}
-
-function escapeControlChar(code: number): string {
-  switch (code) {
-    case 0x08:
-      return "\\b";
-    case 0x09:
-      return "\\t";
-    case 0x0a:
-      return "\\n";
-    case 0x0c:
-      return "\\f";
-    case 0x0d:
-      return "\\r";
-    default:
-      return "\\u" + code.toString(16).padStart(4, "0");
-  }
-}
-
-export function parseStrictOrRepaired(text: string): unknown | null {
-  try {
-    return JSON.parse(text);
-  } catch {
-    const repaired = repairRawControlChars(text);
-    if (repaired === text) return null;
-    try {
-      return JSON.parse(repaired);
-    } catch {
-      return null;
-    }
-  }
-}
+export { parseStrictOrRepaired, repairRawControlChars, stripThinkBlocks };
 
 export function extractJsonPayload(content: string): unknown | null {
   const trimmed = content.trim();

@@ -216,10 +216,11 @@ export function applySectionChanges(
     );
     const isInline = inlineHeaders.has(normHeader);
 
+    const trimmedBody = change.body.trim();
     const newSec: ContentSection = {
       header: trimmedHeader,
-      body: change.body.trim(),
-      inline: isInline && !change.body.includes("\n"),
+      body: trimmedBody,
+      inline: isInline && !trimmedBody.includes("\n"),
     };
 
     if (existingIdx >= 0) {

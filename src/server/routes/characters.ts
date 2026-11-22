@@ -47,9 +47,11 @@ import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
   loadAppSettings,
-  providerManager,
-  settingsDir,
+  providerManager as defaultProviderManager,
+  sendAiRouteError,
+  settingsDir as defaultSettingsDir,
 } from "./helpers";
+import type { ProviderManager } from "../providerManager";
 import type { CharacterFormat } from "../../schemas";
 
 const UpdateCharacterBody = z.object({
@@ -105,12 +107,18 @@ const EditCharacterBody = z.object({
 
 export type CharacterRoutesOptions = {
   dataDir?: string;
+  charactersDir?: string;
+  settingsDir?: string;
+  providerManager?: Pick<ProviderManager, "getProvider" | "getTagProvider">;
 };
 
 export const characterRoutes: FastifyPluginAsync<
   CharacterRoutesOptions
 > = async (app, options = {}) => {
   const dataDir = options.dataDir ?? defaultDataDir;
+  const charactersDir = options.charactersDir;
+  const settingsDir = options.settingsDir ?? defaultSettingsDir;
+  const providerManager = options.providerManager ?? defaultProviderManager;
   app.get("/api/characters", async () => {
     return listCharacterTemplates();
   });
@@ -356,8 +364,8 @@ export const characterRoutes: FastifyPluginAsync<
     }
 
     if (body.action === "generate") {
+      const controller = abortOnClientDisconnect(reply);
       try {
-        const controller = abortOnClientDisconnect(reply);
         const provider = providerManager.getProvider(body.providerId);
         const result = await convertCardGenerate(
           provider,
@@ -375,11 +383,7 @@ export const characterRoutes: FastifyPluginAsync<
           record: template,
         };
       } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        if (message.includes("abort")) {
-          return reply.code(499).send({ error: "Request aborted" });
-        }
-        return reply.code(502).send({ error: `Conversion failed: ${message}` });
+        return sendAiRouteError(reply, controller, "Conversion", e);
       }
     }
 
@@ -424,8 +428,8 @@ export const characterRoutes: FastifyPluginAsync<
     }
 
     if (body.action === "generate") {
+      const controller = abortOnClientDisconnect(reply);
       try {
-        const controller = abortOnClientDisconnect(reply);
         const provider = providerManager.getProvider(body.providerId);
         const format = resolveCharacterFormat(
           body.format as CharacterFormat | undefined,
@@ -440,11 +444,7 @@ export const characterRoutes: FastifyPluginAsync<
         );
         return { content, originalContent: template.content, record: template };
       } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        if (message.includes("abort")) {
-          return reply.code(499).send({ error: "Request aborted" });
-        }
-        return reply.code(502).send({ error: `Reformat failed: ${message}` });
+        return sendAiRouteError(reply, controller, "Reformat", e);
       }
     }
 
@@ -486,13 +486,7 @@ export const characterRoutes: FastifyPluginAsync<
       );
       return { tags };
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (message.includes("abort")) {
-        return reply.code(499).send({ error: "Request aborted" });
-      }
-      return reply
-        .code(502)
-        .send({ error: `Tag suggestion failed: ${message}` });
+      return sendAiRouteError(reply, controller, "Tag suggestion", e);
     }
   });
 
@@ -525,7 +519,7 @@ export const characterRoutes: FastifyPluginAsync<
   // thread is empty" the same way, and a 404 keeps the file's absence honest.
   app.get("/api/characters/:id/brainstorm", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const session = readBrainstormSession(params.id);
+    const session = readBrainstormSession(params.id, charactersDir);
     if (!session)
       return reply.code(404).send({ error: "No brainstorm session" });
     return session;
@@ -543,6 +537,7 @@ export const characterRoutes: FastifyPluginAsync<
     const saved = writeBrainstormSession(
       params.id,
       buildBrainstormSession(body.messages),
+      charactersDir,
     );
     if (!saved) return reply.code(404).send({ error: "Character not found" });
     return saved;
@@ -550,7 +545,7 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.delete("/api/characters/:id/brainstorm", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    deleteBrainstormSession(params.id);
+    deleteBrainstormSession(params.id, charactersDir);
     return { ok: true };
   });
 
@@ -577,13 +572,7 @@ export const characterRoutes: FastifyPluginAsync<
       );
       return result;
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (message.includes("abort")) {
-        return reply.code(499).send({ error: "Request aborted" });
-      }
-      return reply
-        .code(502)
-        .send({ error: `Brainstorming failed: ${message}` });
+      return sendAiRouteError(reply, controller, "Brainstorming", e);
     }
   });
 

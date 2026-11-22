@@ -2,6 +2,15 @@ import type { ResolvedProviderConfig } from "../providerConfig";
 
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
+export class TimeoutError extends Error {
+  readonly timeoutMs: number;
+  constructor(timeoutMs: number) {
+    super(`Provider request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    this.name = "TimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 export function linkExternalAbort(
   external: AbortSignal | undefined,
   internal: AbortController,
@@ -23,11 +32,13 @@ export async function requestOnce(
   path: string = "/chat/completions",
   signal?: AbortSignal,
 ): Promise<Response> {
+  const timeoutMs = config.timeoutMs ?? 60_000;
   const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(),
-    config.timeoutMs ?? 60_000,
-  );
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const unlink = linkExternalAbort(signal, controller);
 
   try {
@@ -40,6 +51,11 @@ export async function requestOnce(
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+  } catch (error) {
+    if (timedOut && !signal?.aborted) {
+      throw new TimeoutError(timeoutMs);
+    }
+    throw error;
   } finally {
     clearTimeout(timeout);
     unlink();
@@ -131,7 +147,14 @@ export async function requestWithRetry(
       }
     } catch (error) {
       lastError = error;
-      if (attempt === maxRetries || jsonFallbackTried || signal?.aborted) break;
+      if (
+        attempt === maxRetries ||
+        jsonFallbackTried ||
+        signal?.aborted ||
+        error instanceof TimeoutError
+      ) {
+        break;
+      }
     }
 
     attempt += 1;

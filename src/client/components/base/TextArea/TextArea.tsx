@@ -1,6 +1,8 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   type ReactNode,
   type TextareaHTMLAttributes,
@@ -9,6 +11,9 @@ import { Badge } from "../Badge/Badge";
 import { TooltipIcon } from "../Tooltip/Tooltip";
 import "../TextInput/TextInput.css";
 import "./TextArea.css";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 export type TextAreaVariant = "default" | "filled" | "ghost";
 export type TextAreaSize = "sm" | "md" | "lg";
@@ -89,38 +94,44 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(
       else if (forwardedRef) forwardedRef.current = node;
     };
 
-    // Resize on mount AND on every value change (handles paste, imports, clear).
-    useEffect(() => {
+    const adjustHeight = useCallback(() => {
       if (!autoGrow) return;
       const el = measureRef.current;
       if (!el) return;
 
-      const adjustHeight = () => {
-        // Remember the CSS `rows`-based height as the floor once visible so an empty
-        // field doesn't collapse smaller than its baseline.
-        if (
-          (baselineRef.current === null || baselineRef.current <= 0) &&
-          el.clientHeight > 0
-        ) {
-          baselineRef.current = el.clientHeight;
-        }
+      // Remember the CSS `rows`-based height as the floor once visible so an empty
+      // field doesn't collapse smaller than its baseline.
+      if (
+        (baselineRef.current === null || baselineRef.current <= 0) &&
+        el.clientHeight > 0
+      ) {
+        baselineRef.current = el.clientHeight;
+      }
 
-        el.style.height = "auto";
-        const content = el.scrollHeight;
-        const grown = baselineRef.current
-          ? Math.max(content, baselineRef.current)
-          : content;
-        const capped = autoGrowMax ? Math.min(grown, autoGrowMax) : grown;
-        el.style.height = `${capped}px`;
-        // Flip to scroll only once content passes the cap (keeps layout stable).
-        el.style.overflowY =
-          autoGrowMax && content > autoGrowMax ? "auto" : "hidden";
-      };
+      el.style.height = "auto";
+      const content = el.scrollHeight;
+      const grown = baselineRef.current
+        ? Math.max(content, baselineRef.current)
+        : content;
+      const capped = autoGrowMax ? Math.min(grown, autoGrowMax) : grown;
+      el.style.height = `${capped}px`;
+      // Flip to scroll only once content passes the cap (keeps layout stable).
+      el.style.overflowY =
+        autoGrowMax && content > autoGrowMax ? "auto" : "hidden";
+    }, [autoGrow, autoGrowMax]);
 
+    // Resize on mount AND on every value change (handles paste, imports, clear).
+    useIsomorphicLayoutEffect(() => {
+      if (!autoGrow) return;
       adjustHeight();
+    }, [autoGrow, adjustHeight, value]);
+
+    // Register viewport resize listener once per autoGrow/cap config (never churned per keystroke).
+    useEffect(() => {
+      if (!autoGrow) return;
       window.addEventListener("resize", adjustHeight);
       return () => window.removeEventListener("resize", adjustHeight);
-    }, [autoGrow, autoGrowMax, value]);
+    }, [autoGrow, adjustHeight]);
 
     return (
       <label

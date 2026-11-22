@@ -27,6 +27,8 @@ export interface StackProps extends HTMLAttributes<HTMLElement> {
   /** Pushes the stack to the bottom of a flex column (`margin-top: auto`). */
   pushBottom?: boolean;
   sticky?: boolean;
+  /** Sticky right-hand aside pane on wide containers; collapses to static bounded height below `md` (820px) and clamps inside modals. */
+  stickyAside?: boolean;
   dimmed?: boolean;
   scrollable?: StackScrollableSize;
   /** Collapses a row Stack into a vertical column below the specified viewport breakpoint (`sm` = 680px, `md` = 820px). */
@@ -54,6 +56,7 @@ export const Stack = forwardRef<HTMLElement, StackProps>(function Stack(
     fullHeight = false,
     pushBottom = false,
     sticky = false,
+    stickyAside = false,
     dimmed = false,
     scrollable = false,
     stackBelow,
@@ -79,6 +82,7 @@ export const Stack = forwardRef<HTMLElement, StackProps>(function Stack(
     fullHeight ? "base-stack--full-height" : "",
     pushBottom ? "base-stack--push-bottom" : "",
     sticky ? "base-stack--sticky" : "",
+    stickyAside ? "base-stack--sticky-aside" : "",
     dimmed ? "base-stack--dimmed" : "",
     scrollable ? "base-stack--scrollable" : "",
     typeof scrollable === "string" ? `base-stack--scrollable-${scrollable}` : "",

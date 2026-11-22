@@ -47,6 +47,7 @@ export function BrainstormSettingsModal({
   onClose,
 }: BrainstormSettingsModalProps) {
   const [connections, setConnections] = useState<ProviderConnection[]>([]);
+  const [connectionsLoaded, setConnectionsLoaded] = useState(false);
   const [activeTextProviderId, setActiveTextProviderId] = useState("");
 
   useEffect(() => {
@@ -60,9 +61,10 @@ export function BrainstormSettingsModal({
           ),
         );
         setActiveTextProviderId(registry.activeTextProviderId ?? "");
+        setConnectionsLoaded(true);
       })
       .catch(() => {
-        /* No registry to read: the select simply offers the active connection. */
+        if (!cancelled) setConnectionsLoaded(true);
       });
     return () => {
       cancelled = true;
@@ -79,8 +81,10 @@ export function BrainstormSettingsModal({
         connection.id === activeTextProviderId ? " (active)" : ""
       }`,
     }));
-    // A stored choice whose connection is gone stays selectable so it can be re-pointed.
+    // A stored choice whose connection is gone stays selectable so it can be re-pointed,
+    // gated on `connectionsLoaded` so we never flash `(not found)` while loading.
     if (
+      connectionsLoaded &&
       providerId &&
       !connections.some((connection) => connection.id === providerId)
     ) {
@@ -90,7 +94,7 @@ export function BrainstormSettingsModal({
       ? `Active connection (${activeConnection.label})`
       : "Active connection";
     return [{ value: "", label: defaultLabel }, ...rows];
-  }, [connections, activeTextProviderId, providerId]);
+  }, [connections, connectionsLoaded, activeTextProviderId, providerId]);
 
   return (
     <Modal

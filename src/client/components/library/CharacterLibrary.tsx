@@ -128,6 +128,8 @@ function CharacterLibraryInner({
   const [templates, setTemplates] = useState<CharacterTemplate[]>([]);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editorSessionKey, setEditorSessionKey] = useState(0);
+  const editorUnsavedGuardRef = useRef<(() => boolean) | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [search, setSearchState] = useState(LIBRARY_PREFERENCE_DEFAULTS.search);
 
@@ -504,6 +506,7 @@ function CharacterLibraryInner({
 
   function openCreate() {
     setEditingId(null);
+    setEditorSessionKey((k) => k + 1);
     setEditorOpen(true);
     setStatus(null);
     setConvertedSuccess(null);
@@ -511,6 +514,7 @@ function CharacterLibraryInner({
 
   function openEdit(t: CharacterTemplate) {
     setEditingId(t.id);
+    setEditorSessionKey((k) => k + 1);
     setEditorOpen(true);
     setStatus(null);
     setConvertedSuccess(null);
@@ -519,7 +523,15 @@ function CharacterLibraryInner({
   function closeEditor() {
     setEditorOpen(false);
     setEditingId(null);
+    setEditorSessionKey((k) => k + 1);
     setStatus(null);
+  }
+
+  function handleDialogClose() {
+    if (editorOpen && editorUnsavedGuardRef.current?.()) {
+      return;
+    }
+    onClose?.();
   }
 
   function requestOpenEdit(template: CharacterTemplate) {
@@ -749,10 +761,7 @@ function CharacterLibraryInner({
     } catch (e) {
       if (
         controller.signal.aborted ||
-        (e instanceof Error &&
-          (e.name === "AbortError" ||
-            e.message.includes("aborted") ||
-            e.message.includes("cancelled")))
+        (e instanceof DOMException && e.name === "AbortError")
       ) {
         return;
       }
@@ -801,10 +810,7 @@ function CharacterLibraryInner({
     } catch (e) {
       if (
         controller.signal.aborted ||
-        (e instanceof Error &&
-          (e.name === "AbortError" ||
-            e.message.includes("aborted") ||
-            e.message.includes("cancelled")))
+        (e instanceof DOMException && e.name === "AbortError")
       ) {
         return;
       }
@@ -899,6 +905,7 @@ function CharacterLibraryInner({
       const result = await reformatCharacterGenerate(editingId, {
         format: targetFormat,
         providerId: convertProviderId || undefined,
+        currentContent: currentContent?.trim() ? currentContent : undefined,
         signal: controller.signal,
       });
       setDiffData((prev) =>
@@ -914,10 +921,7 @@ function CharacterLibraryInner({
     } catch (e) {
       if (
         controller.signal.aborted ||
-        (e instanceof Error &&
-          (e.name === "AbortError" ||
-            e.message.includes("aborted") ||
-            e.message.includes("cancelled")))
+        (e instanceof DOMException && e.name === "AbortError")
       ) {
         return;
       }
@@ -963,10 +967,7 @@ function CharacterLibraryInner({
     } catch (e) {
       if (
         controller.signal.aborted ||
-        (e instanceof Error &&
-          (e.name === "AbortError" ||
-            e.message.includes("aborted") ||
-            e.message.includes("cancelled")))
+        (e instanceof DOMException && e.name === "AbortError")
       ) {
         return;
       }
@@ -1362,6 +1363,7 @@ function CharacterLibraryInner({
 
       {editorOpen ? (
         <CharacterEditor
+          key={editorSessionKey}
           template={
             editingId
               ? (templates.find((t) => t.id === editingId) ?? null)
@@ -1390,6 +1392,7 @@ function CharacterLibraryInner({
             setTemplates(await listCharacters());
           }}
           onClose={closeEditor}
+          unsavedGuardRef={editorUnsavedGuardRef}
         />
       ) : (
         <Stack direction="row" align="start" gap="lg" fullWidth stackBelow="md">
@@ -2340,7 +2343,7 @@ function CharacterLibraryInner({
     return (
       <Modal
         open
-        onClose={() => onClose?.()}
+        onClose={handleDialogClose}
         size="wide"
         fullScreenMobile
         ariaLabel="Character Library"
@@ -2376,7 +2379,7 @@ function CharacterLibraryInner({
                 </>
               ) : null}
               {onClose ? (
-                <Button variant="secondary" size="sm" onClick={onClose}>
+                <Button variant="secondary" size="sm" onClick={handleDialogClose}>
                   Close
                 </Button>
               ) : null}

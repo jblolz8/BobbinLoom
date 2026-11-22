@@ -35,8 +35,15 @@ import {
   completionValidator,
   extractJsonPayload,
   repairRawControlChars,
+  stripThinkBlocks,
 } from "./provider/patchParser";
-import { assembleTurnPrompt, renderModules } from "./provider/promptBuilder";
+import {
+  assembleTurnPrompt,
+  CONTEXT_SAFETY_RESERVE,
+  estimateTokens,
+  renderModules,
+  selectMessagesForBudget,
+} from "./provider/promptBuilder";
 import { requestWithRetry } from "./provider/openaiClient";
 
 export {
@@ -67,9 +74,7 @@ export function extractSheetContentFromOutput(
   rawContent: string,
 ): string | null {
   if (!rawContent || !rawContent.trim()) return null;
-  const cleaned = rawContent
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .trim();
+  const cleaned = stripThinkBlocks(rawContent);
   if (!cleaned) return null;
 
   const extracted = extractJsonPayload(cleaned);
@@ -1259,16 +1264,34 @@ export class OpenAICompatibleProvider {
       ...contextParts,
     ].join("\n");
 
-    const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
-
-    for (const msg of input.chatHistory) {
-      if (msg.content) {
-        messages.push({ role: msg.role, content: msg.content });
-      }
+    const maxTokens = this.config.maxTokens || 2048;
+    const contextWindow = this.config.contextWindow ?? 65536;
+    const fixedTokens =
+      estimateTokens(systemPrompt.length) +
+      estimateTokens(input.userMessage.length) +
+      maxTokens +
+      CONTEXT_SAFETY_RESERVE;
+    const historyBudget = Math.max(0, contextWindow - fixedTokens);
+    const { history } = selectMessagesForBudget(
+      input.chatHistory.filter((m) => Boolean(m.content)),
+      historyBudget,
+      1,
+      2,
+    );
+    // Strict OpenAI/Anthropic/Jinja templates reject conversations starting with `assistant` after `system`.
+    const trimmedHistory = [...history];
+    while (
+      trimmedHistory.length > 0 &&
+      trimmedHistory[0]?.role === "assistant"
+    ) {
+      trimmedHistory.shift();
     }
-    messages.push({ role: "user", content: input.userMessage });
 
-    const maxTokens = Math.max(4000, this.config.maxTokens || 4000);
+    const messages: ChatMessage[] = [
+      { role: "system", content: systemPrompt },
+      ...trimmedHistory,
+      { role: "user", content: input.userMessage },
+    ];
 
     const body: Record<string, unknown> = {
       model: this.config.model,
@@ -1285,17 +1308,28 @@ export class OpenAICompatibleProvider {
       signal,
     );
     const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        finish_reason?: string | null;
+        message?: { content?: string };
+      }>;
     };
-    const rawContent = payload.choices?.[0]?.message?.content?.trim() ?? "";
+    const choice = payload.choices?.[0];
+    const rawContent = choice?.message?.content?.trim() ?? "";
+    const finishReason = choice?.finish_reason ?? null;
     const parsed = parseBrainstormReply(
       rawContent,
       fmt.sections.map((section) => section.name),
       { allowNewSections: input.allowNewSections },
     );
 
+    let reply = parsed.reply || "No response received from the model.";
+    if (finishReason === "length" && !parsed.proposedChanges) {
+      reply +=
+        "\n\n*(Response reached the model's max token limit and may have been truncated. Increase Max Tokens in Provider Settings or ask for fewer sections at once.)*";
+    }
+
     return {
-      reply: parsed.reply || "No response received from the model.",
+      reply,
       proposedChanges: parsed.proposedChanges,
       unmappedHeaders: parsed.unmappedHeaders,
       newSections: parsed.newSections,
@@ -1580,9 +1614,7 @@ export function parseTagsFromModelOutput(rawContent: string): string[] {
     }
   }
 
-  const cleanContent = rawContent
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
-    .trim();
+  const cleanContent = stripThinkBlocks(rawContent);
   if (cleanContent) {
     const parsed = parseTagsFromCleanString(cleanContent);
     if (parsed.length > 0) return parsed;

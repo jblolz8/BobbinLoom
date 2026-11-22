@@ -1,37 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import type { CharacterFormat, CharacterTemplate } from "../../../../../schemas";
 import {
-  brainstormCharacter,
-  clearBrainstormSession,
   createCharacter,
   deleteCharacterProfileAvatar,
-  getBrainstormSession,
-  getBrainstormSettings,
   getCharacterAvatarUrl,
   restoreOriginalCharacterAvatar,
-  saveBrainstormSession,
-  setBrainstormSettings,
   suggestCharacterTags,
   updateCharacter,
   uploadCharacterAvatar,
-  type CharacterBrainstormResult,
   type CharacterTemplateUpdate,
   type Preset,
-  type ProposedSectionChange,
 } from "../../../../api";
-import {
-  brainstormHistoryContent,
-  brainstormStorageKey,
-  decodeLegacyBrainstormSession,
-  isBrainstormMessage,
-  trimBrainstormMessages,
-} from "../../../../../engine/brainstorm";
+import { useCharacterBrainstorm } from "../../../../hooks/useCharacterBrainstorm";
 import { displayTitle } from "../../../../../engine/characterCards";
 import { isFormatAligned } from "../../../../../engine/characterFormat";
-import {
-  CHARACTER_SHEET_EXAMPLE,
-  applySectionChanges,
-} from "../../../../../engine/characterSections";
+import { CHARACTER_SHEET_EXAMPLE } from "../../../../../engine/characterSections";
 import {
   sortTags,
   type TagTaxonomyConfig,
@@ -62,11 +52,7 @@ import {
   type EditTagsAiContextOption,
 } from "../../../common";
 import { BrainstormSettingsModal } from "./BrainstormSettingsModal";
-import {
-  CharacterBrainstormPanel,
-  type BrainstormApplyableField,
-  type BrainstormChatMessage,
-} from "./CharacterBrainstormPanel";
+import { CharacterBrainstormPanel } from "./CharacterBrainstormPanel";
 
 export type CharacterForm = {
   name: string;
@@ -263,6 +249,8 @@ export type CharacterEditorProps = {
   onTemplateUpdated: (updated: CharacterTemplate) => void;
   onSaved: (savedId: string) => Promise<void>;
   onClose: () => void;
+  /** Optional ref populated with a guard callback for parent dialog close actions; returns `true` when unsaved-work confirmation intercepted the close. */
+  unsavedGuardRef?: MutableRefObject<(() => boolean) | null>;
 };
 
 export function CharacterEditor({
@@ -281,6 +269,7 @@ export function CharacterEditor({
   onTemplateUpdated,
   onSaved,
   onClose,
+  unsavedGuardRef,
 }: CharacterEditorProps) {
   const editingId = template?.id ?? null;
   const editingIsCcv2 = template?.format === "ccv2";
@@ -296,12 +285,16 @@ export function CharacterEditor({
   const [viewTab, setViewTab] = useState<"bl" | "original" | "both">("bl");
   const [discardConfirm, setDiscardConfirm] = useState<boolean>(false);
 
-  // Sync form when switching to a different character or when an external conversion/reformat updates the template
+  // Sync form when an external conversion or reformat updates the same character template.
+  // Preserves any unrelated dirty draft fields (`form[k] !== initialForm[k]`) when updating content.
   const lastSyncedSignatureRef = useRef<string>(
     template
       ? `${template.id}:${template.version}:${template.format}:${template.content}:${template.creator ?? ""}:${template.cardVersion ?? ""}`
       : "new",
   );
+  const initialFormRef = useRef<CharacterForm>(initialForm);
+  initialFormRef.current = initialForm;
+
   useEffect(() => {
     const nextSig = template
       ? `${template.id}:${template.version}:${template.format}:${template.content}:${template.creator ?? ""}:${template.cardVersion ?? ""}`
@@ -312,10 +305,35 @@ export function CharacterEditor({
 
     if (template) {
       const next = templateToCharacterForm(template);
-      setForm(next);
-      setInitialForm(next);
-      setViewTab("bl");
-      if (prevId !== template.id) {
+      if (prevId === template.id) {
+        // Same character externally updated (e.g. reformat/convert): adopt new content/format
+        // while preserving any unrelated dirty draft edits.
+        const prevInit = initialFormRef.current;
+        setForm((prev) => ({
+          name: prev.name !== prevInit.name ? prev.name : next.name,
+          title: prev.title !== prevInit.title ? prev.title : next.title,
+          creator: prev.creator !== prevInit.creator ? prev.creator : next.creator,
+          cardVersion:
+            prev.cardVersion !== prevInit.cardVersion
+              ? prev.cardVersion
+              : next.cardVersion,
+          creatorNotes:
+            prev.creatorNotes !== prevInit.creatorNotes
+              ? prev.creatorNotes
+              : next.creatorNotes,
+          content: next.content,
+          tags:
+            prev.tags.length !== prevInit.tags.length ||
+            prev.tags.some((t, i) => t !== prevInit.tags[i])
+              ? prev.tags
+              : next.tags,
+        }));
+        setInitialForm(next);
+        setViewTab("bl");
+      } else {
+        setForm(next);
+        setInitialForm(next);
+        setViewTab("bl");
         setStatus(initialStatus);
       }
     } else {
@@ -327,8 +345,9 @@ export function CharacterEditor({
     }
   }, [template, initialStatus]);
 
-  // ── AI Brainstorming State ──
+  // ── AI Brainstorming State & Lifecycle ──
   const [aiBrainstormOpen, setAiBrainstormOpen] = useState(false);
+  const formPaneRef = useRef<HTMLElement | null>(null);
   const brainstormPaneRef = useRef<HTMLElement | null>(null);
   const prevAiBrainstormOpenRef = useRef(aiBrainstormOpen);
 
@@ -336,105 +355,65 @@ export function CharacterEditor({
     const wasOpen = prevAiBrainstormOpenRef.current;
     prevAiBrainstormOpenRef.current = aiBrainstormOpen;
     if (!wasOpen && aiBrainstormOpen && typeof window !== "undefined") {
-      const isMobileStacked =
-        window.matchMedia?.("(max-width: 820px)").matches ||
-        window.innerWidth <= 820;
-      if (isMobileStacked) {
-        requestAnimationFrame(() => {
-          brainstormPaneRef.current?.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
-          });
-        });
-      }
+      requestAnimationFrame(() => {
+        const paneEl = brainstormPaneRef.current;
+        const formEl = formPaneRef.current;
+        if (!paneEl || !formEl) return;
+        // Detect actual stacked flex layout directly (works identically in page & modal containers).
+        const isStacked =
+          paneEl.getBoundingClientRect().top >
+          formEl.getBoundingClientRect().top + 40;
+        if (isStacked) {
+          paneEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
     }
   }, [aiBrainstormOpen]);
-  const [aiMessages, setAiMessages] = useState<BrainstormChatMessage[]>([]);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [includeOriginalCcv2, setIncludeOriginalCcv2] = useState(false);
-  const [brainstormProviderId, setBrainstormProviderId] = useState<
-    string | null
-  >(null);
-  const [brainstormAllowNewSections, setBrainstormAllowNewSections] =
-    useState(true);
-  const [brainstormSettingsOpen, setBrainstormSettingsOpen] = useState(false);
-  const [brainstormSettingsError, setBrainstormSettingsError] = useState<
-    string | null
-  >(null);
-  const [revertRetryTarget, setRevertRetryTarget] = useState<{
-    id: string;
-    drops: number;
-  } | null>(null);
-  const aiAbortControllerRef = useRef<AbortController | null>(null);
+
+  const {
+    aiMessages,
+    aiLoading,
+    loadingStartedAt,
+    aiError,
+    restoredDraft,
+    includeOriginalCcv2,
+    brainstormProviderId,
+    brainstormAllowNewSections,
+    brainstormSettingsOpen,
+    brainstormSettingsError,
+    revertRetryTarget,
+    setRevertRetryTarget,
+    commitSession,
+    handleCancelBrainstorm,
+    handleSendBrainstormMessage,
+    handleEditBrainstormMessage,
+    handleRevertAndRetryBrainstorm,
+    handleRegenerateBrainstorm,
+    performRevertRetry,
+    handleApplySection,
+    handleApplyBrainstormField,
+    handleApplyAllProposed,
+    handleClearBrainstormChat,
+    handleOpenBrainstormSettings,
+    handleCloseBrainstormSettings,
+    handleToggleIncludeOriginalCard,
+    handleToggleAllowNewSections,
+    handleBrainstormProviderChange,
+  } = useCharacterBrainstorm({
+    editingId,
+    template,
+    form,
+    setForm,
+    targetFormat,
+    taxonomyConfig,
+  });
+
+  const handleCloseBrainstormPanel = useCallback(() => {
+    setAiBrainstormOpen(false);
+  }, []);
 
   // ── Edit Tags Modal State ──
   const [editTagsModalOpen, setEditTagsModalOpen] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    getBrainstormSettings()
-      .then((settings) => {
-        if (cancelled) return;
-        setIncludeOriginalCcv2(settings.includeOriginalCard);
-        setBrainstormProviderId(settings.textProviderId);
-        setBrainstormAllowNewSections(settings.allowNewSections);
-      })
-      .catch(() => {
-        /* Defaults apply when settings cannot be read. */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!editingId) {
-      setAiMessages([]);
-      return;
-    }
-    let cancelled = false;
-    const key = brainstormStorageKey(editingId);
-    const legacy = (
-      decodeLegacyBrainstormSession(window.localStorage.getItem(key)) ?? []
-    ).filter(isBrainstormMessage) as BrainstormChatMessage[];
-    void (async () => {
-      const fromServer = await getBrainstormSession(editingId);
-      if (cancelled) return;
-      if (fromServer && fromServer.messages.length > 0) {
-        setAiMessages(fromServer.messages as BrainstormChatMessage[]);
-      } else if (legacy.length > 0) {
-        setAiMessages(legacy);
-        persistBrainstormSession(legacy, editingId);
-      } else {
-        setAiMessages([]);
-      }
-      try {
-        window.localStorage.removeItem(key);
-      } catch {
-        /* Ignore storage errors. */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [editingId]);
-
-  useEffect(() => {
-    return () => {
-      aiAbortControllerRef.current?.abort();
-    };
-  }, []);
-
-  function persistBrainstormSession(
-    messages: BrainstormChatMessage[],
-    id = editingId,
-  ) {
-    if (!id) return;
-    void saveBrainstormSession(id, trimBrainstormMessages(messages)).catch(
-      () => {},
-    );
-  }
 
   const isFormDirty = useMemo(() => {
     if (form.name !== initialForm.name) return true;
@@ -452,13 +431,26 @@ export function CharacterEditor({
 
   const hasUnsavedWork = isFormDirty || (!editingId && aiMessages.length > 0);
 
-  function handleCancelBrainstorm() {
-    if (aiAbortControllerRef.current) {
-      aiAbortControllerRef.current.abort();
-      aiAbortControllerRef.current = null;
-    }
-    setAiLoading(false);
-  }
+  const formatAligned = useMemo(
+    () => isFormatAligned(form.content, targetFormat),
+    [form.content, targetFormat],
+  );
+
+  useEffect(() => {
+    if (!unsavedGuardRef) return;
+    unsavedGuardRef.current = () => {
+      if (hasUnsavedWork) {
+        setDiscardConfirm(true);
+        return true;
+      }
+      setEditTagsModalOpen(false);
+      handleCancelBrainstorm();
+      return false;
+    };
+    return () => {
+      unsavedGuardRef.current = null;
+    };
+  }, [unsavedGuardRef, hasUnsavedWork, handleCancelBrainstorm]);
 
   function handleCancelClick() {
     if (hasUnsavedWork) {
@@ -468,335 +460,6 @@ export function CharacterEditor({
       handleCancelBrainstorm();
       onClose();
     }
-  }
-
-  async function runBrainstormTurn(
-    history: BrainstormChatMessage[],
-    userMessage: BrainstormChatMessage,
-  ) {
-    if (aiAbortControllerRef.current) {
-      aiAbortControllerRef.current.abort();
-    }
-    const controller = new AbortController();
-    aiAbortControllerRef.current = controller;
-
-    const nextHistory = [...history, userMessage];
-    setAiMessages(nextHistory);
-    persistBrainstormSession(nextHistory);
-    setAiLoading(true);
-    setAiError(null);
-
-    try {
-      const res = await brainstormCharacter(
-        {
-          character: {
-            name: form.name,
-            content: form.content,
-            creatorNotes: form.creatorNotes,
-            tags: form.tags,
-            ccv2Content: template?.ccv2Content,
-          },
-          chatHistory: history.map((m) => ({
-            role: m.role,
-            content: brainstormHistoryContent(m),
-          })),
-          userMessage: userMessage.content,
-          includeOriginalCard: includeOriginalCcv2,
-          allowNewSections: brainstormAllowNewSections,
-          ...(brainstormProviderId ? { providerId: brainstormProviderId } : {}),
-          format: targetFormat,
-        },
-        { signal: controller.signal },
-      );
-
-      const assistantMsg: BrainstormChatMessage = {
-        id: crypto.randomUUID(),
-        role: "assistant",
-        content: res.reply,
-        proposedChanges: res.proposedChanges,
-        unmappedHeaders: res.unmappedHeaders,
-        newSections: res.newSections,
-        model: res.model,
-        appliedChanges: {},
-      };
-
-      const settled = [...nextHistory, assistantMsg];
-      setAiMessages(settled);
-      persistBrainstormSession(settled);
-    } catch (e) {
-      if (
-        (e instanceof Error &&
-          (e.name === "AbortError" ||
-            e.message.includes("abort") ||
-            e.message.includes("cancelled"))) ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-      setAiError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (aiAbortControllerRef.current === controller) {
-        setAiLoading(false);
-        aiAbortControllerRef.current = null;
-      }
-    }
-  }
-
-  function handleSendBrainstormMessage(userText: string) {
-    return runBrainstormTurn(aiMessages, {
-      id: crypto.randomUUID(),
-      role: "user",
-      content: userText,
-    });
-  }
-
-  function questionBefore(messageId: string) {
-    const index = aiMessages.findIndex((m) => m.id === messageId);
-    if (index <= 0) return null;
-    for (let i = index - 1; i >= 0; i -= 1) {
-      const candidate = aiMessages[i];
-      if (candidate?.role === "user") {
-        return { history: aiMessages.slice(0, i), question: candidate };
-      }
-    }
-    return null;
-  }
-
-  function performRevertRetry(messageId: string) {
-    const found = questionBefore(messageId);
-    if (!found) return;
-    void runBrainstormTurn(found.history, found.question);
-  }
-
-  function handleRegenerateBrainstorm(messageId: string) {
-    performRevertRetry(messageId);
-  }
-
-  function handleRevertAndRetryBrainstorm(messageId: string) {
-    const index = aiMessages.findIndex((m) => m.id === messageId);
-    const drops = index === -1 ? 0 : aiMessages.length - (index + 1);
-    if (drops > 0) {
-      setRevertRetryTarget({ id: messageId, drops });
-      return;
-    }
-    performRevertRetry(messageId);
-  }
-
-  function handleEditBrainstormMessage(messageId: string, text: string) {
-    const index = aiMessages.findIndex((m) => m.id === messageId);
-    if (index === -1) return;
-    const edited: BrainstormChatMessage = {
-      ...aiMessages[index]!,
-      content: text,
-    };
-    const kept = [...aiMessages.slice(0, index), edited];
-    setAiMessages(kept);
-    persistBrainstormSession(kept);
-    if (index === aiMessages.length - 1) {
-      void runBrainstormTurn(aiMessages.slice(0, index), edited);
-    }
-  }
-
-  function handleToggleIncludeOriginalCard(include: boolean) {
-    setIncludeOriginalCcv2(include);
-    setBrainstormSettingsError(null);
-    setBrainstormSettings({ includeOriginalCard: include }).catch(
-      (error: unknown) => {
-        setIncludeOriginalCcv2(!include);
-        setBrainstormSettingsError(
-          error instanceof Error
-            ? error.message
-            : "Could not save that preference",
-        );
-      },
-    );
-  }
-
-  function handleToggleAllowNewSections(allow: boolean) {
-    setBrainstormAllowNewSections(allow);
-    setBrainstormSettingsError(null);
-    setBrainstormSettings({ allowNewSections: allow }).catch(
-      (error: unknown) => {
-        setBrainstormAllowNewSections(!allow);
-        setBrainstormSettingsError(
-          error instanceof Error
-            ? error.message
-            : "Could not save that preference",
-        );
-      },
-    );
-  }
-
-  function handleBrainstormProviderChange(id: string | null) {
-    const previous = brainstormProviderId;
-    setBrainstormProviderId(id);
-    setBrainstormSettingsError(null);
-    setBrainstormSettings({ textProviderId: id }).catch((error: unknown) => {
-      setBrainstormProviderId(previous);
-      setBrainstormSettingsError(
-        error instanceof Error
-          ? error.message
-          : "Could not save that connection",
-      );
-    });
-  }
-
-  const formatSectionOpts = useMemo(
-    () => ({
-      order: targetFormat.sections.map((s) => s.name),
-      inlineHeaders: targetFormat.sections
-        .filter((s) => s.inline)
-        .map((s) => s.name),
-    }),
-    [targetFormat],
-  );
-
-  function handleApplySection(
-    section: ProposedSectionChange,
-    messageId: string,
-  ) {
-    const updatedContent = applySectionChanges(
-      form.content,
-      [section],
-      formatSectionOpts,
-    );
-    setForm((f) => ({ ...f, content: updatedContent }));
-
-    const next = aiMessages.map((msg) =>
-      msg.id === messageId
-        ? {
-            ...msg,
-            appliedChanges: {
-              ...msg.appliedChanges,
-              [`section:${section.header.toLowerCase()}`]: true,
-            },
-          }
-        : msg,
-    );
-    setAiMessages(next);
-    persistBrainstormSession(next);
-  }
-
-  function handleApplyBrainstormField(
-    field: BrainstormApplyableField,
-    proposed: NonNullable<CharacterBrainstormResult["proposedChanges"]>,
-    messageId: string,
-  ) {
-    setForm((f) => {
-      if (field === "name" && proposed.name) {
-        return { ...f, name: proposed.name };
-      }
-      if (field === "creatorNotes" && proposed.creatorNotes !== undefined) {
-        return { ...f, creatorNotes: proposed.creatorNotes };
-      }
-      if (field === "fullContent" && proposed.fullContent) {
-        return { ...f, content: proposed.fullContent };
-      }
-      if (field === "tags" && proposed.tags && proposed.tags.length > 0) {
-        const tagSet = new Set(f.tags.map((t) => t.toLowerCase()));
-        const merged = [...f.tags];
-        for (const t of proposed.tags) {
-          if (!tagSet.has(t.toLowerCase())) {
-            tagSet.add(t.toLowerCase());
-            merged.push(t);
-          }
-        }
-        return { ...f, tags: sortTags(merged, taxonomyConfig) };
-      }
-      return f;
-    });
-
-    const next = aiMessages.map((msg) =>
-      msg.id === messageId
-        ? {
-            ...msg,
-            appliedChanges: {
-              ...msg.appliedChanges,
-              [field]: true,
-            },
-          }
-        : msg,
-    );
-    setAiMessages(next);
-    persistBrainstormSession(next);
-  }
-
-  function handleApplyAllProposed(
-    proposed: CharacterBrainstormResult["proposedChanges"],
-    messageId: string,
-  ) {
-    if (!proposed) return;
-
-    setForm((f) => {
-      let content = f.content;
-      if (proposed.fullContent) {
-        content = proposed.fullContent;
-      } else if (proposed.sections && proposed.sections.length > 0) {
-        content = applySectionChanges(
-          content,
-          proposed.sections,
-          formatSectionOpts,
-        );
-      }
-
-      let tags = f.tags;
-      if (proposed.tags && proposed.tags.length > 0) {
-        const tagSet = new Set(f.tags.map((t) => t.toLowerCase()));
-        const merged = [...f.tags];
-        for (const t of proposed.tags) {
-          if (!tagSet.has(t.toLowerCase())) {
-            tagSet.add(t.toLowerCase());
-            merged.push(t);
-          }
-        }
-        tags = sortTags(merged, taxonomyConfig);
-      }
-
-      return {
-        ...f,
-        content,
-        tags,
-        ...(proposed.creatorNotes
-          ? { creatorNotes: proposed.creatorNotes }
-          : {}),
-        ...(proposed.name ? { name: proposed.name } : {}),
-      };
-    });
-
-    const next = aiMessages.map((msg) =>
-      msg.id === messageId
-        ? {
-            ...msg,
-            appliedChanges: {
-              ...msg.appliedChanges,
-              all: true,
-              ...(proposed.name ? { name: true } : {}),
-              ...(proposed.tags && proposed.tags.length > 0
-                ? { tags: true }
-                : {}),
-              ...(proposed.creatorNotes ? { creatorNotes: true } : {}),
-              ...(proposed.fullContent ? { fullContent: true } : {}),
-              ...(proposed.sections
-                ? Object.fromEntries(
-                    proposed.sections.map((s) => [
-                      `section:${s.header.toLowerCase()}`,
-                      true,
-                    ]),
-                  )
-                : {}),
-            },
-          }
-        : msg,
-    );
-    setAiMessages(next);
-    persistBrainstormSession(next);
-  }
-
-  function handleClearBrainstormChat() {
-    setAiMessages([]);
-    setAiError(null);
-    if (!editingId) return;
-    void clearBrainstormSession(editingId).catch(() => {});
   }
 
   async function handleSave() {
@@ -821,6 +484,7 @@ export function CharacterEditor({
             : update,
         );
         savedId = editingId;
+        await commitSession(savedId);
         setStatus(`"${effectiveLabel}" saved successfully.`);
       } else {
         const created = await createCharacter(form.name, update.title);
@@ -833,7 +497,8 @@ export function CharacterEditor({
           tags: canonicalTags,
         });
         savedId = created.id;
-        persistBrainstormSession(aiMessages, created.id);
+        // Await brainstorm session commit BEFORE onSaved updates editingId, avoiding GET/PUT wipe race.
+        await commitSession(created.id);
         setStatus(`"${effectiveLabel}" created and saved successfully.`);
       }
       const nextForm = {
@@ -934,9 +599,7 @@ export function CharacterEditor({
                   />
                 ) : null}
 
-                {!editingIsCcv2 &&
-                editingId &&
-                !isFormatAligned(form.content, targetFormat) ? (
+                {!editingIsCcv2 && editingId && !formatAligned ? (
                   <Button
                     type="button"
                     variant="ai"
@@ -1033,11 +696,11 @@ export function CharacterEditor({
           stackBelow="md"
         >
           <Stack
+            ref={formPaneRef}
             direction="column"
             align="stretch"
             gap="md"
             flex1
-            fullWidth
           >
             <CharacterPortraitDrawer
               entityId={template?.id}
@@ -1482,21 +1145,15 @@ export function CharacterEditor({
             <Stack
               ref={brainstormPaneRef}
               direction="column"
-              flex1
-              fullWidth
-              style={{
-                position: "sticky",
-                top: "1rem",
-                height: "calc(100vh - 120px)",
-                maxHeight: "calc(100vh - 120px)",
-              }}
+              align="stretch"
+              stickyAside
             >
               <CharacterBrainstormPanel
                 characterName={form.name}
                 hasOriginalCcv2={Boolean(template?.ccv2Content)}
                 includeOriginalCcv2={includeOriginalCcv2}
                 taxonomyConfig={taxonomyConfig}
-                onOpenSettings={() => setBrainstormSettingsOpen(true)}
+                onOpenSettings={handleOpenBrainstormSettings}
                 messages={aiMessages}
                 onSendMessage={handleSendBrainstormMessage}
                 onEditMessage={handleEditBrainstormMessage}
@@ -1506,8 +1163,10 @@ export function CharacterEditor({
                 onApplyField={handleApplyBrainstormField}
                 onApplyAll={handleApplyAllProposed}
                 onClearChat={handleClearBrainstormChat}
-                onClose={() => setAiBrainstormOpen(false)}
+                onClose={handleCloseBrainstormPanel}
                 loading={aiLoading}
+                loadingStartedAt={loadingStartedAt}
+                restoredDraft={restoredDraft}
                 error={aiError}
                 onCancel={handleCancelBrainstorm}
               />
@@ -1685,10 +1344,7 @@ export function CharacterEditor({
           onToggleIncludeOriginalCard={handleToggleIncludeOriginalCard}
           onToggleAllowNewSections={handleToggleAllowNewSections}
           onProviderChange={handleBrainstormProviderChange}
-          onClose={() => {
-            setBrainstormSettingsOpen(false);
-            setBrainstormSettingsError(null);
-          }}
+          onClose={handleCloseBrainstormSettings}
         />
       ) : null}
 

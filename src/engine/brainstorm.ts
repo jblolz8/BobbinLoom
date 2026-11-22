@@ -7,6 +7,9 @@
  * proposals vanished or the raw JSON was shown to the reader as chat.
  */
 
+import { applySectionChanges } from "./characterSections";
+import { parseStrictOrRepaired, stripThinkBlocks } from "./jsonRepair";
+
 export type ProposedSection = {
   header: string;
   body: string;
@@ -48,6 +51,18 @@ export type BrainstormChatMessageLike = {
   content: string;
 };
 
+/** Full client/session brainstorm chat message shared across engine, hooks, and UI. */
+export type BrainstormChatMessage = BrainstormChatMessageLike & {
+  proposedChanges?: BrainstormProposal;
+  /** Headers the model proposed that this sheet has no section for; dropped from the card. */
+  unmappedHeaders?: string[];
+  /** Headers kept as additions, so the card can mark them as new sections. */
+  newSections?: string[];
+  /** Who wrote it, since the connection is a choice. */
+  model?: string;
+  appliedChanges?: Record<string, boolean>;
+};
+
 /**
  * The old envelope: the whole reply is one JSON object with `reply` and `proposedChanges`.
  *
@@ -60,12 +75,7 @@ function readEnvelope(
   options: ProposalOptions = {},
 ): ParsedBrainstormReply | null {
   if (!text.startsWith("{")) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const parsed = parseStrictOrRepaired(text);
   if (!parsed || typeof parsed !== "object") return null;
   const obj = parsed as Record<string, unknown>;
   if (!("reply" in obj) && !("proposedChanges" in obj) && !("message" in obj))
@@ -91,7 +101,7 @@ function readEnvelope(
 export function findJsonBlocks(
   text: string,
 ): Array<{ start: number; end: number; body: string }> {
-  const pattern = /```[ \t]*json[ \t]*\r?\n([\s\S]*?)```/gi;
+  const pattern = /```[ \t]*json[ \t]*(?:\r?\n|(?=\{))([\s\S]*?)```/gi;
   const blocks: Array<{ start: number; end: number; body: string }> = [];
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
@@ -104,6 +114,44 @@ export function findJsonBlocks(
   return blocks;
 }
 
+/**
+ * Fallback for models that omit the `json` info-string on a fenced proposal block
+ * (e.g. ```` ```\n{ "proposedChanges": ... }\n``` ````). Only matches bare fences whose
+ * parsed object carries proposal keys, so ordinary code examples stay untouched.
+ */
+function findBareProposalBlocks(
+  text: string,
+): Array<{ start: number; end: number; body: string }> {
+  const pattern = /```[ \t]*\r?\n([\s\S]*?)```/g;
+  const blocks: Array<{ start: number; end: number; body: string }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const body = (match[1] ?? "").trim();
+    if (!body.startsWith("{")) continue;
+    const parsed = parseStrictOrRepaired(body);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const obj = parsed as Record<string, unknown>;
+    const inner =
+      obj.proposedChanges && typeof obj.proposedChanges === "object"
+        ? (obj.proposedChanges as Record<string, unknown>)
+        : obj;
+    if (
+      "proposedChanges" in obj ||
+      "sections" in inner ||
+      "tags" in inner ||
+      "creatorNotes" in inner ||
+      "fullContent" in inner
+    ) {
+      blocks.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        body,
+      });
+    }
+  }
+  return blocks;
+}
+
 function normaliseHeader(header: string): string {
   return header
     .replace(/^\[|\]$/g, "")
@@ -112,9 +160,9 @@ function normaliseHeader(header: string): string {
     .replace(/\s+/g, " ");
 }
 
-/** Letters and digits only, so "Likes & Dislikes" and "likes" are comparable. */
+/** Letters and digits only (Unicode-aware), so "Likes & Dislikes" and "likes" compare cleanly without collapsing non-ASCII headers. */
 function fingerprint(header: string): string {
-  return normaliseHeader(header).replace(/[^a-z0-9]/g, "");
+  return normaliseHeader(header).replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 /**
@@ -132,7 +180,11 @@ function matchCanonicalName(
   const proposed = normaliseHeader(header);
   const wanted = fingerprint(header);
   for (const name of sectionNames) {
-    if (fingerprint(name) === wanted) return name;
+    if (wanted) {
+      if (fingerprint(name) === wanted) return name;
+    } else if (normaliseHeader(name) === proposed) {
+      return name;
+    }
   }
   for (const name of sectionNames) {
     const canonical = normaliseHeader(name);
@@ -183,8 +235,21 @@ export function toProposal(
 
   const known = new Set(sectionNames.map(normaliseHeader));
   const sections: ProposedSection[] = [];
+  const sectionIdxByNorm = new Map<string, number>();
   const unmapped: string[] = [];
   const added: string[] = [];
+  const addedSet = new Set<string>();
+
+  const upsertSection = (header: string, body: string) => {
+    const key = normaliseHeader(header);
+    const existing = sectionIdxByNorm.get(key);
+    if (existing !== undefined) {
+      sections[existing] = { header, body };
+    } else {
+      sectionIdxByNorm.set(key, sections.length);
+      sections.push({ header, body });
+    }
+  };
 
   if (Array.isArray(inner.sections)) {
     for (const entry of inner.sections) {
@@ -205,19 +270,23 @@ export function toProposal(
           ? matchCanonicalName(proposed, sectionNames)
           : null;
       if (canonical) {
-        sections.push({ header: canonical, body });
+        upsertSection(canonical, body);
         continue;
       }
       if (known.size > 0 && !known.has(normaliseHeader(proposed))) {
         if (allowNewSections) {
-          added.push(proposed);
-          sections.push({ header: proposed, body });
+          const normKey = normaliseHeader(proposed);
+          if (!addedSet.has(normKey)) {
+            addedSet.add(normKey);
+            added.push(proposed);
+          }
+          upsertSection(proposed, body);
         } else {
           unmapped.push(proposed);
         }
         continue;
       }
-      sections.push({ header: proposed, body });
+      upsertSection(proposed, body);
     }
   }
 
@@ -239,7 +308,7 @@ export function toProposal(
 
   const proposal: BrainstormProposal = {
     ...(sections.length > 0 ? { sections } : {}),
-    ...(tags && tags.length > 0 ? { tags } : {}),
+    ...(tags !== undefined ? { tags } : {}),
     ...(creatorNotes ? { creatorNotes } : {}),
     ...(name ? { name } : {}),
     ...(fullContent ? { fullContent } : {}),
@@ -265,8 +334,10 @@ export function parseBrainstormReply(
   sectionNames: string[] = [],
   options: ProposalOptions = {},
 ): ParsedBrainstormReply {
-  const trimmed = text.trim();
-  const blocks = findJsonBlocks(trimmed);
+  const trimmed = stripThinkBlocks(text);
+  const jsonBlocks = findJsonBlocks(trimmed);
+  const blocks =
+    jsonBlocks.length > 0 ? jsonBlocks : findBareProposalBlocks(trimmed);
   if (blocks.length === 0) {
     // A model that still answers with the old whole-JSON envelope gets read rather than shown: the
     // tolerance costs nothing, and the alternative is a wall of JSON in the chat.
@@ -281,14 +352,9 @@ export function parseBrainstormReply(
   }
 
   const last = blocks[blocks.length - 1]!;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(last.body);
-  } catch {
-    parsed = undefined;
-  }
+  const parsed = parseStrictOrRepaired(last.body);
   const { proposal, unmapped, added } =
-    parsed === undefined
+    parsed === null
       ? { proposal: undefined, unmapped: [], added: [] }
       : toProposal(parsed, sectionNames, options);
 
@@ -443,4 +509,149 @@ export function decodeLegacyBrainstormSession(
   } catch {
     return null;
   }
+}
+
+// ── pure draft-apply & persistence projection helpers ──
+
+export type BrainstormFormSlice = {
+  name: string;
+  content: string;
+  creatorNotes: string;
+  tags: string[];
+};
+
+export type BrainstormApplyOptions = {
+  sectionOrder?: readonly string[];
+  inlineHeaders?: readonly string[];
+  sortTags?: (tags: string[]) => string[];
+};
+
+export type BrainstormFieldKey = "name" | "creatorNotes" | "tags" | "fullContent";
+
+/** Canonical key stored in `appliedChanges` for a proposed section edit. */
+export function brainstormSectionAppliedKey(header: string): string {
+  return `section:${header.toLowerCase()}`;
+}
+
+/**
+ * Derive the exact `appliedChanges` keys that `applyAllBrainstormChanges` will apply
+ * for a given proposal without touching or re-parsing the sheet content.
+ */
+export function collectAppliedProposalKeys(
+  proposed: BrainstormProposal,
+): Record<string, boolean> {
+  const appliedKeys: Record<string, boolean> = {};
+  if (proposed.fullContent) {
+    appliedKeys.fullContent = true;
+  } else if (proposed.sections && proposed.sections.length > 0) {
+    for (const sec of proposed.sections) {
+      appliedKeys[brainstormSectionAppliedKey(sec.header)] = true;
+    }
+  }
+  if (proposed.name) {
+    appliedKeys.name = true;
+  }
+  if (proposed.creatorNotes !== undefined) {
+    appliedKeys.creatorNotes = true;
+  }
+  if (Array.isArray(proposed.tags)) {
+    appliedKeys.tags = true;
+  }
+  return appliedKeys;
+}
+
+export function applyBrainstormSection<T extends Pick<BrainstormFormSlice, "content">>(
+  form: T,
+  section: ProposedSection,
+  opts: Pick<BrainstormApplyOptions, "sectionOrder" | "inlineHeaders"> = {},
+): T {
+  const updatedContent = applySectionChanges(form.content, [section], {
+    order: opts.sectionOrder,
+    inlineHeaders: opts.inlineHeaders,
+  });
+  return { ...form, content: updatedContent };
+}
+
+/**
+ * Apply one non-section proposed field onto a draft form.
+ * `tags` uses full-replacement semantics (including `[]` to clear) matching the brainstorm prompt contract.
+ */
+export function applyBrainstormField<T extends BrainstormFormSlice>(
+  form: T,
+  proposed: BrainstormProposal,
+  field: BrainstormFieldKey,
+  opts: Pick<BrainstormApplyOptions, "sortTags"> = {},
+): T {
+  if (field === "name" && proposed.name) {
+    return { ...form, name: proposed.name };
+  }
+  if (field === "creatorNotes" && proposed.creatorNotes !== undefined) {
+    return { ...form, creatorNotes: proposed.creatorNotes };
+  }
+  if (field === "tags" && Array.isArray(proposed.tags)) {
+    const nextTags = opts.sortTags ? opts.sortTags(proposed.tags) : [...proposed.tags];
+    return { ...form, tags: nextTags };
+  }
+  if (field === "fullContent" && proposed.fullContent) {
+    return { ...form, content: proposed.fullContent };
+  }
+  return form;
+}
+
+/**
+ * Apply every proposed field in a proposal card onto a draft form and return the exact
+ * `appliedChanges` keys that were actually applied (never marking skipped `sections`
+ * when `fullContent` replaces the whole sheet).
+ */
+export function applyAllBrainstormChanges<T extends BrainstormFormSlice>(
+  form: T,
+  proposed: BrainstormProposal,
+  opts: BrainstormApplyOptions = {},
+): { form: T; appliedKeys: Record<string, boolean> } {
+  const next: T = { ...form };
+  const appliedKeys = collectAppliedProposalKeys(proposed);
+
+  if (proposed.fullContent) {
+    next.content = proposed.fullContent;
+  } else if (proposed.sections && proposed.sections.length > 0) {
+    next.content = applySectionChanges(next.content, proposed.sections, {
+      order: opts.sectionOrder,
+      inlineHeaders: opts.inlineHeaders,
+    });
+  }
+
+  if (proposed.name) {
+    next.name = proposed.name;
+  }
+  if (proposed.creatorNotes !== undefined) {
+    next.creatorNotes = proposed.creatorNotes;
+  }
+  if (Array.isArray(proposed.tags)) {
+    next.tags = opts.sortTags ? opts.sortTags(proposed.tags) : [...proposed.tags];
+  }
+
+  return { form: next, appliedKeys };
+}
+
+/**
+ * Project in-memory messages for mid-session disk persistence so uncommitted draft
+ * `appliedChanges` never reach `brainstorm/session.json` before the character is saved.
+ * Any `appliedChanges` recorded in `savedAppliedByMsg` (from load or prior save) are preserved.
+ */
+export function stripUncommittedAppliedChanges<
+  T extends { id: string; appliedChanges?: Record<string, boolean> },
+>(
+  messages: T[],
+  savedAppliedByMsg: ReadonlyMap<string, Record<string, boolean>>,
+): T[] {
+  return messages.map((msg) => {
+    const committed = savedAppliedByMsg.get(msg.id);
+    if (committed && Object.keys(committed).length > 0) {
+      return { ...msg, appliedChanges: { ...committed } };
+    }
+    if (msg.appliedChanges === undefined) return msg;
+    const copy = { ...msg };
+    delete copy.appliedChanges;
+    return copy;
+  });
 }
