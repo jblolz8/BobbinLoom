@@ -1,5 +1,9 @@
 import React, { useCallback, useMemo } from "react";
 import {
+  containsHtmlMarkup,
+  renderDisplayMarkdownHtml,
+} from "../../../utils/displayHtml";
+import {
   parseMarkdown,
   renderInlineNodes,
   type BlockNode,
@@ -10,6 +14,10 @@ import "./MarkdownView.css";
 export interface MarkdownViewProps {
   content: string;
   className?: string;
+  /** Opt-in Option A Display-Only HTML + Markdown pipeline (enabled strictly at the
+   *  story chat boundary after Display-Only regex scripts run; defaults to `false`
+   *  so Brainstorm bubbles and Raw mode stay on the pure native React AST path). */
+  allowHtml?: boolean;
 }
 
 export interface DocMarkdownViewProps {
@@ -18,6 +26,19 @@ export interface DocMarkdownViewProps {
   /** Called when an internal `.md` link (`a[data-doc-link]`) is clicked. */
   onNavigateDoc?: (slug: string, anchor?: string) => void;
   className?: string;
+}
+
+function handleCodeCopyClick(target: EventTarget | null): boolean {
+  const copyButton = (target as HTMLElement | null)?.closest(
+    "[data-copy-code]",
+  );
+  if (!copyButton) return false;
+  const code =
+    copyButton.closest(".code-block")?.querySelector("code")?.textContent ?? "";
+  void navigator.clipboard.writeText(code);
+  copyButton.setAttribute("data-copied", "true");
+  window.setTimeout(() => copyButton.removeAttribute("data-copied"), 2000);
+  return true;
 }
 
 export const DocMarkdownView = React.memo(function DocMarkdownView({
@@ -31,21 +52,7 @@ export const DocMarkdownView = React.memo(function DocMarkdownView({
    *  control's "copied" state is a DOM attribute rather than React state). */
   const handleContentClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      const copyButton = (event.target as HTMLElement).closest(
-        "[data-copy-code]",
-      );
-      if (copyButton) {
-        const code =
-          copyButton.closest(".code-block")?.querySelector("code")
-            ?.textContent ?? "";
-        void navigator.clipboard.writeText(code);
-        copyButton.setAttribute("data-copied", "true");
-        window.setTimeout(
-          () => copyButton.removeAttribute("data-copied"),
-          2000,
-        );
-        return;
-      }
+      if (handleCodeCopyClick(event.target)) return;
 
       const link = (event.target as HTMLElement).closest("a[data-doc-link]");
       if (!link || !onNavigateDoc) return;
@@ -69,8 +76,34 @@ export const DocMarkdownView = React.memo(function DocMarkdownView({
 export const MarkdownView = React.memo(function MarkdownView({
   content,
   className = "",
+  allowHtml = false,
 }: MarkdownViewProps) {
-  const blocks = useMemo(() => parseMarkdown(content), [content]);
+  const useHtmlPipeline = allowHtml && containsHtmlMarkup(content);
+  const sanitizedHtml = useMemo(
+    () => (useHtmlPipeline ? renderDisplayMarkdownHtml(content) : null),
+    [content, useHtmlPipeline],
+  );
+  const blocks = useMemo(
+    () => (useHtmlPipeline ? [] : parseMarkdown(content)),
+    [content, useHtmlPipeline],
+  );
+
+  const handleHtmlClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      handleCodeCopyClick(event.target);
+    },
+    [],
+  );
+
+  if (useHtmlPipeline && sanitizedHtml !== null) {
+    return (
+      <div
+        className={`message-markdown ${className}`.trim()}
+        onClick={handleHtmlClick}
+        dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+      />
+    );
+  }
 
   if (blocks.length === 0) {
     return null;

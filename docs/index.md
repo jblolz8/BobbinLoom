@@ -43,12 +43,16 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 | `data/personas/<slug>/` | Player personas |
 | `data/lorebooks/<id>.json` | Lorebooks in SillyTavern World Info format |
 | `data/prompt-presets.json` | The shipped prompt presets |
+| `data/user-prompt-presets.json` | Your saved custom prompt presets (gitignored runtime data) |
 | `data/settings.json` | The committed defaults template — never written by the app |
 | `data/user-settings.json` | Your runtime overrides: active preset, prompt configuration, taxonomy, theme |
 | `data/providers.json` | Provider connections |
 | `data/.providers-key` | Your API keys, encrypted |
 
 ## Feature index
+
+**Overview**
+- [Glossary](GLOSSARY.md) — canonical terms for prompting, regex scripts, and cast tiers
 
 **Playing**
 - [Playthroughs](playthroughs.md) — creating, scenario generation, blank starts, drafts, duplication

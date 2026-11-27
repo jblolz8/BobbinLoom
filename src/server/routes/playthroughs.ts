@@ -53,6 +53,7 @@ import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
   imagesDir as defaultImagesDir,
+  loadAppSettings,
   providerManager,
   sendAiRouteError,
   settingsDir,
@@ -688,6 +689,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           characterProvider: manager.getProvider(
             manager.characterTextProviderId() ?? undefined,
           ),
+          globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
         },
         loadPromptConfig(settingsDir).promptConfig,
       );
@@ -731,29 +733,23 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
 
-    // Same query text generateTurn uses, so the meter measures the prompt that
-    // would actually be sent rather than a keyword-only approximation. embedTexts
-    // swallows its own errors and returns [] on failure, which degrades to
-    // keyword-only scoring — a failed embedding must never fail this read-only route.
-    const queryMessages = playthrough.messages
-      .filter((m) => !m.hidden)
-      .slice(-4);
-    const queryText = queryMessages.map((m) => m.content).join("\n");
-    const [queryEmbedding = []] = queryText
-      ? await manager.getProvider().embedTexts([queryText])
-      : [[]];
-
+    // Skip live `/embeddings` network calls on the read-only meter route so
+    // refreshing the meter stays instant and never stalls on chat-only providers
+    // that lack an `/embeddings` endpoint (BUG-003). Keyword retrieval still runs.
     const { promptUsage } = assembleTurnPrompt(
       parseUserInput(""),
       playthrough,
       query.choices !== "false",
-      queryEmbedding,
+      [],
       {
         contextWindow: manager.getContextWindow(),
         reserveOutputTokens: manager.getMaxTokens(),
         calibration: playthrough.tokenCalibration,
       },
       loadPromptConfig(settingsDir).promptConfig,
+      {
+        globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+      },
     );
     return {
       estimated: promptUsage.estimated,
@@ -1065,6 +1061,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         ...(body.openingMessage?.trim()
           ? { openingMessage: body.openingMessage }
           : {}),
+        globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
       },
     );
 
@@ -1073,27 +1070,22 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });
 
-    // Measure the state AFTER the chapter closes; mirrors generateTurn's query
-    // embedding so the reported memory selection matches the real turn.
-    const queryMessages = result.state.messages
-      .filter((m) => !m.hidden)
-      .slice(-4);
-    const queryText = queryMessages.map((m) => m.content).join("\n");
-    const [queryEmbedding = []] = queryText
-      ? await provider.embedTexts([queryText])
-      : [[]];
-
+    // Measure the state AFTER the chapter closes without blocking on live
+    // `/embeddings` calls on chat-only providers (BUG-003).
     const { promptUsage } = assembleTurnPrompt(
       parseUserInput(""),
       result.state,
       true,
-      queryEmbedding,
+      [],
       {
         contextWindow,
         reserveOutputTokens: manager.getMaxTokens(providerId),
         calibration: result.state.tokenCalibration,
       },
       loadPromptConfig(settingsDir).promptConfig,
+      {
+        globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+      },
     );
     return {
       state: result.state,

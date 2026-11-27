@@ -92,7 +92,7 @@ describe("selectHistory", () => {
 describe("assembleTurnPrompt message array", () => {
   const budget = { contextWindow: 65536, reserveOutputTokens: 1200 };
 
-  it("emits a real transcript with alternating roles and ends on the user turn", () => {
+  it("emits a real transcript with alternating roles and includes the user turn inside Chat History", () => {
     const pt = withHistory(4, 200);
     const { messages } = assembleTurnPrompt(
       parseUserInput("I look around."),
@@ -102,16 +102,21 @@ describe("assembleTurnPrompt message array", () => {
       budget,
       CFG,
     );
-    expect(messages[0].role).toBe("system");
-    expect(messages[1].role).toBe("user");
-    expect(messages[2].role).toBe("assistant");
-    expect(messages[messages.length - 1].role).toBe("user");
-    expect(messages[messages.length - 1].content).toContain("I look around.");
+    expect(messages[0].role).toBe("user");
+    expect(messages[1].role).toBe("assistant");
+    // Player's current turn is the newest message inside Chat History, followed by the
+    // World & Runtime State / Output Format Engine Markers (ADR-0001).
+    const userTurnIdx = messages.findIndex(
+      (m) => m.role === "user" && m.content.includes("I look around."),
+    );
+    expect(userTurnIdx).toBeGreaterThan(0);
+    expect(messages[messages.length - 1].role).toBe("system");
+    expect(messages[messages.length - 1].content).toContain("OUTPUT FORMAT");
     // at least the last exchange is really present as its own messages
     expect(messages.some((m) => m.role === "assistant")).toBe(true);
   });
 
-  it("puts the volatile block in a tail system message before the final user turn", () => {
+  it("places World & Runtime State and Output Format in the post-history system block", () => {
     const pt = withHistory(2, 200);
     const { messages } = assembleTurnPrompt(
       parseUserInput("go"),
@@ -121,14 +126,14 @@ describe("assembleTurnPrompt message array", () => {
       budget,
       CFG,
     );
-    const tail = messages[messages.length - 2];
+    const tail = messages[messages.length - 1];
     expect(tail.role).toBe("system");
     expect(tail.content).toContain("CURRENT STATE");
     expect(tail.content).toContain("OUTPUT FORMAT");
     expect(messages[0].content).not.toContain("OUTPUT FORMAT");
   });
 
-  it("merges the tail block into the leading system message when there is no history", () => {
+  it("never emits consecutive system messages when there is no history", () => {
     const pt = createInitialPlaythrough("Empty");
     pt.messages = [];
     const { messages } = assembleTurnPrompt(
@@ -140,12 +145,13 @@ describe("assembleTurnPrompt message array", () => {
       CFG,
     );
     expect(messages).toHaveLength(2);
-    expect(messages[0].role).toBe("system");
-    expect(messages[0].content).toContain("OUTPUT FORMAT");
-    expect(messages[1].role).toBe("user");
+    expect(messages[0].role).toBe("user");
+    expect(messages[0].content).toBe("go");
+    expect(messages[1].role).toBe("system");
+    expect(messages[1].content).toContain("OUTPUT FORMAT");
   });
 
-  it("never sends two leading system messages", () => {
+  it("excludes archived hidden messages so only current input and post-history state are sent", () => {
     const pt = createInitialPlaythrough("Archived");
     pt.messages = [
       {
@@ -173,8 +179,10 @@ describe("assembleTurnPrompt message array", () => {
       budget,
       CFG,
     );
-    expect(messages[0].role).toBe("system");
-    expect(messages[1].role).toBe("user");
+    expect(messages).toHaveLength(2);
+    expect(messages[0].role).toBe("user");
+    expect(messages[0].content).toBe("go");
+    expect(messages[1].role).toBe("system");
   });
 
   it("keeps chatHistory segments off the wire when nothing fits", () => {

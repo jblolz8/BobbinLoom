@@ -183,6 +183,7 @@ export class OpenAICompatibleProvider {
     choicesEnabled: boolean,
     promptConfig: PromptConfig,
     signal?: AbortSignal,
+    globalRegexScripts?: import("../schemas").RegexScript[],
   ): Promise<ProviderTurn> {
     const queryMessages = state.messages.filter((m) => !m.hidden).slice(-4);
     const queryText = queryMessages.map((m) => m.content).join("\n");
@@ -191,20 +192,25 @@ export class OpenAICompatibleProvider {
       : [[]];
     const queryEmbedding = queryEmbeddings[0] ?? [];
 
-    const { messages, promptUsage } = assembleTurnPrompt(
-      input,
-      state,
-      choicesEnabled,
-      queryEmbedding,
-      {
-        contextWindow: this.config.contextWindow ?? 65536,
-        // Mirrors the `max_tokens` sent below, so the budget cannot be spent entirely on prompt.
-        reserveOutputTokens: this.config.maxTokens,
-        // Feed back the last measured/estimated ratio so the estimate self-corrects.
-        calibration: state.tokenCalibration,
-      },
-      promptConfig,
-    );
+    const { messages, promptUsage, warnings: promptWarnings } =
+      assembleTurnPrompt(
+        input,
+        state,
+        choicesEnabled,
+        queryEmbedding,
+        {
+          contextWindow: this.config.contextWindow ?? 65536,
+          // Mirrors the `max_tokens` sent below, so the budget cannot be spent entirely on prompt.
+          reserveOutputTokens: this.config.maxTokens,
+          // Feed back the last measured/estimated ratio so the estimate self-corrects.
+          calibration: state.tokenCalibration,
+        },
+        promptConfig,
+        {
+          jsonMode: this.config.jsonMode,
+          globalRegexScripts,
+        },
+      );
 
     const body: Record<string, unknown> = {
       model: this.config.model,
@@ -260,9 +266,14 @@ export class OpenAICompatibleProvider {
         : undefined;
 
     // Every return branch below reports what the request actually cost — the
-    // parser path a turn takes must not change whether usage survives.
-    const withUsage = (turn: ProviderTurn): ProviderTurn =>
-      measuredUsage ? { ...turn, measuredUsage } : turn;
+    // parser path a turn takes must not change whether usage or warnings survive.
+    const withUsage = (turn: ProviderTurn): ProviderTurn => ({
+      ...turn,
+      ...(measuredUsage ? { measuredUsage } : {}),
+      ...(promptWarnings && promptWarnings.length > 0
+        ? { warnings: promptWarnings }
+        : {}),
+    });
 
     if (extracted) {
       const parsed = AssistantTurnSchema.safeParse(extracted);
@@ -323,9 +334,10 @@ export class OpenAICompatibleProvider {
       });
     }
 
+    const strippedFallback = stripThinkBlocks(content);
     return withUsage({
       turn: {
-        narrative: content || "The provider returned an empty response.",
+        narrative: strippedFallback || "The provider returned an empty response.",
       },
       promptUsage,
       model: this.config.model,

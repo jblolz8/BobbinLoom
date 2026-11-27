@@ -1,14 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   AvatarShapeSchema,
   CoverAspectSchema,
   ChapterOpeningModeSchema,
-  CharacterFormatSchema,
   CustomThemeColorsSchema,
   EMPTY_MODULE_SET,
-  ImageGenerationSettingsSchema,
-  PromptModuleSetSchema,
+  PromptConfigSchema,
+  RegexScriptSchema,
   TagTaxonomyConfigSchema,
   ThemeModeSchema,
   WorkspaceWidthPercentSchema,
@@ -22,21 +22,25 @@ import {
   loadAppSettings,
   saveAppSettings,
   saveViewPreferences,
-  settingsDir,
+  settingsDir as defaultSettingsDir,
 } from "./helpers";
 import { DEFAULT_APP_SETTINGS } from "../appSettingsStore";
+import { promptConfigFromPreset } from "../promptConfigStore";
+import { importSillyTavernPreset } from "../../engine/stPresetImport";
+import { parseStRegexArray } from "../../engine/regexEngine";
 
 const CreatePresetBody = z.object({
   name: z.string().min(1),
   cloneFromId: z.string().optional(),
 });
 
-const UpdatePresetBody = z.object({
+const UpdatePresetBody = PromptConfigSchema.partial().extend({
   name: z.string().min(1).optional(),
-  modules: PromptModuleSetSchema.optional(),
-  characterFormat: CharacterFormatSchema.optional(),
-  imageGeneration: ImageGenerationSettingsSchema.optional(),
 });
+
+export type PresetRoutesOptions = {
+  settingsDir?: string;
+};
 
 /** The appearance panel's writable fields. Declared once so the route can `safeParse` it and
  *  answer 400 with the reason, instead of letting a thrown ZodError become a 500. */
@@ -53,9 +57,14 @@ const AppearanceBody = z.object({
   paneSwipeEnabled: z.boolean().optional(),
 });
 
-export async function presetRoutes(app: FastifyInstance): Promise<void> {
+export async function presetRoutes(
+  app: FastifyInstance,
+  options?: PresetRoutesOptions,
+): Promise<void> {
+  const settingsDir = options?.settingsDir ?? defaultSettingsDir;
+
   app.get("/api/prompt-presets", async () => {
-    const presets = loadPresets();
+    const presets = loadPresets(settingsDir);
     return presets.map(({ id, name, readonly, modules }) => ({
       id,
       name,
@@ -66,51 +75,41 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/prompt-presets/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const preset = loadPresets().find((p) => p.id === params.id);
+    const preset = loadPresets(settingsDir).find((p) => p.id === params.id);
     if (!preset) return reply.code(404).send({ error: "Preset not found" });
     return preset;
   });
 
   app.post("/api/prompt-presets", async (request, reply) => {
     const body = CreatePresetBody.parse(request.body ?? {});
-    const presets = loadPresets();
+    const presets = loadPresets(settingsDir);
 
-    let modules: PromptModuleSet = EMPTY_MODULE_SET;
-    let characterFormat: PromptPreset["characterFormat"];
-    let imageGeneration: PromptPreset["imageGeneration"];
+    let clonedConfig: ReturnType<typeof promptConfigFromPreset> = {
+      modules: structuredClone(EMPTY_MODULE_SET),
+    };
     if (body.cloneFromId) {
       const source = presets.find((p) => p.id === body.cloneFromId);
       if (!source)
         return reply.code(404).send({ error: "Source preset not found" });
-      modules = {
-        turn: source.modules.turn.map((m) => ({ ...m })),
-      };
-      characterFormat = source.characterFormat
-        ? JSON.parse(JSON.stringify(source.characterFormat))
-        : undefined;
-      imageGeneration = source.imageGeneration
-        ? JSON.parse(JSON.stringify(source.imageGeneration))
-        : undefined;
+      clonedConfig = promptConfigFromPreset(source);
     }
 
-    const id = `preset_${Date.now()}`;
+    const id = `preset_${randomUUID()}`;
     const preset: PromptPreset = {
       id,
       name: body.name,
       readonly: false,
-      modules,
-      ...(characterFormat ? { characterFormat } : {}),
-      ...(imageGeneration ? { imageGeneration } : {}),
+      ...clonedConfig,
     };
     presets.push(preset);
-    savePresets(presets);
+    savePresets(presets, settingsDir);
     return reply.code(201).send(preset);
   });
 
   app.put("/api/prompt-presets/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
     const body = UpdatePresetBody.parse(request.body ?? {});
-    const presets = loadPresets();
+    const presets = loadPresets(settingsDir);
     const index = presets.findIndex((p) => p.id === params.id);
     if (index === -1)
       return reply.code(404).send({ error: "Preset not found" });
@@ -118,18 +117,25 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(403).send({ error: "Cannot modify read-only preset" });
 
     if (body.name !== undefined) presets[index].name = body.name;
-    if (body.modules !== undefined) presets[index].modules = body.modules;
+    if (body.modules !== undefined)
+      presets[index].modules = structuredClone(body.modules);
     if (body.characterFormat !== undefined)
-      presets[index].characterFormat = body.characterFormat;
+      presets[index].characterFormat = structuredClone(body.characterFormat);
     if (body.imageGeneration !== undefined)
-      presets[index].imageGeneration = body.imageGeneration;
-    savePresets(presets);
+      presets[index].imageGeneration = structuredClone(body.imageGeneration);
+    if (body.squashSystemMessages !== undefined)
+      presets[index].squashSystemMessages = body.squashSystemMessages;
+    if (body.assistantPrefill !== undefined)
+      presets[index].assistantPrefill = body.assistantPrefill;
+    if (body.regexScripts !== undefined)
+      presets[index].regexScripts = structuredClone(body.regexScripts);
+    savePresets(presets, settingsDir);
     return presets[index];
   });
 
   app.delete("/api/prompt-presets/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const presets = loadPresets();
+    const presets = loadPresets(settingsDir);
     const index = presets.findIndex((p) => p.id === params.id);
     if (index === -1)
       return reply.code(404).send({ error: "Preset not found" });
@@ -137,8 +143,107 @@ export async function presetRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(403).send({ error: "Cannot delete read-only preset" });
 
     presets.splice(index, 1);
-    savePresets(presets);
+    savePresets(presets, settingsDir);
     return { ok: true };
+  });
+
+  /** Import a SillyTavern Chat Completion preset JSON (`{ filename, contents }`),
+   *  inheriting `characterFormat` and `imageGeneration` from the active/Default preset
+   *  and keeping sampler parameters owned by Provider Connections. */
+  app.post("/api/prompt-presets/import", async (request, reply) => {
+    const parsed = z
+      .object({
+        filename: z.string().min(1),
+        contents: z.unknown(),
+      })
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send({ error: "Invalid import body: filename and contents required" });
+    }
+    const presets = loadPresets(settingsDir);
+    const settings = loadAppSettings(settingsDir);
+    const fallbackPreset =
+      presets.find((p) => p.id === settings.activePresetId) ??
+      presets.find((p) => p.id === "default");
+
+    try {
+      const { preset, report } = importSillyTavernPreset(
+        parsed.data.contents,
+        parsed.data.filename,
+        {
+          id: `preset_${randomUUID()}`,
+          characterFormat:
+            settings.promptConfig?.characterFormat ??
+            fallbackPreset?.characterFormat,
+          imageGeneration:
+            settings.promptConfig?.imageGeneration ??
+            fallbackPreset?.imageGeneration,
+          regexIdGenerator: () => `rx_${randomUUID()}`,
+        },
+      );
+      presets.push(preset);
+      savePresets(presets, settingsDir);
+      return reply.code(201).send({ preset, report });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.code(400).send({ error: message });
+    }
+  });
+
+  /** Global Regex Scripts (stored in AppSettings, separate from Preset-scoped scripts). */
+  app.get("/api/settings/regex-scripts", async () => {
+    const settings = loadAppSettings(settingsDir);
+    return { scripts: settings.globalRegexScripts ?? [] };
+  });
+
+  app.put("/api/settings/regex-scripts", async (request, reply) => {
+    const parsed = z
+      .object({ scripts: z.array(RegexScriptSchema) })
+      .safeParse(request.body ?? {});
+    if (!parsed.success) {
+      const reason = parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "body"} ${issue.message}`)
+        .join("; ");
+      return reply
+        .code(400)
+        .send({ error: `Invalid regex scripts: ${reason}` });
+    }
+    const updated = saveAppSettings(settingsDir, {
+      globalRegexScripts: structuredClone(parsed.data.scripts),
+    });
+    return { scripts: updated.globalRegexScripts ?? [] };
+  });
+
+  app.post("/api/settings/regex-scripts/import", async (request, reply) => {
+    const parsed = z
+      .object({
+        contents: z.unknown(),
+        replace: z.boolean().optional(),
+      })
+      .safeParse(request.body ?? {});
+    if (!parsed.success || !Array.isArray(parsed.data.contents)) {
+      return reply.code(400).send({
+        error: "Invalid regex suite: expected a JSON array of SillyTavern regex scripts.",
+      });
+    }
+    const { scripts: imported, skipped } = parseStRegexArray(
+      parsed.data.contents,
+      () => `rx_${randomUUID()}`,
+    );
+    const settings = loadAppSettings(settingsDir);
+    const merged = parsed.data.replace
+      ? imported
+      : [...(settings.globalRegexScripts ?? []), ...imported];
+    const updated = saveAppSettings(settingsDir, {
+      globalRegexScripts: structuredClone(merged),
+    });
+    return reply.code(201).send({
+      scripts: updated.globalRegexScripts ?? [],
+      importedCount: imported.length,
+      skippedCount: skipped,
+    });
   });
 
   app.get("/api/settings/tag-taxonomy", async () => {

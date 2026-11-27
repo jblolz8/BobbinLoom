@@ -25,10 +25,13 @@ type PromptPreset = {
   modules: PromptModuleSet;
   characterFormat: CharacterFormat;      // the sheet structure
   imageGeneration: ImageGenerationSettings;
+  squashSystemMessages?: boolean;        // merge consecutive system messages (default true)
+  assistantPrefill?: string;             // optional trailing assistant prefill (skipped when jsonMode !== "off")
+  regexScripts?: RegexScript[];          // preset-scoped Prompt-Only / Display-Only regex scripts
 };
 
 type PromptModuleSet = {
-  turn: PromptPresetModule[];            // the turn system prompt
+  turn: PromptPresetModule[];            // unified marker-ordered turn timeline
 };
 
 type PromptPresetModule = {
@@ -38,12 +41,24 @@ type PromptPresetModule = {
   content: string;
   order: number;
   enabled: boolean;
+  role?: "system" | "user" | "assistant";
+  marker?: boolean;                      // true for Engine Markers (chatHistory, worldRuntimeState, outputFormat, etc.)
+  injectionPosition?: 0 | 1;             // 0 = relative timeline order, 1 = in-chat @Depth
+  injectionDepth?: number;               // distance from newest message when injectionPosition === 1
+  injectionOrder?: number;               // tie-break order at same depth
 };
 ```
 
-Modules belong to the turn — the context is structural, not a per-module field. Enabled
-modules are sorted by `order` and joined into the leading system block, ahead of everything
-else in the prompt. Module content is plain text.
+Modules belong to the turn's unified timeline. Each entry has a `role` (`system`, `user`, or `assistant`), can be relative (`injectionPosition: 0`) or spliced into `Chat History` at a specific depth (`injectionPosition: 1`), and interleaves with built-in **Engine Markers** (`World Info (Before)`, `Persona Description`, `Character Description`, `Scenario`, `World Info (After)`, `Chat History`, `World & Runtime State`, and `Output Format`). `Chat History`, `World & Runtime State`, and `Output Format` are non-deletable Engine Markers.
+
+### Importing SillyTavern presets
+
+Use **Import ST Preset** in **Settings → Prompts** to import a SillyTavern Chat Completion JSON preset directly:
+
+- Reads `prompts[]` and `prompt_order` (selecting `character_id === 100001`, falling back to `100000` then last).
+- Preserves entry roles, enabled states, Engine Markers, in-chat `@Depth` positions, `squash_system_messages`, and `assistant_prefill`.
+- Automatically imports bundled `extensions.regex_scripts` into the preset's **Preset Regex Scope** (editable in **Settings → Regex**).
+- Ignores bundled sampler settings (`temperature`, `top_p`, `openai_max_tokens`, etc.) so **Provider Connections** remain the single source of truth, and inherits `characterFormat` and `imageGeneration` defaults from your active/Default preset.
 
 ## The shipped presets
 
@@ -74,14 +89,22 @@ asked to write. Their image blocks differ too; see [Image generation](image-gene
 
 ## Template macros (`{{...}}`)
 
-Macros are expanded at prompt-build time only — stored presets, sheets, and lorebooks keep the
-placeholders verbatim:
+Macros are evaluated sequentially in `prompt_order` at prompt-build time only — stored presets,
+sheets, and lorebooks keep placeholders verbatim:
 
 | Macro | Purpose / Resolves to | Supported in |
 |---|---|---|
-| `{{playthroughTags}}` | The playthrough's assigned tags sorted by category (e.g. `theme: dark romance, setting: modern day, and trope: femdom`), or `"determined by the scenario and story so far"` when no tags are assigned | Turn prompt modules |
-| `{{user}}` | The player character's name | Turn prompt modules, character sheets & memory lines, player fields, lorebook entries, image cast block |
-| `{{char}}` | The owning character's name (left literal on shared/ownerless surfaces like turn modules and lorebooks) | Character sheets, character memory lines, absent character one-liners |
+| `{{playthroughTags}}` | The playthrough's assigned tags sorted by category, or `"determined by the scenario and story so far"` when no tags are assigned | Turn prompt entries |
+| `{{user}}` | The player character's name | Turn prompt entries, character sheets & memory lines, player fields, lorebooks, image cast |
+| `{{char}}` / `{{group}}` | Active cast names (or owning character's name inside per-character sheets/memories) | Turn prompt entries, character sheets, memory lines |
+| `{{description}}` / `{{charDescription}}` | Active cast sheets compiled in ST Group Chat `APPEND` order (auto-deduplicated from `World & Runtime State`) | Turn prompt entries |
+| `{{persona}}` | Player persona profile (auto-deduplicated from `World & Runtime State`) | Turn prompt entries |
+| `{{scenario}}` / `{{personality}}` / `{{lastMessage}}` / `{{lastCharMessage}}` | Current scenario, active cast traits, and recent message text | Turn prompt entries |
+| `{{maxContext}}` / `{{maxResponse}}` | Active connection's context window and max response tokens | Turn prompt entries |
+| `{{setvar::k::v}}` / `{{getvar::k}}` / `{{addvar::k::n}}` / `{{incvar::k}}` / `{{decvar::k}}` / `{{hasvar::k}}` / `{{deletevar::k}}` | Turn-scoped sequential prompt variables for modular presets | Turn prompt entries |
+| `{{// comment}}` / `{{trim}}` / `{{random::a::b}}` / `{{roll::1d20}}` | Prompt comments, whitespace trimming, random choice, and dice rolls | Turn prompt entries |
+
+Unknown `{{...}}` macros stay literal and emit a non-blocking warning in the turn Debug panel.
 
 ## The character sheet format
 

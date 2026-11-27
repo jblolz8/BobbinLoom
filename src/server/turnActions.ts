@@ -15,8 +15,16 @@ import {
   retryAnchorMessageId,
   type RevertAnchor,
 } from "../engine/chapterRevert";
-import type { Playthrough, PromptConfig, ScenarioSeed } from "../schemas";
-import type { EntryTimingState, LorebookEntry, TurnSnapshot } from "../schemas";
+import type {
+  EntryTimingState,
+  LorebookEntry,
+  LorebookFile,
+  Playthrough,
+  PromptConfig,
+  RegexScript,
+  ScenarioSeed,
+  TurnSnapshot,
+} from "../schemas";
 import type { TurnProvider } from "./provider";
 import type { PromptUsageBreakdown } from "./provider";
 import type { MeasuredUsage } from "./provider";
@@ -32,7 +40,7 @@ import {
 } from "../engine/characterFormat";
 import { seedMemorySummary } from "../engine/characterSections";
 import { sweepOrphansInDataDir } from "./imageStore";
-import { clampCalibration } from "./provider/promptBuilder";
+import { assembleTurnPrompt, clampCalibration } from "./provider/promptBuilder";
 
 export type TokenBreakdown = PromptUsageBreakdown;
 
@@ -93,6 +101,10 @@ export type TurnOptions = {
   /** External abort signal (e.g. client disconnect) — forwarded to the
    *  provider so in-flight model calls stop and nothing is persisted. */
   signal?: AbortSignal;
+  /** Injectable lorebook lookup for headless tests (defaults to disk `getLorebook`). */
+  getLorebook?: (id: string) => LorebookFile | null;
+  /** Global Regex Scripts (stored in AppSettings) applied on Prompt-Only fallback metering. */
+  globalRegexScripts?: RegexScript[];
 };
 
 /** If a background character portrait generation finished and saved to disk while
@@ -179,12 +191,14 @@ export async function executeTurn(
     rawInput,
     rawOutput,
     finishReason,
+    warnings: providerWarnings,
   } = await provider.generateTurn(
     parsedInput,
     playthrough,
     suggestedChoicesEnabled,
     promptConfig ?? { modules: { turn: [] } },
     options?.signal,
+    options?.globalRegexScripts,
   );
   const durationMs = Math.round(performance.now() - startTime);
 
@@ -305,6 +319,12 @@ export async function executeTurn(
   const narrative = assistantTurn.narrative.trim()
     ? assistantTurn.narrative
     : "The provider returned an empty response.";
+  const combinedWarnings = [
+    ...(providerWarnings ?? []),
+    ...patchResult.warnings,
+  ];
+  const hasPatchOrWarnings =
+    Boolean(assistantTurn.statePatch) || combinedWarnings.length > 0;
   next.messages.push(
     {
       id: `msg_${randomUUID()}`,
@@ -326,16 +346,17 @@ export async function executeTurn(
       // fact a drift investigation needs. Patch feedback is never re-injected into the
       // prompt (stateless by design), so without this the only view of it is the
       // transient Debug panel.
-      ...(assistantTurn.statePatch
+      ...(hasPatchOrWarnings
         ? {
             patchInfo: {
               applied: patchResult.applied,
               rejected: patchResult.rejected,
-              warnings: patchResult.warnings,
+              warnings: combinedWarnings,
             },
           }
         : {}),
       ...(model ? { model } : {}),
+      ...(finishReason ? { finishReason } : {}),
       ...(options?.chapterOpening ? { chapterOpening: true } : {}),
     },
   );
@@ -346,10 +367,11 @@ export async function executeTurn(
   next.updatedAt = now;
 
   // ── Update lorebook timing states ──
+  const lookupLorebook = options?.getLorebook ?? getLorebook;
   if (next.lorebookIds && next.lorebookIds.length > 0) {
     const allEntries: LorebookEntry[] = [];
     for (const lbId of next.lorebookIds) {
-      const lb = getLorebook(lbId);
+      const lb = lookupLorebook(lbId);
       if (!lb) continue;
       for (const entry of Object.values(lb.entries)) {
         allEntries.push(entry);
@@ -408,15 +430,32 @@ export async function executeTurn(
     absent: next.characters.filter((c) => !next.activeCharacters.includes(c.id))
       .length,
   };
-  const tokenUsage: TokenUsage = promptUsage
-    ? {
-        estimated: promptUsage.estimated,
-        contextWindow,
-        breakdown: promptUsage.breakdown,
-        castPresence,
-        ...(measuredUsage ? { measured: measuredUsage } : {}),
-      }
-    : estimateTokenUsageFallback(next, input, contextWindow, promptConfig);
+  const fallbackUsage = promptUsage
+    ? null
+    : assembleTurnPrompt(
+        parsedInput,
+        next,
+        suggestedChoicesEnabled,
+        [],
+        {
+          contextWindow,
+          reserveOutputTokens: 1200,
+          calibration: next.tokenCalibration,
+        },
+        promptConfig ?? { modules: { turn: [] } },
+        {
+          getLorebook: lookupLorebook,
+          globalRegexScripts: options?.globalRegexScripts,
+        },
+      ).promptUsage;
+  const resolvedPromptUsage = promptUsage ?? fallbackUsage!;
+  const tokenUsage: TokenUsage = {
+    estimated: resolvedPromptUsage.estimated,
+    contextWindow,
+    breakdown: resolvedPromptUsage.breakdown,
+    castPresence,
+    ...(measuredUsage ? { measured: measuredUsage } : {}),
+  };
 
   // Self-calibrate: remember this turn's measured/estimated ratio so the NEXT
   // turn's budget maths self-corrects. Only a real measurement updates it —
@@ -433,100 +472,13 @@ export async function executeTurn(
     choices: assistantTurn.choices,
     applied: patchResult.applied,
     rejected: patchResult.rejected,
-    warnings: patchResult.warnings,
+    warnings: combinedWarnings,
     tokenUsage,
     durationMs,
     model,
     rawInput,
     rawOutput,
     finishReason,
-  };
-}
-
-/**
- * Rough chars/4 estimate used only when the provider doesn't supply a real
- * measurement (e.g. MockProvider, which assembles no prompt).
- */
-function estimateTokenUsageFallback(
-  state: Playthrough,
-  input: string,
-  contextWindow: number,
-  promptConfig?: PromptConfig,
-): TokenUsage {
-  const est = (text: string) => Math.ceil(text.length / 4);
-
-  const moduleContent = Object.values(promptConfig?.modules ?? {})
-    .flat()
-    .filter((m) => m.enabled)
-    .sort((a, b) => a.order - b.order)
-    .map((m) => m.content)
-    .join("\n\n");
-
-  // Output format instructions are ~1800 chars of JSON guidance
-  const outputFormatChars = 1800;
-
-  const stateChars =
-    state.characters.reduce((sum, c) => {
-      const tpl = state.characterTemplates.find((t) => t.id === c.templateId);
-      const present = state.activeCharacters.includes(c.id);
-      return (
-        sum +
-        (present
-          ? c.name.length +
-            (tpl?.content.length ?? c.description?.length ?? 300) +
-            80 // full sheet + runtime state
-          : Math.min(c.name.length + c.memorySummary.length + 160, 260))
-      ); // one-liner, capped
-    }, 0) +
-    state.inventory.reduce((sum, i) => sum + i.itemId.length + 20, 0) +
-    (state.worldState ?? []).reduce(
-      (sum, ws) => sum + ws.name.length + ws.description.length + 40,
-      0,
-    ) +
-    200; // player + flags overhead
-
-  const chatHistory = state.messages
-    .filter((m) => !m.hidden)
-    .slice(-12)
-    .map((m) => m.content)
-    .join("\n");
-
-  const memoryText = state.memoryEvents.map((e) => e.summary).join("\n");
-  const memoryLayersText = [
-    ...(state.memoryLayers?.recent ?? []),
-    ...(state.memoryLayers?.compressed ?? []),
-  ]
-    .map((e) => e.summary)
-    .join("\n");
-
-  const storySoFarText = (state.chapters ?? [])
-    .map((ch) => ch.fullSummary)
-    .join("\n\n");
-
-  const breakdown: TokenBreakdown = {
-    modules: est(moduleContent),
-    outputFormat: Math.ceil(outputFormatChars / 4),
-    lorebook: 0, // unknown outside the provider
-    storySoFar: est(storySoFarText),
-    stateSummary: Math.ceil(stateChars / 4),
-    chatHistory: est(chatHistory),
-    memoryEvents: est(memoryText + memoryLayersText),
-    lorebookDepth: 0, // unknown outside the provider
-    userInput: est(input),
-  };
-
-  return {
-    estimated: Object.values(breakdown).reduce((a, b) => a + b, 0),
-    contextWindow,
-    breakdown,
-    castPresence: {
-      present: state.characters.filter((c) =>
-        state.activeCharacters.includes(c.id),
-      ).length,
-      absent: state.characters.filter(
-        (c) => !state.activeCharacters.includes(c.id),
-      ).length,
-    },
   };
 }
 
@@ -554,6 +506,7 @@ export async function retryAssistantTurn(
   promptConfig?: PromptConfig,
   imagesDir: string = defaultImagesDir(dataDir),
   characterProvider?: TurnProvider,
+  globalRegexScripts?: RegexScript[],
 ): Promise<RetryOutcome> {
   const playthrough = getPlaythroughRecord(dataDir, playthroughId);
   if (!playthrough) {
@@ -601,6 +554,7 @@ export async function retryAssistantTurn(
     chapterOpening: originalAssistant.chapterOpening ?? false,
     hideUserMessage: originalUser.hidden ?? false,
     characterProvider,
+    globalRegexScripts,
   };
 
   // The SAME delete-and-rewind `truncateChat` and `revertAction` use: inclusive from the plan's cut,

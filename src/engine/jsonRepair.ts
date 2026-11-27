@@ -3,13 +3,47 @@
  * across both the headless engine (client + server) and provider parsers.
  */
 
+const THINK_TAG_NAMES =
+  "think|thinking|thought|thoughts|reasoning|internal_monologue";
+const CLOSED_THINK_RE = new RegExp(
+  `<(${THINK_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1>`,
+  "gi",
+);
+const LEADING_CLOSED_THINK_RE = new RegExp(
+  `^(?:\\s*<(${THINK_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1>)+\\s*`,
+  "i",
+);
+const LEADING_ORPHAN_CLOSE_RE = new RegExp(
+  `^[\\s\\S]*?<\\/(?:${THINK_TAG_NAMES})>`,
+  "i",
+);
+const UNCLOSED_THINK_RE = new RegExp(
+  `<(?:${THINK_TAG_NAMES})\\b[^>]*>[\\s\\S]*$`,
+  "i",
+);
+
 /**
- * Remove `<think>...</think>` reasoning blocks emitted by thinking models.
- * Handles closed blocks case-insensitively and preserves surrounding text.
+ * Remove only leading closed reasoning wrapper blocks (`<think>...</think>`)
+ * at the start of a response without touching `<thought>` tags that may appear
+ * inside a subsequent JSON string literal.
+ */
+export function stripLeadingThinkBlocks(text: string): string {
+  if (!text) return "";
+  return text.replace(LEADING_CLOSED_THINK_RE, "").trim();
+}
+
+/**
+ * Remove reasoning blocks (`<think>`, `<thinking>`, `<thought>`, `<thoughts>`,
+ * `<reasoning>`, `<internal_monologue>`) emitted by thinking models or ST CoT prompts.
+ * Handles closed blocks, leading orphan closing tags (when an opening tag was in a
+ * prefill/prompt), and unclosed trailing blocks truncated at `max_tokens`.
  */
 export function stripThinkBlocks(text: string): string {
   if (!text) return "";
-  return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  let cleaned = text.replace(CLOSED_THINK_RE, "");
+  cleaned = cleaned.replace(LEADING_ORPHAN_CLOSE_RE, "");
+  cleaned = cleaned.replace(UNCLOSED_THINK_RE, "");
+  return cleaned.trim();
 }
 
 /**

@@ -1402,6 +1402,12 @@ export function usePlaythrough() {
       setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
       setRawInput(null);
       setRawOutput(null);
+      // The story is shorter now; refresh the meter just like confirmRevert does (BUG-003).
+      getContextUsage(updated.id, choicesEnabled)
+        .then(setTokenUsage)
+        .catch(() => {
+          /* the meter keeps its last value on failure */
+        });
     } catch (e) {
       const rawErr = toRawError(e);
       setTruncateTarget(null);

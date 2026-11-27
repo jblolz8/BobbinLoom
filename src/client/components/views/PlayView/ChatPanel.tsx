@@ -12,6 +12,7 @@ import type {
   ChatMessage,
   MessageFontSize,
   Playthrough,
+  RegexScript,
 } from "../../../../schemas";
 import {
   attachMessageImage,
@@ -115,6 +116,8 @@ export type ChatPanelProps = {
   onImagePromptGenerate?: (prompt: string, negativePrompt: string) => void;
   onImagePromptRerun?: () => void;
   onImagePromptClose?: () => void;
+  /** Active Global + Preset Display-Only regex scripts (applied at display time only). */
+  displayRegexScripts?: readonly RegexScript[];
 };
 
 export function ChatPanel(props: ChatPanelProps) {
@@ -183,7 +186,43 @@ export function ChatPanel(props: ChatPanelProps) {
     onImagePromptGenerate,
     onImagePromptRerun,
     onImagePromptClose,
+    displayRegexScripts,
   } = props;
+
+  const activeDisplayScripts = useMemo(
+    () =>
+      (displayRegexScripts ?? []).filter(
+        (s) => !s.disabled && s.markdownOnly && s.findRegex.trim().length > 0,
+      ),
+    [displayRegexScripts],
+  );
+  const displayScriptsHaveDepthBounds = useMemo(
+    () =>
+      activeDisplayScripts.some(
+        (s) => s.minDepth != null || s.maxDepth != null,
+      ),
+    [activeDisplayScripts],
+  );
+
+  const regexMacroContext = useMemo(() => {
+    const activeSet = new Set(playthrough.activeCharacters ?? []);
+    const activeNames = playthrough.characters
+      .filter((c) => activeSet.has(c.id))
+      .map((c) => c.name);
+    return {
+      userName: playthrough.playerCharacter.name,
+      charName:
+        activeNames.length === 1
+          ? activeNames[0]
+          : activeNames.length > 1
+            ? activeNames.join(", ")
+            : undefined,
+    };
+  }, [
+    playthrough.playerCharacter.name,
+    playthrough.characters,
+    playthrough.activeCharacters,
+  ]);
 
   const [viewerImage, setViewerImage] = useState<ImageViewerImage | null>(null);
   const [attachTarget, setAttachTarget] = useState<ChatMessage | null>(null);
@@ -558,6 +597,13 @@ export function ChatPanel(props: ChatPanelProps) {
                   onRetryImage={onRetryImage}
                   onEditImageRequest={onEditImageRequest}
                   onOpenViewer={setViewerImage}
+                  displayRegexScripts={activeDisplayScripts}
+                  messageDepth={
+                    displayScriptsHaveDepthBounds
+                      ? showRealMessages.length - 1 - index
+                      : 0
+                  }
+                  regexMacroContext={regexMacroContext}
                 />
               </Fragment>
             );

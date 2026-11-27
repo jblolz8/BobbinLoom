@@ -20,6 +20,7 @@ import type {
   ClothingItem,
   Playthrough,
   PromptConfig,
+  RegexScript,
 } from "../schemas";
 import {
   imageFilePath,
@@ -965,7 +966,11 @@ export async function closeChapterAction(
   promptConfig?: PromptConfig,
   /** How the next chapter opens, and the message the player wrote to open it. Absent means
    *  `continuation` with no message — the behaviour every caller had before modes existed. */
-  options?: { openingMode?: ChapterOpeningMode; openingMessage?: string },
+  options?: {
+    openingMode?: ChapterOpeningMode;
+    openingMessage?: string;
+    globalRegexScripts?: RegexScript[];
+  },
 ): Promise<CloseChapterResult> {
   const openingMode: ChapterOpeningMode =
     options?.openingMode ?? "continuation";
@@ -1139,6 +1144,9 @@ export async function closeChapterAction(
         hideUserMessage: true,
         chapterOpening: true,
         ...(signal ? { signal } : {}),
+        ...(options?.globalRegexScripts
+          ? { globalRegexScripts: options.globalRegexScripts }
+          : {}),
       },
       promptConfig,
     );

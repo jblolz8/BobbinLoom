@@ -20,12 +20,14 @@ export const settingsDir = join(process.cwd(), "data");
 export { IMAGES_DIR as imagesDir } from "../imageStore";
 export const providerManager = createProviderManager(settingsDir);
 
-export function presetsPath(): string {
-  return join(process.cwd(), "data", "prompt-presets.json");
+export function presetsPath(dir: string = join(process.cwd(), "data")): string {
+  return join(dir, "prompt-presets.json");
 }
 
-export function userPresetsPath(): string {
-  return join(process.cwd(), "data", "user-prompt-presets.json");
+export function userPresetsPath(
+  dir: string = join(process.cwd(), "data"),
+): string {
+  return join(dir, "user-prompt-presets.json");
 }
 
 function readPresetFile(path: string): PromptPreset[] {
@@ -47,9 +49,9 @@ function readPresetFile(path: string): PromptPreset[] {
  * pre-split user presets (and test fixtures) remain visible and migrate cleanly
  * into `user-prompt-presets.json` on the first write.
  */
-export function loadPresets(): PromptPreset[] {
-  const shippedFile = readPresetFile(presetsPath());
-  const userPath = userPresetsPath();
+export function loadPresets(dir?: string): PromptPreset[] {
+  const shippedFile = readPresetFile(presetsPath(dir));
+  const userPath = userPresetsPath(dir);
   if (!existsSync(userPath)) {
     return shippedFile;
   }
@@ -65,11 +67,11 @@ export function loadPresets(): PromptPreset[] {
  * Persist user-created (`readonly: false`) presets to `data/user-prompt-presets.json`,
  * leaving the committed `data/prompt-presets.json` seed file untouched.
  */
-export function savePresets(presets: PromptPreset[]): void {
+export function savePresets(presets: PromptPreset[], dir?: string): void {
   const userPresets = presets
     .filter((p) => !p.readonly)
     .map((p) => ({ ...p, readonly: false }));
-  atomicWriteJson(userPresetsPath(), userPresets);
+  atomicWriteJson(userPresetsPath(dir), userPresets);
 }
 
 /**

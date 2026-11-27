@@ -17,32 +17,60 @@ export interface PromptConfigState {
   promptConfig: PromptConfig;
 }
 
-/** Deep-copy a preset's three sections into a fresh `PromptConfig`. A preset may
- *  legitimately omit `characterFormat`/`imageGeneration` (read sites default
- *  them), so those fields stay absent rather than being half-filled. */
-export function promptConfigFromPreset(preset: {
-  modules: {
-    turn: {
-      id: string;
-      name: string;
-      description: string;
-      content: string;
-      order: number;
-      enabled: boolean;
-    }[];
-  };
-  characterFormat?: PromptConfig["characterFormat"];
-  imageGeneration?: PromptConfig["imageGeneration"];
-}): PromptConfig {
+/** Deep-copy a preset's configuration sections into a fresh `PromptConfig`.
+ *  Optional fields stay absent when omitted rather than being half-filled, and
+ *  stdlib `structuredClone` guarantees nested arrays (modules, regexScripts,
+ *  characterFormat, imageGeneration) never share references. */
+export function promptConfigFromPreset(
+  preset: Pick<
+    PromptConfig,
+    | "modules"
+    | "characterFormat"
+    | "imageGeneration"
+    | "squashSystemMessages"
+    | "assistantPrefill"
+    | "regexScripts"
+  >,
+): PromptConfig {
   return {
-    modules: { turn: preset.modules.turn.map((m) => ({ ...m })) },
-    ...(preset.characterFormat
-      ? { characterFormat: JSON.parse(JSON.stringify(preset.characterFormat)) }
+    modules: structuredClone(preset.modules),
+    ...(preset.characterFormat !== undefined
+      ? { characterFormat: structuredClone(preset.characterFormat) }
       : {}),
-    ...(preset.imageGeneration
-      ? { imageGeneration: JSON.parse(JSON.stringify(preset.imageGeneration)) }
+    ...(preset.imageGeneration !== undefined
+      ? { imageGeneration: structuredClone(preset.imageGeneration) }
+      : {}),
+    ...(preset.squashSystemMessages !== undefined
+      ? { squashSystemMessages: preset.squashSystemMessages }
+      : {}),
+    ...(preset.assistantPrefill !== undefined
+      ? { assistantPrefill: preset.assistantPrefill }
+      : {}),
+    ...(preset.regexScripts !== undefined
+      ? { regexScripts: structuredClone(preset.regexScripts) }
       : {}),
   };
+}
+
+/** Merge a partial patch into an existing `PromptConfig` without clobbering
+ *  untouched fields or sharing nested array/object references. */
+export function mergePromptConfigPatch(
+  current: PromptConfig,
+  patch: Partial<PromptConfig>,
+): PromptConfig {
+  const next: PromptConfig = promptConfigFromPreset(current);
+  if (patch.modules !== undefined) next.modules = structuredClone(patch.modules);
+  if (patch.characterFormat !== undefined)
+    next.characterFormat = structuredClone(patch.characterFormat);
+  if (patch.imageGeneration !== undefined)
+    next.imageGeneration = structuredClone(patch.imageGeneration);
+  if (patch.squashSystemMessages !== undefined)
+    next.squashSystemMessages = patch.squashSystemMessages;
+  if (patch.assistantPrefill !== undefined)
+    next.assistantPrefill = patch.assistantPrefill;
+  if (patch.regexScripts !== undefined)
+    next.regexScripts = structuredClone(patch.regexScripts);
+  return next;
 }
 
 /**
@@ -57,7 +85,7 @@ export function loadPromptConfig(dataDir: string): PromptConfigState {
   if (settings.promptConfig) {
     return { activePresetId, promptConfig: settings.promptConfig };
   }
-  const presets = loadPresets();
+  const presets = loadPresets(dataDir);
   const preset =
     presets.find((p) => p.id === activePresetId) ??
     presets.find((p) => p.id === "default");

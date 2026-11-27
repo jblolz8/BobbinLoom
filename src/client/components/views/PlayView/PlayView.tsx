@@ -5,10 +5,13 @@ import type {
   ChatMessage,
   MessageFontSize,
   Playthrough,
+  RegexScript,
 } from "../../../../schemas";
 import {
   buildImageUrl,
   getAppearanceSettings,
+  getContextUsage,
+  getGlobalRegexScripts,
   getPromptConfig,
   listProviderConnections,
   type ImageGenerationProgress,
@@ -322,14 +325,23 @@ export function PlayView(props: PlayViewProps) {
   const [imageCharacterLimit, setImageCharacterLimit] = useState<
     number | undefined
   >(undefined);
+  const [displayRegexScripts, setDisplayRegexScripts] = useState<RegexScript[]>(
+    [],
+  );
+
   const refreshImageCharacterLimit = useCallback(() => {
-    void getPromptConfig()
-      .then((state) =>
-        setImageCharacterLimit(
-          state.promptConfig.imageGeneration?.promptCharacterLimit,
-        ),
-      )
-      .catch(() => setImageCharacterLimit(undefined));
+    void Promise.all([
+      getPromptConfig().catch(() => null),
+      getGlobalRegexScripts().catch(() => ({ scripts: [] as RegexScript[] })),
+    ]).then(([promptState, globalRes]) => {
+      setImageCharacterLimit(
+        promptState?.promptConfig.imageGeneration?.promptCharacterLimit,
+      );
+      setDisplayRegexScripts([
+        ...globalRes.scripts,
+        ...(promptState?.promptConfig.regexScripts ?? []),
+      ]);
+    });
   }, []);
   useEffect(() => {
     refreshImageCharacterLimit();
@@ -340,9 +352,19 @@ export function PlayView(props: PlayViewProps) {
       void refreshImageProvider();
       refreshImageCharacterLimit();
       refreshPaneSwipe();
+      // Prompt presets, regex scripts, or active text connection contextWindow may have changed
+      // while Settings was open — refresh the context meter immediately (BUG-003).
+      void getContextUsage(playthrough.id, choicesEnabled)
+        .then(setTokenUsage)
+        .catch(() => {
+          /* meter keeps last known value on failure */
+        });
     }
   }, [
     settingsOpen,
+    playthrough.id,
+    choicesEnabled,
+    setTokenUsage,
     refreshImageProvider,
     refreshImageCharacterLimit,
     refreshPaneSwipe,
@@ -464,6 +486,7 @@ export function PlayView(props: PlayViewProps) {
             void rerunImagePrompt?.();
           }}
           onImagePromptClose={closeImagePrompt}
+          displayRegexScripts={displayRegexScripts}
           {...paneProps}
         />
       )}

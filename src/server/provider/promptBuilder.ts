@@ -14,11 +14,32 @@ import {
   type ActivatedEntry,
 } from "../../engine/engine";
 import {
+  evaluatePromptMacros,
   expandMacros,
   expandPlaythroughTagsMacro,
   expandUserMacro,
+  type PromptMacroContext,
 } from "../../engine/macros";
-import type { EntryTimingState, LorebookEntry } from "../../schemas";
+import {
+  ENGINE_MARKER_IDS,
+  isEngineMarker,
+  normalizeTimelineModules,
+  resolveAssistantPrefill,
+  spliceDepthInjections,
+  squashConsecutiveSystemMessages,
+  type DepthInjection,
+} from "../../engine/promptTimeline";
+import {
+  applyRegexScripts,
+  REGEX_PLACEMENT,
+} from "../../engine/regexEngine";
+import type {
+  EntryTimingState,
+  LorebookEntry,
+  LorebookFile,
+  RegexScript,
+  TextJsonMode,
+} from "../../schemas";
 import type {
   CharacterFormat,
   CharacterInstance,
@@ -62,7 +83,64 @@ function renderCharacterSheet(
   return expandMacros(blob, instance.name, playerName); // D10: runtime-only
 }
 
-export function summarizePlaythrough(state: Playthrough): string {
+export type SummarizePlaythroughOptions = {
+  /** Omit full static character sheets when already emitted via `charDescription` / `{{description}}`. */
+  omitCastSheets?: boolean;
+  /** Omit static player profile prose when already emitted via `personaDescription` / `{{persona}}`. */
+  omitPlayerProfile?: boolean;
+};
+
+/**
+ * Compile all active (in-scene) characters' static sheets in ST Group Chat `APPEND` order,
+ * resolving each character's own `{{char}}` to that character's name before joining.
+ */
+export function compileCharacterDescriptions(state: Playthrough): string {
+  const activeSet = new Set(state.activeCharacters ?? []);
+  const activeChars = state.characters.filter((c) => activeSet.has(c.id));
+  if (activeChars.length === 0) return "";
+
+  const playerName = state.playerCharacter.name;
+  return activeChars
+    .map((character) => {
+      if (character.templateId) {
+        const tpl = state.characterTemplates.find(
+          (t) => t.id === character.templateId,
+        );
+        const contentBlob = renderCharacterSheet(tpl, character, playerName);
+        return `CHARACTER: ${character.name} (${character.id})\n${contentBlob}`;
+      }
+      const desc = expandMacros(
+        character.description || "(no description)",
+        character.name,
+        playerName,
+      );
+      return `CHARACTER: ${character.name} (${character.id})\nRole: ${character.storyRole}\nDescription: ${desc}`;
+    })
+    .join("\n\n");
+}
+
+/**
+ * Compile the player character's static persona profile (`personaDescription` / `{{persona}}`).
+ */
+export function compilePlayerPersona(state: Playthrough): string {
+  const playerName = state.playerCharacter.name;
+  const expandPlayer = (text: string) => expandUserMacro(text, playerName);
+  const parts = [
+    `${playerName}${state.playerCharacter.description ? ` — ${expandPlayer(state.playerCharacter.description)}` : ""}`,
+    state.playerCharacter.bodyType
+      ? `Body: ${expandPlayer(state.playerCharacter.bodyType)}`
+      : "",
+    state.playerCharacter.appearance
+      ? `Appearance: ${expandPlayer(state.playerCharacter.appearance)}`
+      : "",
+  ].filter(Boolean);
+  return parts.join("\n");
+}
+
+export function summarizePlaythrough(
+  state: Playthrough,
+  options?: SummarizePlaythroughOptions,
+): string {
   const activeSet = new Set(state.activeCharacters ?? []);
   const activeChars = state.characters.filter((c) => activeSet.has(c.id));
   const inactiveChars = state.characters.filter((c) => !activeSet.has(c.id));
@@ -73,6 +151,8 @@ export function summarizePlaythrough(state: Playthrough): string {
   // deliberately NOT expanded: a literal "{{" there is user data being displayed.
   const playerName = state.playerCharacter.name;
   const expandPlayer = (text: string) => expandUserMacro(text, playerName);
+  const omitCastSheets = Boolean(options?.omitCastSheets);
+  const omitPlayerProfile = Boolean(options?.omitPlayerProfile);
 
   const activeCharacterLines = activeChars.map((character) => {
     let clothingLine = "";
@@ -86,11 +166,9 @@ export function summarizePlaythrough(state: Playthrough): string {
       const tpl = state.characterTemplates.find(
         (t) => t.id === character.templateId,
       );
-      const contentBlob = renderCharacterSheet(
-        tpl,
-        character,
-        state.playerCharacter.name,
-      );
+      const contentBlob = omitCastSheets
+        ? ""
+        : renderCharacterSheet(tpl, character, state.playerCharacter.name);
 
       const runtimeBlock = [
         "[RUNTIME STATE]",
@@ -115,8 +193,7 @@ export function summarizePlaythrough(state: Playthrough): string {
 
       return [
         `ACTIVE CHARACTER [Detailed Character]: ${character.name} (${character.id})`,
-        contentBlob,
-        "",
+        ...(contentBlob ? [contentBlob, ""] : []),
         runtimeBlock,
       ].join("\n");
     } else {
@@ -139,9 +216,13 @@ export function summarizePlaythrough(state: Playthrough): string {
 
       return [
         `ACTIVE CHARACTER [Simple Character]: ${character.name} (${character.id})`,
-        `Role: ${character.storyRole}`,
-        `Description: ${character.description || "(no description)"}`,
-        "",
+        ...(omitCastSheets
+          ? []
+          : [
+              `Role: ${character.storyRole}`,
+              `Description: ${character.description || "(no description)"}`,
+              "",
+            ]),
         runtimeBlock,
       ].join("\n");
     }
@@ -207,16 +288,27 @@ export function summarizePlaythrough(state: Playthrough): string {
     .map((item) => item.id)
     .join(", ");
 
+  const playerBlock = omitPlayerProfile
+    ? [
+        `PLAYER CHARACTER: ${state.playerCharacter.name}`,
+        `Clothing: ${state.playerCharacter.clothing.length ? state.playerCharacter.clothing.map((c) => `${c.slot}: ${c.name}${c.state ? ` (${c.state})` : ""}`).join("; ") : "none"}`,
+        `Conditions: ${state.playerCharacter.conditions.length ? state.playerCharacter.conditions.join(", ") : "none"}`,
+        `Player Flags: ${state.playerCharacter.flags.length ? state.playerCharacter.flags.join(", ") : "none"}`,
+      ]
+    : [
+        "PLAYER CHARACTER:",
+        `${state.playerCharacter.name} — ${expandPlayer(state.playerCharacter.description)}`,
+        `Body: ${expandPlayer(state.playerCharacter.bodyType)}`,
+        `Appearance: ${expandPlayer(state.playerCharacter.appearance)}`,
+        `Clothing: ${state.playerCharacter.clothing.length ? state.playerCharacter.clothing.map((c) => `${c.slot}: ${c.name}${c.state ? ` (${c.state})` : ""}`).join("; ") : "none"}`,
+        `Conditions: ${state.playerCharacter.conditions.length ? state.playerCharacter.conditions.join(", ") : "none"}`,
+        `Player Flags: ${state.playerCharacter.flags.length ? state.playerCharacter.flags.join(", ") : "none"}`,
+      ];
+
   return [
     `Turn: ${state.turn}`,
     "",
-    "PLAYER CHARACTER:",
-    `${state.playerCharacter.name} — ${expandPlayer(state.playerCharacter.description)}`,
-    `Body: ${expandPlayer(state.playerCharacter.bodyType)}`,
-    `Appearance: ${expandPlayer(state.playerCharacter.appearance)}`,
-    `Clothing: ${state.playerCharacter.clothing.length ? state.playerCharacter.clothing.map((c) => `${c.slot}: ${c.name}${c.state ? ` (${c.state})` : ""}`).join("; ") : "none"}`,
-    `Conditions: ${state.playerCharacter.conditions.length ? state.playerCharacter.conditions.join(", ") : "none"}`,
-    `Player Flags: ${state.playerCharacter.flags.length ? state.playerCharacter.flags.join(", ") : "none"}`,
+    ...playerBlock,
     "",
     "ACTIVE CHARACTERS (in the scene):",
     ...(activeCharacterLines.length
@@ -529,23 +621,42 @@ export type AssembledTurnPrompt = {
   /** Chars of visible history excluded by the budget. Not surfaced yet — the
    *  hook for a future "not sent / close a chapter" meter segment. */
   droppedHistoryChars: number;
+  /** Non-blocking assembly warnings (e.g. skipped assistant_prefill under JSON
+   *  mode, unrecognized `{{...}}` macros, regex budget exceeded). */
+  warnings?: string[];
 };
 
-type LorebookSegments = { before: string; after: string; depth: string };
+export type AssembleTurnPromptOptions = {
+  /** Injectable lorebook lookup for headless tests (defaults to disk `getLorebook`). */
+  getLorebook?: (id: string) => LorebookFile | null;
+  /** Active text provider's `jsonMode` — gates `assistant_prefill` emission. */
+  jsonMode?: TextJsonMode;
+  /** Global Regex Scripts (stored in AppSettings, separate from Preset-scoped scripts). */
+  globalRegexScripts?: RegexScript[];
+};
+
+type LorebookSegments = {
+  before: string;
+  after: string;
+  depth: string;
+};
+
+type CollectedLorebookSegments = LorebookSegments & {
+  depthEntries: DepthInjection[];
+};
+
+const isLorebookDepthPosition = (pos: number) => pos === 2 || pos === 4;
+const isLorebookBeforePosition = (pos: number) => pos === 0 || pos === 3;
+const isLorebookAfterPosition = (pos: number) =>
+  !isLorebookDepthPosition(pos) && !isLorebookBeforePosition(pos);
 
 /**
- * Scans this playthrough's lorebooks and splits activated entries by their
- * configured position: 0 = before the transcript, 1 = immediately before the
- * user turn ("after"), >= 2 = at depth from the bottom. Position semantics are
- * SillyTavern-compatible; where each segment is *placed* in the outgoing
- * message array is assembleTurnPrompt's decision, not this helper's.
- */
-/** Split scanned entries into the three prompt positions and join them, resolving
- *  {{user}} per entry and deliberately leaving {{char}} literal: an entry belongs to
- *  no single character, so there is no owner to name.
+ * Split scanned entries into prompt positions and join them, resolving `{{user}}`
+ * per entry and deliberately leaving `{{char}}` literal.
  *
- *  Exported for tests — the collector around it reads lorebooks from the real data
- *  dir, which is not a seam a test may use. */
+ * Position mapping supports BOTH BobbinLoom local lorebooks (`0` = before, `1` = after,
+ * `2` = at depth) AND SillyTavern World Info (`0/3` before, `1/5/6/7` after, `4` = `@Depth`).
+ */
 export function renderLorebookSegments(
   activated: Array<{
     entry: Pick<LorebookEntry, "content" | "position" | "depth" | "order">;
@@ -554,27 +665,30 @@ export function renderLorebookSegments(
 ): LorebookSegments {
   const expand = (a: (typeof activated)[number]) =>
     expandUserMacro(a.entry.content, playerName);
+
+  const depthActivated = activated
+    .filter((a) => isLorebookDepthPosition(a.entry.position))
+    .sort(
+      (a, b) => a.entry.depth - b.entry.depth || a.entry.order - b.entry.order,
+    );
+
   return {
     before: activated
-      .filter((a) => a.entry.position === 0)
+      .filter((a) => isLorebookBeforePosition(a.entry.position))
       .map(expand)
       .join("\n\n"),
     after: activated
-      .filter((a) => a.entry.position === 1)
+      .filter((a) => isLorebookAfterPosition(a.entry.position))
       .map(expand)
       .join("\n\n"),
-    depth: activated
-      .filter((a) => a.entry.position >= 2)
-      .sort(
-        (a, b) =>
-          a.entry.depth - b.entry.depth || a.entry.order - b.entry.order,
-      )
-      .map(expand)
-      .join("\n\n"),
+    depth: depthActivated.map(expand).join("\n\n"),
   };
 }
 
-function collectLorebookSegments(state: Playthrough): LorebookSegments {
+function collectLorebookSegments(
+  state: Playthrough,
+  lookupLorebook: (id: string) => LorebookFile | null = getLorebook,
+): CollectedLorebookSegments {
   if (state.lorebookIds && state.lorebookIds.length > 0) {
     const allEntries: LorebookEntry[] = [];
     const lorebookDefaults = {
@@ -584,7 +698,7 @@ function collectLorebookSegments(state: Playthrough): LorebookSegments {
     };
 
     for (const lbId of state.lorebookIds) {
-      const lb = getLorebook(lbId);
+      const lb = lookupLorebook(lbId);
       if (!lb) continue;
       const lbScanDepth = lb.scanDepth ?? 2;
       const lbCaseSensitive = Boolean(lb.caseSensitive);
@@ -619,10 +733,35 @@ function collectLorebookSegments(state: Playthrough): LorebookSegments {
         currentMessageIndex: scanMessages.length,
       });
 
-      return renderLorebookSegments(scanned, state.playerCharacter.name);
+      const userName = state.playerCharacter.name;
+      const beforeParts: string[] = [];
+      const afterParts: string[] = [];
+      const depthEntries: DepthInjection[] = [];
+      for (const a of scanned) {
+        const expanded = expandUserMacro(a.entry.content, userName);
+        if (isLorebookBeforePosition(a.entry.position)) {
+          beforeParts.push(expanded);
+        } else if (isLorebookAfterPosition(a.entry.position)) {
+          afterParts.push(expanded);
+        } else if (isLorebookDepthPosition(a.entry.position)) {
+          depthEntries.push({
+            role: "system",
+            content: expanded,
+            depth: Math.max(0, a.entry.depth ?? 4),
+            order: a.entry.order ?? 100,
+          });
+        }
+      }
+      depthEntries.sort((a, b) => a.depth - b.depth || a.order - b.order);
+      return {
+        before: beforeParts.join("\n\n"),
+        after: afterParts.join("\n\n"),
+        depth: depthEntries.map((d) => d.content).join("\n\n"),
+        depthEntries,
+      };
     }
   }
-  return { before: "", after: "", depth: "" };
+  return { before: "", after: "", depth: "", depthEntries: [] };
 }
 
 export function assembleTurnPrompt(
@@ -632,114 +771,317 @@ export function assembleTurnPrompt(
   queryEmbedding: number[] = [],
   budget: PromptBudget = { contextWindow: 65536, reserveOutputTokens: 1200 },
   promptConfig: PromptConfig,
+  options?: AssembleTurnPromptOptions,
 ): AssembledTurnPrompt {
-  const modules = promptConfig.modules.turn ?? [];
+  const timeline = normalizeTimelineModules(promptConfig.modules.turn);
   const format = promptConfig.characterFormat;
+  const warnings: string[] = [];
 
   const {
     before: lorebookBefore,
     after: lorebookAfter,
     depth: lorebookDepth,
-  } = collectLorebookSegments(state);
+    depthEntries: lorebookDepthEntries,
+  } = collectLorebookSegments(state, options?.getLorebook);
 
-  const macroContext: ModuleMacroContext = {
-    playthroughTags: state.tags,
-    playerName: state.playerCharacter.name,
+  const activeSet = new Set(state.activeCharacters ?? []);
+  const activeCastNames = state.characters
+    .filter((c) => activeSet.has(c.id))
+    .map((c) => c.name);
+  const compiledCharName =
+    activeCastNames.length === 1
+      ? activeCastNames[0]
+      : activeCastNames.length > 1
+        ? activeCastNames.join(", ")
+        : "the characters";
+  const compiledGroupNames = activeCastNames.join(", ");
+
+  // ── Prompt-Only Regex Scripts (Global then Preset) ──
+  // Run strictly on visible transcript + `input.raw` AFTER `parseUserInput` and
+  // BEFORE `selectMessagesForBudget` so Context-Saver scripts free real token budget,
+  // and NEVER on Engine Markers (`World & Runtime State`, `Output Format`).
+  const promptRegexScripts = [
+    ...(options?.globalRegexScripts ?? []),
+    ...(promptConfig.regexScripts ?? []),
+  ].filter((s) => !s.disabled && s.promptOnly && s.findRegex.trim().length > 0);
+  const regexMacroCtx = {
+    userName: state.playerCharacter.name,
+    charName: compiledCharName,
   };
-  const renderedModules = renderModules(modules, macroContext);
-  const stableBlock = [renderedModules, lorebookBefore]
-    .filter(Boolean)
-    .join("\n\n");
-  const outputContract = buildOutputContract(choicesEnabled, format);
+
+  const visibleRaw = state.messages.filter((m) => !m.hidden);
+  const transformedVisible: PromptMessage[] =
+    promptRegexScripts.length === 0
+      ? visibleRaw.map((m) => ({ role: m.role, content: m.content }))
+      : visibleRaw.map((m, idx) => {
+          // Current `input.raw` is depth 0, so the newest existing message is depth 1.
+          const depth = visibleRaw.length - idx;
+          const placement =
+            m.role === "user"
+              ? REGEX_PLACEMENT.USER_INPUT
+              : REGEX_PLACEMENT.AI_OUTPUT;
+          const res = applyRegexScripts(m.content, promptRegexScripts, {
+            placement,
+            mode: "prompt",
+            depth,
+            macroContext: regexMacroCtx,
+          });
+          if (res.warnings.length > 0) warnings.push(...res.warnings);
+          return { role: m.role, content: res.text };
+        });
+
+  let effectiveInputRaw = input.raw;
+  if (promptRegexScripts.length > 0 && input.raw) {
+    const inputRegexRes = applyRegexScripts(input.raw, promptRegexScripts, {
+      placement: REGEX_PLACEMENT.USER_INPUT,
+      mode: "prompt",
+      depth: 0,
+      macroContext: regexMacroCtx,
+    });
+    if (inputRegexRes.warnings.length > 0) {
+      warnings.push(...inputRegexRes.warnings);
+    }
+    effectiveInputRaw = inputRegexRes.text;
+  }
+
+  // ── Compile ST-compatible static surfaces & run sequential macro bus ──
+  const compiledCharDescription = compileCharacterDescriptions(state);
+  const compiledPersonaDescription = compilePlayerPersona(state);
+  const compiledScenario = state.scenarioDescription?.trim() ?? "";
+
+  const lastVisibleMsg = transformedVisible[transformedVisible.length - 1];
+  let lastCharMsg: PromptMessage | undefined;
+  let lastVisibleUserContent = "";
+  for (let i = transformedVisible.length - 1; i >= 0; i -= 1) {
+    const msg = transformedVisible[i];
+    if (!lastCharMsg && msg.role === "assistant") lastCharMsg = msg;
+    if (!lastVisibleUserContent && msg.role === "user") {
+      lastVisibleUserContent = msg.content;
+    }
+    if (lastCharMsg && lastVisibleUserContent) break;
+  }
+  const lastUserMsg = effectiveInputRaw || lastVisibleUserContent;
+
+  const macroCtx: PromptMacroContext = {
+    userName: state.playerCharacter.name,
+    charName: compiledCharName,
+    groupNames: compiledGroupNames,
+    playthroughTags: state.tags,
+    charDescription: compiledCharDescription,
+    charPersonality: "",
+    personaDescription: compiledPersonaDescription,
+    scenario: compiledScenario,
+    worldInfoBefore: lorebookBefore,
+    worldInfoAfter: lorebookAfter,
+    mesExamples: "",
+    maxContext: budget.contextWindow,
+    maxResponse: budget.reserveOutputTokens,
+    lastMessage: effectiveInputRaw || lastVisibleMsg?.content || "",
+    lastCharMessage: lastCharMsg?.content ?? "",
+    lastUserMessage: lastUserMsg,
+    lastMessageId: transformedVisible.length,
+    firstIncludedMessageId: 0,
+  };
+
+  // Evaluate macros sequentially across ALL enabled entries in `prompt_order`
+  // BEFORE splitting relative vs. in-chat depth entries (matching ST `getPromptCollection`).
+  const macroResult = evaluatePromptMacros(timeline, macroCtx);
+  if (macroResult.unknownMacros.length > 0) {
+    warnings.push(
+      `Unrecognized macros left literal in prompt: ${macroResult.unknownMacros.join(", ")}`,
+    );
+  }
+
+  // ── Defer `World & Runtime State` until AFTER macro/marker pass for order-independent dedup ──
+  const omitCastSheets = macroResult.emittedSurfaces.has("charDescription");
+  const omitPlayerProfile =
+    macroResult.emittedSurfaces.has("personaDescription");
 
   const memories = retrieveMemoriesVector(state, queryEmbedding);
   const storySoFarSection = buildStorySoFarSection(state);
-  const stateSummary = summarizePlaythrough(state);
-
+  const stateSummary = summarizePlaythrough(state, {
+    omitCastSheets,
+    omitPlayerProfile,
+  });
+  const outputContract = buildOutputContract(choicesEnabled, format);
   const actionLine = `Action: ${input.actionText || "none"}`;
   const spokenLine = `Spoken: ${input.spokenText.length ? input.spokenText.join(" | ") : "none"}`;
-  const depthSection = lorebookDepth
-    ? `[Current context]\n${lorebookDepth}`
-    : "";
 
-  // Volatile tail: everything that changes every turn, ordered most-stable-first.
-  const tailBlock = [
+  const worldRuntimeBlock = [
     memories,
     storySoFarSection,
     "CURRENT STATE",
     stateSummary,
-    depthSection,
-    lorebookAfter,
     "PARSED INPUT",
     actionLine,
     spokenLine,
-    outputContract,
   ]
     .filter(Boolean)
     .join("\n\n");
 
+  const resolveMarkerContent = (id: string): string => {
+    switch (id) {
+      case ENGINE_MARKER_IDS.WORLD_INFO_BEFORE:
+        return lorebookBefore;
+      case ENGINE_MARKER_IDS.WORLD_INFO_AFTER:
+        return lorebookAfter;
+      case ENGINE_MARKER_IDS.CHAR_DESCRIPTION:
+        return compiledCharDescription;
+      case ENGINE_MARKER_IDS.PERSONA_DESCRIPTION:
+        return compiledPersonaDescription;
+      case ENGINE_MARKER_IDS.SCENARIO:
+        return compiledScenario;
+      case ENGINE_MARKER_IDS.WORLD_RUNTIME_STATE:
+        return worldRuntimeBlock;
+      case ENGINE_MARKER_IDS.OUTPUT_FORMAT:
+        return outputContract;
+      default:
+        return "";
+    }
+  };
+
+  // ── Split enabled timeline entries into relative slots around `chatHistory` + in-chat depth ──
+  const preHistoryMessages: PromptMessage[] = [];
+  const postHistoryMessages: PromptMessage[] = [];
+  const inChatInjections: DepthInjection[] = [...lorebookDepthEntries];
+  let seenChatHistory = false;
+  let authoredModulesChars = 0;
+  let emittedMarkerStateChars = 0;
+
+  for (const entry of timeline) {
+    if (!entry.enabled) continue;
+    const marker = isEngineMarker(entry);
+
+    if (entry.id === ENGINE_MARKER_IDS.CHAT_HISTORY) {
+      seenChatHistory = true;
+      continue;
+    }
+
+    const role: PromptRole = entry.role ?? "system";
+    const content = marker
+      ? resolveMarkerContent(entry.id)
+      : (macroResult.resolvedContentById.get(entry.id) ?? "");
+
+    if (!content.trim()) continue;
+
+    if (!marker) {
+      authoredModulesChars += content.length;
+    } else if (
+      entry.id === ENGINE_MARKER_IDS.CHAR_DESCRIPTION ||
+      entry.id === ENGINE_MARKER_IDS.PERSONA_DESCRIPTION ||
+      entry.id === ENGINE_MARKER_IDS.SCENARIO
+    ) {
+      emittedMarkerStateChars += content.length;
+    }
+
+    if (!marker && entry.injectionPosition === 1) {
+      inChatInjections.push({
+        role,
+        content,
+        depth: Math.max(0, entry.injectionDepth ?? 4),
+        order: entry.injectionOrder ?? 100,
+      });
+    } else if (!seenChatHistory) {
+      preHistoryMessages.push({ role, content });
+    } else {
+      postHistoryMessages.push({ role, content });
+    }
+  }
+
+  // Optional assistant_prefill (skipped with warning when jsonMode !== "off")
+  const prefillResult = resolveAssistantPrefill(
+    promptConfig.assistantPrefill,
+    options?.jsonMode,
+  );
+  if (prefillResult.warning) warnings.push(prefillResult.warning);
+  if (prefillResult.prefill) {
+    authoredModulesChars += prefillResult.prefill.length;
+  }
+
+  // ── Token Budget Maths (self-calibrated) ──
   const usable = Math.max(
     0,
     budget.contextWindow - budget.reserveOutputTokens - CONTEXT_SAFETY_RESERVE,
   );
-  // Self-calibration: only the budget maths below is scaled. The reported
-  // `breakdown`/`estimated` stay on the unscaled basis (the ratio stored back is
-  // measured/estimated), otherwise estimated would converge on measured and the
-  // correction would silently disable itself.
   const tokenScale = clampCalibration(budget.calibration);
+
+  const nonHistoryCost = (msgs: readonly { content: string }[]) =>
+    msgs.reduce(
+      (sum, m) =>
+        sum +
+        estimateTokens(m.content.length, tokenScale) +
+        PROMPT_MESSAGE_OVERHEAD_TOKENS,
+      0,
+    );
+
   const fixedCost =
-    estimateTokens(stableBlock.length, tokenScale) +
-    estimateTokens(tailBlock.length, tokenScale) +
-    estimateTokens(input.raw.length, tokenScale);
-  const { history, droppedChars } = selectHistory(
-    state,
+    nonHistoryCost(preHistoryMessages) +
+    nonHistoryCost(postHistoryMessages) +
+    nonHistoryCost(inChatInjections) +
+    estimateTokens(effectiveInputRaw.length, tokenScale) +
+    PROMPT_MESSAGE_OVERHEAD_TOKENS +
+    (prefillResult.prefill
+      ? estimateTokens(prefillResult.prefill.length, tokenScale) +
+        PROMPT_MESSAGE_OVERHEAD_TOKENS
+      : 0);
+
+  const { history, droppedChars } = selectMessagesForBudget(
+    transformedVisible,
     Math.max(0, usable - fixedCost),
     tokenScale,
+    MIN_HISTORY_MESSAGES,
   );
 
-  const messages: PromptMessage[] =
-    history.length > 0
-      ? [
-          { role: "system", content: stableBlock },
-          ...history,
-          { role: "system", content: tailBlock },
-          { role: "user", content: input.raw },
-        ]
-      : [
-          // No transcript to send (fresh playthrough, or right after a chapter
-          // close): merge the tail into the leading system message so the array
-          // never opens with two consecutive system messages.
-          {
-            role: "system",
-            content: [stableBlock, tailBlock].filter(Boolean).join("\n\n"),
-          },
-          { role: "user", content: input.raw },
-        ];
+  // Place `input.raw` inside `Chat History` as the newest message so `depth: 0`
+  // lands AFTER `input.raw` and `depth: 1` lands immediately BEFORE `input.raw`.
+  const chatStream: PromptMessage[] = [
+    ...history,
+    { role: "user", content: effectiveInputRaw },
+  ];
+  const splicedChat = spliceDepthInjections(chatStream, inChatInjections);
 
+  let rawMessages: PromptMessage[] = [
+    ...preHistoryMessages,
+    ...splicedChat,
+    ...postHistoryMessages,
+    ...(prefillResult.prefill
+      ? [{ role: "assistant" as const, content: prefillResult.prefill }]
+      : []),
+  ];
+
+  // Squash consecutive `system` messages by default on BobbinLoom presets (or when
+  // an imported ST preset sets `squashSystemMessages: true`).
+  const shouldSquashSystem = promptConfig.squashSystemMessages !== false;
+  if (shouldSquashSystem) {
+    rawMessages = squashConsecutiveSystemMessages(rawMessages);
+  }
+
+  // Preserve the exact 9-key `PromptUsageBreakdown` (unscaled for `tokenCalibration`).
   const est = estimateTokens;
   const breakdown: PromptUsageBreakdown = {
-    modules: est(renderedModules.length),
+    modules: est(authoredModulesChars),
     outputFormat: est(outputContract.length),
     lorebook: est(
       [lorebookBefore, lorebookAfter].filter(Boolean).join("\n\n").length,
     ),
     storySoFar: est(storySoFarSection.length),
-    stateSummary: est(stateSummary.length),
+    stateSummary: est(stateSummary.length + emittedMarkerStateChars),
     chatHistory: est(history.reduce((n, m) => n + m.content.length, 0)),
     memoryEvents: est(memories.length),
-    lorebookDepth: est(depthSection.length),
-    userInput: est(input.raw.length + actionLine.length + spokenLine.length),
+    lorebookDepth: est(lorebookDepth.length),
+    userInput: est(
+      effectiveInputRaw.length + actionLine.length + spokenLine.length,
+    ),
   };
-  // Meter tiling: sum-of-segments remains `estimated` so the bar's segments add
-  // up exactly, as they do today. Budget math above used its own char total.
   const estimated = (Object.values(breakdown) as number[]).reduce(
     (sum, n) => sum + n,
     0,
   );
 
   return {
-    messages,
+    messages: rawMessages,
     promptUsage: { estimated, breakdown },
     droppedHistoryChars: droppedChars,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

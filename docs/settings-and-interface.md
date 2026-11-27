@@ -7,17 +7,19 @@ order: 130
 # Settings & interface
 
 Settings opens from the header and is available from anywhere — the home screen and inside a
-playthrough alike. It has six tabs in a split sidebar layout, and panels stay mounted after their
+playthrough alike. It has eight tabs in a split sidebar layout, and panels stay mounted after their
 first visit so switching tabs never discards an in-progress draft.
 
 | Tab | What it holds |
 |---|---|
 | **Providers** | *Text Providers*, *Image Providers*, and *Provider Overrides* (per-workflow connection routing) |
-| **Prompts** | The active preset's turn modules, character-sheet format and image prompt block |
+| **Prompts** | The Working Prompt Config's unified turn timeline (with SillyTavern preset import), character-sheet format, and image prompt block |
+| **Regex** | Global and Preset Regex Scripts (Prompt-Only & Display-Only), SillyTavern regex suite JSON import/export, and a live test sandbox |
 | **Tags & Taxonomy** | The tag categories and colours the character library uses |
 | **Chat** | The switches and auto-scroll behaviour that control what the chat displays and how turns run |
 | **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, and narrow-screen panel swipe |
 | **Appearance** | Theme mode, 5 paired Dark ↔ Light theme presets, custom palette overrides, live story & markdown preview, and the active token showcase |
+| **Files & Storage** | Data directory overview and local storage management |
 
 ## Chat
 

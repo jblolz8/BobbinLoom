@@ -78,12 +78,19 @@ Prompt construction, the provider dialects and the storage layout are covered in
 
 ## How messages render
 
-Message text goes through the app's own markdown renderer: paragraphs, bullet and numbered
-lists, fenced code, blockquotes, bold/italic and inline code. Quoted dialogue — straight or
-curly quotes — gets its own accent styling, so speech reads differently from narration.
+By default, message text goes through the app's fast native markdown renderer: paragraphs, bullet and
+numbered lists, fenced code, blockquotes, bold/italic, inline code, and accent-styled spoken
+dialogue (`"..."`).
 
-The renderer is deliberately self-contained: no markdown dependency, and dialogue handling is
-part of the parser rather than a post-processing pass.
+When **Display-Only** Regex Scripts (configured in **Settings → Regex**) rewrite a message to emit
+HTML markup (such as styled HUD cards or colored dialogue spans), the message renders through the
+unified `marked` + tag-safe `.quote-text` + DOMPurify sanitizer pipeline (preserving inline
+`style="..."` attributes while stripping `<script>` and `<style>` tags). Any message modified by a
+Display-Only regex displays a **Raw / Rendered** toggle in its header so you can inspect the
+original text at any time.
+
+Assistant messages that hit the model's output token cap (`finishReason: "length"`) also display a
+**Truncated** warning badge in the message header.
 
 When **Show Message Numbers** is enabled in Settings → Chat, each user and assistant message bubble
 displays its sequential index (`#0`, `#1`, `#2`...). The Scene Overview displays the total turn count

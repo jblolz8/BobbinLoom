@@ -6,6 +6,7 @@ import type {
   ParsedUserInput,
   Playthrough,
   PromptConfig,
+  RegexScript,
   ScenarioPreferences,
   ScenarioSeed,
 } from "../schemas";
@@ -73,6 +74,9 @@ export type ProviderTurn = {
   rawOutput?: string;
   /** OpenAI finish_reason ("stop", "length", …) — surfaces truncation diagnostics. */
   finishReason?: string | null;
+  /** Non-blocking prompt-assembly warnings (e.g. skipped assistant_prefill under JSON mode,
+   *  unrecognized `{{...}}` macros) forwarded into turn patchInfo.warnings. */
+  warnings?: string[];
 };
 
 export interface TurnProvider {
@@ -82,6 +86,7 @@ export interface TurnProvider {
     choicesEnabled: boolean,
     promptConfig: PromptConfig,
     signal?: AbortSignal,
+    globalRegexScripts?: RegexScript[],
   ): Promise<ProviderTurn>;
 
   generateScenarioSeed(

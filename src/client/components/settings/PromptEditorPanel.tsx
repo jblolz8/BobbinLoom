@@ -1,39 +1,40 @@
-import { useEffect, useRef, useState } from "react";
-import { DEFAULT_CHARACTER_FORMAT } from "../../../engine/characterFormat";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../../../engine/imageDefaults";
 import {
-  DEFAULT_IMAGE_GENERATION_SETTINGS,
-  IMAGE_HISTORY_MESSAGES_MAX,
-  applyInstructionMode,
-  instructionModeApplies,
-} from "../../../engine/imageDefaults";
+  cloneCharacterFormat,
+  formatEqual,
+  imageEqual,
+  modulesEqual,
+  normalizePresetForEditor,
+  normalizePromptConfigForEditor,
+  promptConfigDiffers,
+  regexScriptsEqual,
+  resolveDropIndexByPointerY,
+  resolveImageSettings,
+  type PromptEntryFilter,
+} from "../../../engine/promptEditorState";
+import {
+  isEngineMarker,
+  isNonDeletableMarker,
+} from "../../../engine/promptTimeline";
 import type {
   CharacterFormat,
   CharacterFormatSection,
   ImageGenerationSettings,
-  ImageInstructionMode,
   PromptConfig,
+  TextJsonMode,
 } from "../../../schemas";
 import {
   Badge,
   Button,
   Card,
-  Checkbox,
   DragGhost,
-  DragHandle,
-  FormGrid,
-  FormSection,
-  Header,
-  Modal,
   SimpleSelect,
-  Slider,
   Stack,
-  SwitchRow,
   Tabs,
   Text,
-  TextArea,
   TextInput,
   TooltipIcon,
-  type SimpleSelectOption,
 } from "../base";
 import { ConfirmModal } from "../common";
 import {
@@ -41,144 +42,41 @@ import {
   deletePreset,
   getPreset,
   getPromptConfig,
+  importPromptPreset,
   listPresets,
+  listProviderConnections,
   patchPromptConfig,
   setActivePreset as requestActivePreset,
   updatePreset,
   type Preset,
   type PresetModule,
   type PresetSummary,
-  type PromptModuleSet,
 } from "../../api";
+import { CharacterFormatTab } from "./promptEditor/CharacterFormatTab";
+import { ImageSettingsTab } from "./promptEditor/ImageSettingsTab";
+import {
+  TurnTimelineTab,
+  type EditModuleFormState,
+} from "./promptEditor/TurnTimelineTab";
 
-/** How long typing settles before the global config is written. Long enough that
- *  a keystroke burst is one write; short enough that closing Settings right after
- *  typing still lands (the pending write is flushed on unmount). */
+export { modulesEqual, formatEqual, imageEqual, promptConfigDiffers };
+
+export type PromptPanelHandle = {
+  flushPendingSave: () => Promise<void>;
+  hasOpenSubDraft: () => boolean;
+};
+
+export type PromptEditorPanelProps = {
+  active?: boolean;
+  panelRef?: React.Ref<PromptPanelHandle>;
+};
+
 const PERSIST_DEBOUNCE_MS = 400;
-
-/** Order-insensitive module comparison: reordering is a real change, so order is
- *  compared, but the array is canonicalised by `order` first so a re-fetch that
- *  returns the same modules in a different array position is not "dirty". */
-export function modulesEqual(
-  a: PromptModuleSet | undefined,
-  b: PromptModuleSet | undefined,
-): boolean {
-  const norm = (set?: PromptModuleSet) =>
-    JSON.stringify(
-      [...(set?.turn ?? [])]
-        .sort((x, y) => x.order - y.order)
-        .map((m) => [
-          m.id,
-          m.name,
-          m.description,
-          m.content,
-          m.order,
-          m.enabled,
-        ]),
-    );
-  return norm(a) === norm(b);
-}
-
-function canonicalSectionTuple(s: CharacterFormatSection) {
-  return [
-    s.name,
-    s.order,
-    s.instruction ?? "",
-    s.examples ?? [],
-    s.exampleBody ?? "",
-    !!s.inline,
-  ] as const;
-}
-
-/** Key-order-independent CharacterFormat comparison: `AppSettingsSchema.safeParse`
- *  reconstructs sections in schema key order when `user-settings.json` is read back,
- *  whereas `prompt-presets.json` may list `"inline"` before `"exampleBody"`.
- *  Comparing canonical field tuples ensures key order never causes a false dirty state. */
-export function formatEqual(
-  a: CharacterFormat | undefined,
-  b: CharacterFormat | undefined,
-): boolean {
-  if (!a?.sections?.length && !b?.sections?.length) return true;
-  const norm = (fmt?: CharacterFormat) => {
-    const resolved = cloneFormat(fmt);
-    return JSON.stringify(resolved.sections.map(canonicalSectionTuple));
-  };
-  return norm(a) === norm(b);
-}
-
-function resolveImageSettings(
-  block?: ImageGenerationSettings,
-): ImageGenerationSettings {
-  return { ...DEFAULT_IMAGE_GENERATION_SETTINGS, ...(block ?? {}) };
-}
-
-function canonicalImageTuple(block?: ImageGenerationSettings) {
-  const m = resolveImageSettings(block);
-  return [
-    m.instruction,
-    m.instructionMode,
-    m.positivePrefix,
-    m.negativePrefix,
-    m.promptCharacterLimit,
-    m.includeState,
-    m.includeCast,
-    m.historyMessages,
-    m.includePreviousAnswer,
-  ] as const;
-}
-
-/** Defaults are filled on BOTH sides and compared as a canonical tuple so property
- *  key order in `prompt-presets.json` vs `user-settings.json` never causes a false diff. */
-export function imageEqual(
-  a: ImageGenerationSettings | undefined,
-  b: ImageGenerationSettings | undefined,
-): boolean {
-  return (
-    JSON.stringify(canonicalImageTuple(a)) ===
-    JSON.stringify(canonicalImageTuple(b))
-  );
-}
-
-/** Whether the live global config differs from the preset it is backing — the
- *  single definition of "dirty", driving both the Save-enable and the
- *  Load/Reload discard-confirm. */
-export function promptConfigDiffers(
-  config: PromptConfig,
-  preset: Preset,
-): boolean {
-  if (!modulesEqual(config.modules, preset.modules)) return true;
-  if (!formatEqual(config.characterFormat, preset.characterFormat)) return true;
-  if (!imageEqual(config.imageGeneration, preset.imageGeneration)) return true;
-  return false;
-}
-
-function cloneFormat(format?: CharacterFormat): CharacterFormat {
-  if (!format || format.sections.length === 0)
-    return JSON.parse(
-      JSON.stringify(DEFAULT_CHARACTER_FORMAT),
-    ) as CharacterFormat;
-  return JSON.parse(JSON.stringify(format)) as CharacterFormat;
-}
 
 function reindex(sections: CharacterFormatSection[]): CharacterFormatSection[] {
   return sections.map((s, i) => ({ ...s, order: i + 1 }));
 }
 
-/** Examples → single plain-text textarea value (raw join, no transform). */
-function examplesToText(examples?: string[]): string {
-  return (examples ?? []).join("\n");
-}
-
-/** Plain textarea value → examples: split lines, keep trimmed non-empty lines. */
-function textToExamples(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-/** Nearest scrollable ancestor of an element, or null. Used to auto-scroll the
- *  module or format list while dragging near its top/bottom edge. */
 function getScrollParent(el: HTMLElement | null): HTMLElement | null {
   let node = el?.parentElement ?? null;
   while (node) {
@@ -206,233 +104,52 @@ const CONTEXT_TABS: Array<{ value: EditorTab; label: string }> = [
   { value: "image", label: "Image Generation" },
 ];
 
-/** The two perspectives, as a base SimpleSelect option list (it is string-generic,
- *  so the union type rides along and the handler gets a clean "pov" | "scene"). */
-const INSTRUCTION_MODE_OPTIONS: Array<
-  SimpleSelectOption<ImageInstructionMode>
-> = [
-  { value: "pov", label: "POV — the scene is seen through the player's eyes" },
-  {
-    value: "scene",
-    label: "Scene — third-person frame, everyone in it is a character",
-  },
-];
-
-/** One dialog at a time. A union rather than a pile of booleans, and one render
- *  helper below rather than a backdrop each — the repo's pattern for modal
- *  confirmations. */
 type PendingDialog =
   | { kind: "newPresetName"; value: string }
   | { kind: "renamePreset"; value: string }
   | { kind: "deletePreset" }
   | { kind: "deleteModule"; moduleId: string; name: string }
   | { kind: "deleteSection"; index: number; name: string }
-  /** Load/Reload (or a preset switch) that would discard unsaved edits. */
   | { kind: "confirmLoad"; presetId: string };
-
-type CharacterFormatRowProps = {
-  section: CharacterFormatSection;
-  baselineSection?: CharacterFormatSection;
-  hasBaseline: boolean;
-  index: number;
-  isDragging: boolean;
-  isDropTarget: boolean;
-  rowRef: (el: HTMLElement | null) => void;
-  onGripPointerDown: (e: React.PointerEvent, index: number) => void;
-  onChange: (index: number, patch: Partial<CharacterFormatSection>) => void;
-  onRemove: (index: number) => void;
-};
-
-/** A single editable Character Sheet section row. Owns the Examples textarea's
- *  raw draft locally so typing is freeform; normalization to the stored
- *  string[] happens once on blur. Rows reorder via pointer-based drag on the
- *  grip handle — a single implementation that works for both mouse and touch
- *  (native HTML5 drag-and-drop has no touch support, so we use pointer events). */
-function CharacterFormatRow({
-  section,
-  baselineSection,
-  hasBaseline,
-  index,
-  isDragging,
-  isDropTarget,
-  rowRef,
-  onGripPointerDown,
-  onChange,
-  onRemove,
-}: CharacterFormatRowProps) {
-  const [draft, setDraft] = useState(() => examplesToText(section.examples));
-  const lastCommittedExamplesRef = useRef<string>(
-    JSON.stringify(section.examples ?? []),
-  );
-
-  // Reseed the draft only when `section.examples` changes externally (preset
-  // switch, reload, or section reorder). While the user is typing in this
-  // textarea, `lastCommittedExamplesRef` already matches `section.examples`, so
-  // freeform newlines and spaces are preserved without interruption.
-  useEffect(() => {
-    const serialized = JSON.stringify(section.examples ?? []);
-    if (serialized !== lastCommittedExamplesRef.current) {
-      lastCommittedExamplesRef.current = serialized;
-      setDraft(examplesToText(section.examples));
-    }
-  }, [section.examples]);
-
-  const isNewSection = hasBaseline && !baselineSection;
-  const nameDirty =
-    hasBaseline && (!baselineSection || section.name !== baselineSection.name);
-  const orderDirty =
-    hasBaseline && !!baselineSection && section.order !== baselineSection.order;
-  const inlineDirty =
-    hasBaseline &&
-    (!baselineSection || !!section.inline !== !!baselineSection.inline);
-  const instructionDirty =
-    hasBaseline &&
-    (!baselineSection ||
-      (section.instruction ?? "") !== (baselineSection.instruction ?? ""));
-  const examplesDirty =
-    hasBaseline &&
-    (!baselineSection ||
-      JSON.stringify(section.examples ?? []) !==
-        JSON.stringify(baselineSection.examples ?? []));
-  const bodyDirty =
-    hasBaseline &&
-    (!baselineSection ||
-      (section.exampleBody ?? "") !== (baselineSection.exampleBody ?? ""));
-  const sectionDirty =
-    isNewSection ||
-    nameDirty ||
-    orderDirty ||
-    inlineDirty ||
-    instructionDirty ||
-    examplesDirty ||
-    bodyDirty;
-
-  return (
-    <Card
-      ref={rowRef}
-      variant="elevated"
-      padding="sm"
-      dirty={sectionDirty}
-      dragging={isDragging}
-      dropTarget={isDropTarget}
-      data-section-row={index}
-    >
-      <Stack direction="column" align="stretch" gap="xs">
-        <Stack direction="row" align="center" gap="xs" wrap>
-          <Badge variant={orderDirty ? "warning" : "neutral"} size="xs">
-            {index + 1}
-          </Badge>
-          <Stack direction="row" align="center" flex1>
-            <TextInput
-              size="sm"
-              fullWidth
-              dirty={nameDirty}
-              value={section.name}
-              onChange={(e) => onChange(index, { name: e.target.value })}
-              placeholder="Section name, e.g. Occupation"
-              aria-label={`Section ${index + 1} name`}
-            />
-          </Stack>
-          {sectionDirty && (
-            <Badge variant="warning" size="xs">
-              {isNewSection ? "New" : "Modified"}
-            </Badge>
-          )}
-          <Checkbox
-            label="Inline"
-            tooltip="Render as [Name]: value on one line instead of a multi-line section."
-            dirty={inlineDirty}
-            checked={!!section.inline}
-            onChange={(e) => onChange(index, { inline: e.target.checked })}
-          />
-          <Stack direction="row" align="center" gap="2xs">
-            <DragHandle onPointerDown={(e) => onGripPointerDown(e, index)} />
-            <Button
-              variant="danger"
-              size="xs"
-              iconOnly
-              leftIcon="X"
-              tooltip="Delete section"
-              aria-label={`Delete section ${index + 1}`}
-              onClick={() => onRemove(index)}
-            />
-          </Stack>
-        </Stack>
-
-        <TextArea
-          label="Instruction"
-          tooltip="Instruction for the model explaining what this section should contain."
-          dirty={instructionDirty}
-          size="sm"
-          rows={2}
-          value={section.instruction}
-          onChange={(e) => onChange(index, { instruction: e.target.value })}
-          placeholder="Instruction for the model: what this section should contain."
-          aria-label={`Section ${index + 1} instruction`}
-        />
-        <TextArea
-          label="Expected Content (One per line)"
-          tooltip="Expected content — one line per bullet. Shown to the model as examples of what this section should contain."
-          dirty={examplesDirty}
-          size="sm"
-          rows={3}
-          value={draft}
-          onChange={(e) => {
-            const nextText = e.target.value;
-            setDraft(nextText);
-            const nextExamples = textToExamples(nextText);
-            const serialized = JSON.stringify(nextExamples);
-            if (serialized !== lastCommittedExamplesRef.current) {
-              lastCommittedExamplesRef.current = serialized;
-              onChange(index, { examples: nextExamples });
-            }
-          }}
-          onBlur={() => setDraft(examplesToText(section.examples))}
-          placeholder="Expected content — one line per bullet."
-          aria-label={`Section ${index + 1} examples`}
-        />
-        <TextArea
-          label="Sample Sheet Body"
-          tooltip="How this section looks in a finished character sheet. Multi-line is supported; this is the shape the model imitates."
-          dirty={bodyDirty}
-          size="sm"
-          rows={4}
-          value={section.exampleBody ?? ""}
-          onChange={(e) => onChange(index, { exampleBody: e.target.value })}
-          placeholder="Sample sheet body — how this section looks in a finished sheet."
-          aria-label={`Section ${index + 1} sample body`}
-        />
-      </Stack>
-    </Card>
-  );
-}
 
 type DragState = {
   list: "turn" | "sheet";
   fromIndex: number;
 };
 
-export function PromptEditorPanel() {
+export function PromptEditorPanel({
+  active = true,
+  panelRef,
+}: PromptEditorPanelProps = {}) {
   const [presets, setPresets] = useState<PresetSummary[]>([]);
   const [activePresetId, setActivePresetId] = useState<string>("default");
   const [activePreset, setActivePreset] = useState<Preset | null>(null);
   const [config, setConfig] = useState<PromptConfig>({ modules: { turn: [] } });
   const [saving, setSaving] = useState(false);
   const [editingModule, setEditingModule] = useState<PresetModule | null>(null);
-  const [editModuleForm, setEditModuleForm] = useState<{
-    name: string;
-    description: string;
-    content: string;
-  }>({ name: "", description: "", content: "" });
+  const [editModuleForm, setEditModuleForm] = useState<EditModuleFormState>({
+    name: "",
+    description: "",
+    content: "",
+    role: "system",
+    injectionPosition: 0,
+    injectionDepth: 4,
+    injectionOrder: 100,
+  });
   const [activeContextTab, setActiveContextTab] = useState<EditorTab>("turn");
   const [status, setStatus] = useState<string | null>(null);
-  /** A failure and a success used to look identical. Every catch reports through
-   *  `reportStatus(..., true)` so the line can say so. */
   const [statusError, setStatusError] = useState(false);
   const [dialog, setDialog] = useState<PendingDialog | null>(null);
+  const [entryFilter, setEntryFilter] = useState<PromptEntryFilter>({
+    query: "",
+    enabledOnly: false,
+    role: "all",
+    position: "all",
+  });
+  const [activeTextJsonMode, setActiveTextJsonMode] =
+    useState<TextJsonMode>("auto");
+  const importFileRef = useRef<HTMLInputElement>(null);
 
-  // Unified pointer-based drag state for reordering both Turn modules and
-  // Character Sheet sections (works for both mouse and touch).
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
   const [dragGhost, setDragGhost] = useState<{
@@ -444,12 +161,12 @@ export function PromptEditorPanel() {
   const sectionRowRefs = useRef<(HTMLElement | null)[]>([]);
   const overIndexRef = useRef<number | null>(null);
 
-  /** The newest config, readable from timers and the unmount flush that must not
-   *  close over a stale render's value. */
   const configRef = useRef<PromptConfig>(config);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Monotonic sequence guard so an older in-flight preset load/save never
-   *  overwrites a newer operation's state. */
+  /** Accumulates ONLY modified fields between debounce ticks so cross-tab edits
+   *  (e.g., Preset Regex Scripts in `RegexScriptsPanel`) are never overwritten. */
+  const pendingPatchRef = useRef<Partial<PromptConfig> | null>(null);
+  const inFlightPatchRef = useRef<Promise<void>>(Promise.resolve());
   const opSeqRef = useRef(0);
 
   function cancelPendingPersist() {
@@ -457,48 +174,94 @@ export function PromptEditorPanel() {
       clearTimeout(persistTimer.current);
       persistTimer.current = null;
     }
+    pendingPatchRef.current = null;
   }
 
-  function flushPendingPersist() {
+  function sendPatchNow(patch: Partial<PromptConfig>): Promise<void> {
+    const task = patchPromptConfig(patch)
+      .then(() => {})
+      .catch((e) => {
+        reportStatus(e instanceof Error ? e.message : String(e), true);
+      });
+    inFlightPatchRef.current = inFlightPatchRef.current
+      .catch(() => {})
+      .then(() => task);
+    return task;
+  }
+
+  function flushPendingPersist(): Promise<void> {
     if (persistTimer.current) {
       clearTimeout(persistTimer.current);
       persistTimer.current = null;
-      void patchPromptConfig(configRef.current).catch(() => {});
     }
+    const patch = pendingPatchRef.current;
+    pendingPatchRef.current = null;
+    if (patch) {
+      return sendPatchNow(patch);
+    }
+    return inFlightPatchRef.current;
   }
+
+  useImperativeHandle(
+    panelRef,
+    () => ({
+      flushPendingSave: flushPendingPersist,
+      hasOpenSubDraft: () => Boolean(editingModule),
+    }),
+    [editingModule],
+  );
 
   function reportStatus(text: string | null, isError = false) {
     setStatus(text);
     setStatusError(isError);
   }
 
-  // Auto-clear non-error status badges after 4 seconds so the header stays clean.
   useEffect(() => {
     if (!status || statusError) return;
     const timer = setTimeout(() => setStatus(null), 4000);
     return () => clearTimeout(timer);
   }, [status, statusError]);
 
-  // ── Load the global config once ──
+  // Flush when leaving the Prompts tab, and reload Working Prompt Config + active
+  // Text Provider `jsonMode` whenever returning to the tab so cross-tab edits
+  // (Preset Regex Scripts in Settings -> Regex, JSON Mode in Providers -> Text)
+  // are immediately synchronized without stale overwrites.
   useEffect(() => {
+    if (!active) {
+      void flushPendingPersist();
+      return;
+    }
     let cancelled = false;
     const seq = ++opSeqRef.current;
     void (async () => {
       try {
-        const [summaries, state] = await Promise.all([
+        await inFlightPatchRef.current;
+        const [summaries, state, reg] = await Promise.all([
           listPresets(),
           getPromptConfig(),
+          listProviderConnections().catch(() => null),
         ]);
         if (cancelled || seq !== opSeqRef.current) return;
         const full = await getPreset(state.activePresetId).catch(() => null);
         if (cancelled || seq !== opSeqRef.current) return;
-        // Commit all state synchronously in one batch so `config` and `activePreset`
-        // transition together in the same render without an intermediate dirty frame.
+
+        const normalizedConfig = normalizePromptConfigForEditor(
+          state.promptConfig,
+        );
+        const normalizedPreset = full ? normalizePresetForEditor(full) : null;
+
         setPresets(summaries);
         setActivePresetId(state.activePresetId);
-        setConfig(state.promptConfig);
-        configRef.current = state.promptConfig;
-        setActivePreset(full);
+        setConfig(normalizedConfig);
+        configRef.current = normalizedConfig;
+        setActivePreset(normalizedPreset);
+
+        if (reg) {
+          const conn = reg.connections.find(
+            (c) => c.id === reg.activeTextProviderId,
+          );
+          setActiveTextJsonMode(conn?.jsonMode ?? "auto");
+        }
       } catch (e) {
         if (!cancelled && seq === opSeqRef.current) {
           reportStatus(e instanceof Error ? e.message : String(e), true);
@@ -508,43 +271,76 @@ export function PromptEditorPanel() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [active]);
 
-  // Flush a pending write on unmount, so a change made just before Settings
-  // closes is not lost with the timer.
   useEffect(
     () => () => {
-      flushPendingPersist();
+      void flushPendingPersist();
     },
     [],
   );
 
-  /** Apply a change to the local config immediately (so the UI is responsive)
-   *  and schedule a debounced write of the WHOLE config — one global source, so
-   *  any edit reaches every playthrough's next generation. */
   function persist(patch: Partial<PromptConfig>) {
     const next: PromptConfig = { ...configRef.current, ...patch };
     configRef.current = next;
     setConfig(next);
-    cancelPendingPersist();
+    pendingPatchRef.current = {
+      ...(pendingPatchRef.current ?? {}),
+      ...patch,
+    };
+    if (persistTimer.current) {
+      clearTimeout(persistTimer.current);
+    }
     persistTimer.current = setTimeout(() => {
       persistTimer.current = null;
-      void patchPromptConfig(next).catch((e) =>
-        reportStatus(e instanceof Error ? e.message : String(e), true),
-      );
+      const toSend = pendingPatchRef.current;
+      pendingPatchRef.current = null;
+      if (toSend) {
+        void sendPatchNow(toSend);
+      }
     }, PERSIST_DEBOUNCE_MS);
   }
 
-  const turnDirty = activePreset
-    ? !modulesEqual(config.modules, activePreset.modules)
-    : false;
-  const sheetDirty = activePreset
-    ? !formatEqual(config.characterFormat, activePreset.characterFormat)
-    : false;
-  const imageDirty = activePreset
-    ? !imageEqual(config.imageGeneration, activePreset.imageGeneration)
-    : false;
-  const dirty = turnDirty || sheetDirty || imageDirty;
+  // Memoized dirty flags and baseline lookups — avoids redundant JSON.stringify
+  // and structuredClone work on filter keystrokes and 60-120Hz drag frames.
+  const turnDirty = useMemo(
+    () =>
+      activePreset
+        ? !modulesEqual(config.modules, activePreset.modules) ||
+          Boolean(config.squashSystemMessages ?? true) !==
+            Boolean(activePreset.squashSystemMessages ?? true) ||
+          (config.assistantPrefill ?? "") !==
+            (activePreset.assistantPrefill ?? "")
+        : false,
+    [
+      activePreset,
+      config.modules,
+      config.squashSystemMessages,
+      config.assistantPrefill,
+    ],
+  );
+  const sheetDirty = useMemo(
+    () =>
+      activePreset
+        ? !formatEqual(config.characterFormat, activePreset.characterFormat)
+        : false,
+    [activePreset, config.characterFormat],
+  );
+  const imageDirty = useMemo(
+    () =>
+      activePreset
+        ? !imageEqual(config.imageGeneration, activePreset.imageGeneration)
+        : false,
+    [activePreset, config.imageGeneration],
+  );
+  const regexDirty = useMemo(
+    () =>
+      activePreset
+        ? !regexScriptsEqual(config.regexScripts, activePreset.regexScripts)
+        : false,
+    [activePreset, config.regexScripts],
+  );
+  const dirty = turnDirty || sheetDirty || imageDirty || regexDirty;
 
   const activePresetReadonly = activePreset?.readonly ?? false;
   const activePresetName =
@@ -552,25 +348,41 @@ export function PromptEditorPanel() {
     presets.find((p) => p.id === activePresetId)?.name ??
     activePresetId;
 
-  const format = config.characterFormat ?? cloneFormat(undefined);
+  const format = useMemo(
+    () => config.characterFormat ?? cloneCharacterFormat(undefined),
+    [config.characterFormat],
+  );
   const image = config.imageGeneration ?? DEFAULT_IMAGE_GENERATION_SETTINGS;
 
-  // Baseline lookups from the saved preset for granular per-item dirty indicators
-  const presetModulesById = new Map<string, PresetModule>(
-    (activePreset?.modules.turn ?? []).map((m) => [m.id, m]),
+  const presetModulesById = useMemo(
+    () =>
+      new Map<string, PresetModule>(
+        (activePreset?.modules.turn ?? []).map((m) => [m.id, m]),
+      ),
+    [activePreset],
   );
-  const baselineFormat = activePreset
-    ? cloneFormat(activePreset.characterFormat)
-    : null;
-  const baselineSectionsByName = new Map<string, CharacterFormatSection>(
-    (baselineFormat?.sections ?? []).map((s) => [s.name, s]),
+  const baselineFormat = useMemo(
+    () =>
+      activePreset ? cloneCharacterFormat(activePreset.characterFormat) : null,
+    [activePreset],
   );
-  const baseImage = activePreset
-    ? resolveImageSettings(activePreset.imageGeneration)
-    : null;
+  const baselineSectionsByName = useMemo(
+    () =>
+      new Map<string, CharacterFormatSection>(
+        (baselineFormat?.sections ?? []).map((s) => [s.name, s]),
+      ),
+    [baselineFormat],
+  );
+  const baseImage = useMemo(
+    () =>
+      activePreset ? resolveImageSettings(activePreset.imageGeneration) : null,
+    [activePreset],
+  );
+  const sortedModules = useMemo(
+    () => [...config.modules.turn].sort((a, b) => a.order - b.order),
+    [config.modules.turn],
+  );
 
-  /** Load a preset's saved config over the global config. Switch and reload are
-   *  the same server operation — both discard unsaved edits. */
   async function applyActivePreset(presetId: string) {
     cancelPendingPersist();
     const seq = ++opSeqRef.current;
@@ -587,14 +399,20 @@ export function PromptEditorPanel() {
           ? full
           : await getPreset(state.activePresetId).catch(() => null);
       if (seq !== opSeqRef.current) return;
-      // Update `activePresetId`, `config`, and `activePreset` in one synchronous
-      // batch so React never renders the new config against the old preset baseline.
+
+      const normalizedConfig = normalizePromptConfigForEditor(
+        state.promptConfig,
+      );
+      const normalizedPreset = resolvedPreset
+        ? normalizePresetForEditor(resolvedPreset)
+        : null;
+
       setActivePresetId(state.activePresetId);
-      setConfig(state.promptConfig);
-      configRef.current = state.promptConfig;
-      setActivePreset(resolvedPreset);
+      setConfig(normalizedConfig);
+      configRef.current = normalizedConfig;
+      setActivePreset(normalizedPreset);
       const name =
-        resolvedPreset?.name ??
+        normalizedPreset?.name ??
         presets.find((p) => p.id === state.activePresetId)?.name ??
         state.activePresetId;
       reportStatus(`Loaded "${name}".`);
@@ -609,7 +427,6 @@ export function PromptEditorPanel() {
     }
   }
 
-  /** Switching presets discards unsaved edits, so it confirms first when dirty. */
   function switchPreset(presetId: string) {
     if (saving || presetId === activePresetId) return;
     if (dirty) {
@@ -619,8 +436,6 @@ export function PromptEditorPanel() {
     void applyActivePreset(presetId);
   }
 
-  /** Load/Reload: re-copy the backing preset over the global config, discarding
-   *  the temporary changes. Confirms first when there is anything to discard. */
   function reloadPreset() {
     if (saving) return;
     if (!dirty) {
@@ -632,7 +447,7 @@ export function PromptEditorPanel() {
 
   async function savePreset() {
     if (activePresetReadonly || saving || !dirty) return;
-    flushPendingPersist();
+    await flushPendingPersist();
     const seq = ++opSeqRef.current;
     const snapshot = configRef.current;
     setSaving(true);
@@ -642,9 +457,12 @@ export function PromptEditorPanel() {
         modules: snapshot.modules,
         characterFormat: snapshot.characterFormat,
         imageGeneration: snapshot.imageGeneration,
+        squashSystemMessages: snapshot.squashSystemMessages,
+        assistantPrefill: snapshot.assistantPrefill,
+        regexScripts: snapshot.regexScripts,
       });
       if (seq !== opSeqRef.current) return;
-      setActivePreset(updated);
+      setActivePreset(normalizePresetForEditor(updated));
       reportStatus(`"${updated.name}" saved.`);
     } catch (e) {
       if (seq === opSeqRef.current) {
@@ -663,7 +481,7 @@ export function PromptEditorPanel() {
 
   async function createPresetFromName(name: string) {
     if (!name || saving) return;
-    cancelPendingPersist();
+    await flushPendingPersist();
     const seq = ++opSeqRef.current;
     const snapshot = configRef.current;
     setSaving(true);
@@ -674,19 +492,23 @@ export function PromptEditorPanel() {
         modules: snapshot.modules,
         characterFormat: snapshot.characterFormat,
         imageGeneration: snapshot.imageGeneration,
+        squashSystemMessages: snapshot.squashSystemMessages,
+        assistantPrefill: snapshot.assistantPrefill,
+        regexScripts: snapshot.regexScripts,
       });
-      // Make the new preset the server's backing preset too, so a restart does not
-      // come back pointing at the old preset with an identical-but-"dirty" config.
       const [state, nextSummaries] = await Promise.all([
         requestActivePreset(updated.id),
         listPresets(),
       ]);
       if (seq !== opSeqRef.current) return;
+      const normalizedConfig = normalizePromptConfigForEditor(
+        state.promptConfig,
+      );
       setPresets(nextSummaries);
       setActivePresetId(state.activePresetId);
-      setConfig(state.promptConfig);
-      configRef.current = state.promptConfig;
-      setActivePreset(updated);
+      setConfig(normalizedConfig);
+      configRef.current = normalizedConfig;
+      setActivePreset(normalizePresetForEditor(updated));
       reportStatus(`Saved as "${updated.name}".`);
     } catch (e) {
       if (seq === opSeqRef.current) {
@@ -696,6 +518,48 @@ export function PromptEditorPanel() {
       if (seq === opSeqRef.current) {
         setSaving(false);
         setDialog(null);
+      }
+    }
+  }
+
+  async function handleImportStPreset(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || saving) return;
+    cancelPendingPersist();
+    const seq = ++opSeqRef.current;
+    setSaving(true);
+    reportStatus(null);
+    try {
+      const parsed = JSON.parse(await file.text()) as unknown;
+      const { preset, report } = await importPromptPreset(file.name, parsed);
+      const [state, nextSummaries] = await Promise.all([
+        requestActivePreset(preset.id),
+        listPresets(),
+      ]);
+      if (seq !== opSeqRef.current) return;
+      const normalizedConfig = normalizePromptConfigForEditor(
+        state.promptConfig,
+      );
+      setPresets(nextSummaries);
+      setActivePresetId(state.activePresetId);
+      setConfig(normalizedConfig);
+      configRef.current = normalizedConfig;
+      setActivePreset(normalizePresetForEditor(preset));
+      const regexNote =
+        report.importedRegexScripts > 0
+          ? `, ${report.importedRegexScripts} regex scripts`
+          : "";
+      reportStatus(
+        `Imported "${preset.name}" (${report.enabledEntries}/${report.importedEntries} entries${regexNote}).`,
+      );
+    } catch (err) {
+      if (seq === opSeqRef.current) {
+        reportStatus(err instanceof Error ? err.message : String(err), true);
+      }
+    } finally {
+      if (seq === opSeqRef.current) {
+        setSaving(false);
       }
     }
   }
@@ -714,7 +578,7 @@ export function PromptEditorPanel() {
       const updated = await updatePreset(activePresetId, { name });
       const nextSummaries = await listPresets();
       if (seq !== opSeqRef.current) return;
-      setActivePreset(updated);
+      setActivePreset(normalizePresetForEditor(updated));
       setPresets(nextSummaries);
       reportStatus(`Renamed to "${updated.name}".`);
     } catch (e) {
@@ -734,8 +598,6 @@ export function PromptEditorPanel() {
     setDialog({ kind: "deletePreset" });
   }
 
-  /** The dialog stays open (with its spinner) until the delete lands: a failure has to
-   *  be visible where the user pressed, not only in the status line behind it. */
   async function deleteActivePreset() {
     cancelPendingPersist();
     const seq = ++opSeqRef.current;
@@ -754,11 +616,16 @@ export function PromptEditorPanel() {
           ? full
           : await getPreset(state.activePresetId).catch(() => null);
       if (seq !== opSeqRef.current) return;
+      const normalizedConfig = normalizePromptConfigForEditor(
+        state.promptConfig,
+      );
       setPresets(nextSummaries);
       setActivePresetId(state.activePresetId);
-      setConfig(state.promptConfig);
-      configRef.current = state.promptConfig;
-      setActivePreset(resolvedPreset);
+      setConfig(normalizedConfig);
+      configRef.current = normalizedConfig;
+      setActivePreset(
+        resolvedPreset ? normalizePresetForEditor(resolvedPreset) : null,
+      );
       reportStatus("Preset deleted. Loaded Default.");
     } catch (e) {
       if (seq === opSeqRef.current) {
@@ -792,11 +659,21 @@ export function PromptEditorPanel() {
       name: mod.name,
       description: mod.description,
       content: mod.content,
+      role: mod.role ?? "system",
+      injectionPosition: mod.injectionPosition === 1 ? 1 : 0,
+      injectionDepth: mod.injectionDepth ?? 4,
+      injectionOrder: mod.injectionOrder ?? 100,
     });
   }
 
   function saveEditModule() {
     if (!editingModule) return;
+    const isMarker = isEngineMarker(editingModule);
+    const depth = Math.max(
+      0,
+      Math.floor(Number(editModuleForm.injectionDepth) || 0),
+    );
+    const order = Math.floor(Number(editModuleForm.injectionOrder) || 0);
     persistModules(
       configRef.current.modules.turn.map((m) =>
         m.id === editingModule.id
@@ -804,7 +681,17 @@ export function PromptEditorPanel() {
               ...m,
               name: editModuleForm.name,
               description: editModuleForm.description,
-              content: editModuleForm.content,
+              content: isMarker ? m.content : editModuleForm.content,
+              role: isMarker ? m.role : editModuleForm.role,
+              injectionPosition: isMarker ? 0 : editModuleForm.injectionPosition,
+              injectionDepth:
+                !isMarker && editModuleForm.injectionPosition === 1
+                  ? depth
+                  : undefined,
+              injectionOrder:
+                !isMarker && editModuleForm.injectionPosition === 1
+                  ? order
+                  : undefined,
             }
           : m,
       ),
@@ -813,10 +700,15 @@ export function PromptEditorPanel() {
   }
 
   function deleteModule(moduleId: string, name: string) {
+    if (isNonDeletableMarker(moduleId)) return;
     setDialog({ kind: "deleteModule", moduleId, name });
   }
 
   function applyModuleDelete(moduleId: string) {
+    if (isNonDeletableMarker(moduleId)) {
+      setDialog(null);
+      return;
+    }
     persistModules(
       configRef.current.modules.turn.filter((m) => m.id !== moduleId),
     );
@@ -831,10 +723,20 @@ export function PromptEditorPanel() {
       content: "",
       order: configRef.current.modules.turn.length + 1,
       enabled: true,
+      role: "system",
+      injectionPosition: 0,
     };
     persistModules([...configRef.current.modules.turn, newMod]);
     setEditingModule(newMod);
-    setEditModuleForm({ name: newMod.name, description: "", content: "" });
+    setEditModuleForm({
+      name: newMod.name,
+      description: "",
+      content: "",
+      role: "system",
+      injectionPosition: 0,
+      injectionDepth: 4,
+      injectionOrder: 100,
+    });
   }
 
   // ── Character format (sections) editor ──
@@ -892,7 +794,7 @@ export function PromptEditorPanel() {
     persist({ imageGeneration: { ...image, ...patch } });
   }
 
-  // ── Unified Pointer Drag-and-Drop (Turn modules & Character Sheet sections) ──
+  // ── Unified Pointer Drag-and-Drop ──
 
   const setModuleRowRef = (index: number) => (el: HTMLElement | null) => {
     moduleRowRefs.current[index] = el;
@@ -946,18 +848,13 @@ export function PromptEditorPanel() {
     persistFormat({ ...format, sections: reindex(sections) });
   }
 
-  // While a module or section is being dragged, track the pointer on the window:
-  // move the ghost, highlight the row under the pointer, and commit the reorder on release.
   useEffect(() => {
     if (!dragState) return;
     const { list, fromIndex } = dragState;
     const refs = list === "turn" ? moduleRowRefs : sectionRowRefs;
-    const rowAttr = list === "turn" ? "data-module-row" : "data-section-row";
 
     function onMove(e: PointerEvent) {
       setDragGhost((g) => (g ? { ...g, x: e.clientX, y: e.clientY } : g));
-      // Auto-scroll when the pointer nears the top/bottom edge of the scroll
-      // container, so a row can be dragged to an off-screen position.
       const container = getScrollParent(refs.current[fromIndex] ?? null);
       if (container) {
         const rect = container.getBoundingClientRect();
@@ -968,12 +865,11 @@ export function PromptEditorPanel() {
           container.scrollTop += (e.clientY - (rect.bottom - edge)) * 0.5;
         }
       }
-      const el = document.elementFromPoint(e.clientX, e.clientY);
-      const row = el && (el.closest(`[${rowAttr}]`) as HTMLElement | null);
-      if (row) {
-        const idx = Number(
-          list === "turn" ? row.dataset.moduleRow : row.dataset.sectionRow,
-        );
+      const idx = resolveDropIndexByPointerY(
+        e.clientY,
+        refs.current.map((el) => (el ? el.getBoundingClientRect() : null)),
+      );
+      if (idx != null) {
         overIndexRef.current = idx;
         setOverIndex(idx);
       }
@@ -1002,8 +898,6 @@ export function PromptEditorPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dragState]);
 
-  /** One dialog, whichever kind is pending. The two name dialogs are the SAME modal
-   *  with a TextInput inside it — ConfirmModal takes children, so no new component. */
   function renderDialog() {
     if (!dialog) return null;
     if (dialog.kind === "deletePreset") {
@@ -1101,13 +995,6 @@ export function PromptEditorPanel() {
     );
   }
 
-  const sortedModules = [...config.modules.turn].sort(
-    (a, b) => a.order - b.order,
-  );
-  const editingBaseModule = editingModule
-    ? presetModulesById.get(editingModule.id)
-    : undefined;
-
   return (
     <>
       <Stack as="section" direction="column" align="stretch" gap="sm">
@@ -1130,7 +1017,7 @@ export function PromptEditorPanel() {
                       weight="semibold"
                       tone="secondary"
                     >
-                      Prompt Preset
+                      Working Prompt Config
                     </Text>
                     <TooltipIcon
                       content={
@@ -1185,6 +1072,13 @@ export function PromptEditorPanel() {
               />
 
               <Stack direction="row" align="center" gap="2xs" wrap>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                  onChange={(e) => void handleImportStPreset(e)}
+                />
                 <Button
                   size="xs"
                   variant="secondary"
@@ -1212,6 +1106,16 @@ export function PromptEditorPanel() {
                   disabled={saving}
                 >
                   Save as New…
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  leftIcon="Upload"
+                  onClick={() => importFileRef.current?.click()}
+                  disabled={saving}
+                  title="Import a SillyTavern Chat Completion preset JSON file"
+                >
+                  Import ST Preset
                 </Button>
                 <Button
                   size="xs"
@@ -1261,450 +1165,60 @@ export function PromptEditorPanel() {
         </Stack>
 
         {activeContextTab === "sheet" ? (
-          <FormSection
-            icon="FileText"
-            title="Character Sheet Structure"
-            tooltip="Sections define what generated or AI-updated character sheets must contain, in this order. Extra sections are always allowed in individual sheets — this list sets the defaults, guidance, and layout. Drag the grip handle on any section to reorder."
-          >
-            <Stack direction="column" align="stretch" gap="xs">
-              {format.sections.map((s, idx) => {
-                // Match against the preset's section at the same index or by name so edits highlight accurately
-                const baselineSec =
-                  baselineFormat?.sections[idx]?.name === s.name
-                    ? baselineFormat.sections[idx]
-                    : baselineSectionsByName.get(s.name);
-                return (
-                  <CharacterFormatRow
-                    key={`${activePresetId}-${idx}`}
-                    section={s}
-                    baselineSection={baselineSec}
-                    hasBaseline={!!activePreset}
-                    index={idx}
-                    isDragging={
-                      dragState?.list === "sheet" && dragState.fromIndex === idx
-                    }
-                    isDropTarget={
-                      dragState?.list === "sheet" && overIndex === idx
-                    }
-                    rowRef={setSectionRowRef(idx)}
-                    onGripPointerDown={handleSectionGripPointerDown}
-                    onChange={updateFormatSection}
-                    onRemove={removeFormatSection}
-                  />
-                );
-              })}
-              <Stack direction="row" align="center" justify="start">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  leftIcon="Plus"
-                  onClick={addFormatSection}
-                >
-                  Add Section
-                </Button>
-              </Stack>
-            </Stack>
-          </FormSection>
+          <CharacterFormatTab
+            activePresetId={activePresetId}
+            hasBaseline={!!activePreset}
+            format={format}
+            baselineFormat={baselineFormat}
+            baselineSectionsByName={baselineSectionsByName}
+            draggingFromIndex={
+              dragState?.list === "sheet" ? dragState.fromIndex : null
+            }
+            overIndex={dragState?.list === "sheet" ? overIndex : null}
+            setSectionRowRef={setSectionRowRef}
+            onGripPointerDown={handleSectionGripPointerDown}
+            onChangeSection={updateFormatSection}
+            onRemoveSection={removeFormatSection}
+            onAddSection={addFormatSection}
+          />
         ) : activeContextTab === "image" ? (
-          <Stack direction="column" align="stretch" gap="sm">
-            <FormSection
-              icon="Wand2"
-              title="Prompt Writer Instruction"
-              tooltip='The image prompt the text model writes for a message, before it is handed to the image provider. The model must answer with JSON only — {"prompt": "…", "negative": "…"} — with one line of comma-separated booru-style tags, and the positive prefix below is prepended to it. The negative prefix is joined onto the model&apos;s own negative tags. Keep style and quality keywords out of the instruction: the positive prefix is where art direction lives, so a preset can be restyled by editing one line.'
-            >
-              <Stack direction="column" align="stretch" gap="xs">
-                <SimpleSelect
-                  label="Instruction Mode"
-                  tooltip={
-                    !instructionModeApplies(image.instruction)
-                      ? "This instruction carries neither the POV nor the Scene perspective rules, so the mode does not change it — it is your own custom text."
-                      : "Switching rewrites the instruction below: Scene makes the player a person in the frame (their own clothing and appearance, like any character), and POV makes the frame the player's own eyes, with no player tags at all. The cast block the writer receives follows the mode too."
-                  }
-                  dirty={
-                    !!baseImage &&
-                    image.instructionMode !== baseImage.instructionMode
-                  }
-                  value={image.instructionMode}
-                  onChange={(mode) =>
-                    updateImage({
-                      instructionMode: mode,
-                      instruction: applyInstructionMode(
-                        image.instruction,
-                        mode,
-                      ),
-                    })
-                  }
-                  options={INSTRUCTION_MODE_OPTIONS}
-                  size="sm"
-                  variant="filled"
-                  fullWidth
-                  aria-label="Instruction mode"
-                />
-
-                <TextArea
-                  label="Instruction"
-                  tooltip="How the text model should describe the current moment as one still image."
-                  dirty={
-                    !!baseImage && image.instruction !== baseImage.instruction
-                  }
-                  rows={12}
-                  size="sm"
-                  value={image.instruction}
-                  onChange={(e) => updateImage({ instruction: e.target.value })}
-                  placeholder="How the model should describe the current moment as one still image…"
-                  characterCount={image.instruction.length}
-                />
-              </Stack>
-            </FormSection>
-
-            <FormSection icon="Palette" title="Prefixes & Limits">
-              <Stack direction="column" align="stretch" gap="xs">
-                <TextInput
-                  label="Positive Prefix"
-                  tooltip="Prefixed to every generated prompt — the one place art direction lives, so the instruction itself stays style-free."
-                  dirty={
-                    !!baseImage &&
-                    image.positivePrefix !== baseImage.positivePrefix
-                  }
-                  value={image.positivePrefix}
-                  onChange={(e) =>
-                    updateImage({ positivePrefix: e.target.value })
-                  }
-                  placeholder="anime style"
-                  size="sm"
-                />
-                <TextInput
-                  label="Negative Prefix"
-                  tooltip="Appended after the shipped negative tags, not instead of them."
-                  dirty={
-                    !!baseImage &&
-                    image.negativePrefix !== baseImage.negativePrefix
-                  }
-                  value={image.negativePrefix}
-                  onChange={(e) =>
-                    updateImage({ negativePrefix: e.target.value })
-                  }
-                  placeholder="lowres, bad anatomy, watermark, text…"
-                  size="sm"
-                />
-
-                <FormGrid cols={2} gap="xs">
-                  <Slider
-                    label="Character Limit"
-                    description="A soft cap on the composed prompt: the writer is told it and the composer cuts the tag line to it. 0 leaves the provider's own cap as the only limit."
-                    dirty={
-                      !!baseImage &&
-                      image.promptCharacterLimit !==
-                        baseImage.promptCharacterLimit
-                    }
-                    min={0}
-                    max={4000}
-                    step={50}
-                    value={image.promptCharacterLimit}
-                    defaultPreview={
-                      DEFAULT_IMAGE_GENERATION_SETTINGS.promptCharacterLimit
-                    }
-                    integer
-                    onChange={(val) =>
-                      updateImage({
-                        promptCharacterLimit: Math.max(0, Math.floor(val ?? 0)),
-                      })
-                    }
-                  />
-
-                  <Slider
-                    label="Previous Messages of History"
-                    description="How many messages behind the frame the writer sees as continuity. 0 turns the block off."
-                    dirty={
-                      !!baseImage &&
-                      image.historyMessages !== baseImage.historyMessages
-                    }
-                    min={0}
-                    max={IMAGE_HISTORY_MESSAGES_MAX}
-                    step={1}
-                    value={image.historyMessages}
-                    defaultPreview={
-                      DEFAULT_IMAGE_GENERATION_SETTINGS.historyMessages
-                    }
-                    integer
-                    onChange={(val) =>
-                      updateImage({
-                        historyMessages: Math.min(
-                          IMAGE_HISTORY_MESSAGES_MAX,
-                          Math.max(0, Math.floor(val ?? 0)),
-                        ),
-                      })
-                    }
-                  />
-                </FormGrid>
-              </Stack>
-            </FormSection>
-
-            <FormSection
-              icon="Sliders"
-              title="Context Inclusion"
-              tooltip="This block is applied to every playthrough. A generation reads the current values at call time; history and the shape reference are pulled from whichever playthrough is generating."
-            >
-              <Stack direction="column" align="stretch" gap="xs">
-                <SwitchRow
-                  icon="Activity"
-                  title="Include current state"
-                  tooltip="Sends the player's visible conditions and current narrative state to the image prompt writer."
-                  description="The player's visible conditions and current narrative state."
-                  dirty={
-                    !!baseImage && image.includeState !== baseImage.includeState
-                  }
-                  checked={image.includeState}
-                  onChange={(e) =>
-                    updateImage({ includeState: e.target.checked })
-                  }
-                />
-                <SwitchRow
-                  icon="Users"
-                  title="Include present characters"
-                  tooltip="Sends who is in frame, along with their clothing, mood, and character sheet identity."
-                  description="Who is in frame, with their clothing, mood and sheet identity."
-                  dirty={
-                    !!baseImage && image.includeCast !== baseImage.includeCast
-                  }
-                  checked={image.includeCast}
-                  onChange={(e) =>
-                    updateImage({ includeCast: e.target.checked })
-                  }
-                />
-                <SwitchRow
-                  icon="History"
-                  title="Include previous image prompt response"
-                  tooltip="One earlier answer, for shape reference only — its scene, clothing and pose belong to that earlier moment. Off by default because an in-context example can anchor a tag model."
-                  description="One earlier answer, for shape reference only. Off by default."
-                  dirty={
-                    !!baseImage &&
-                    image.includePreviousAnswer !==
-                      baseImage.includePreviousAnswer
-                  }
-                  checked={image.includePreviousAnswer}
-                  onChange={(e) =>
-                    updateImage({ includePreviousAnswer: e.target.checked })
-                  }
-                />
-              </Stack>
-            </FormSection>
-          </Stack>
+          <ImageSettingsTab
+            image={image}
+            baseImage={baseImage}
+            onUpdateImage={updateImage}
+          />
         ) : (
-          <FormSection
-            icon="Sliders"
-            title="Turn Prompt Modules"
-            tooltip="Ordered prompt modules sent on every story turn when enabled. Drag the grip handle on any module to reorder."
-          >
-            <Stack direction="column" align="stretch" gap="xs">
-              {sortedModules.map((mod, idx) => {
-                const isDragging =
-                  dragState?.list === "turn" && dragState.fromIndex === idx;
-                const isDropTarget =
-                  dragState?.list === "turn" && overIndex === idx;
-                const hasDescription = mod.description.trim().length > 0;
-                const baseMod = presetModulesById.get(mod.id);
-                const isNewModule = !!activePreset && !baseMod;
-                const isOrderModified =
-                  !!activePreset && !!baseMod && mod.order !== baseMod.order;
-                const isContentModified =
-                  !!activePreset &&
-                  !!baseMod &&
-                  (mod.name !== baseMod.name ||
-                    mod.description !== baseMod.description ||
-                    mod.content !== baseMod.content ||
-                    mod.enabled !== baseMod.enabled);
-                const isModuleDirty =
-                  isNewModule || isOrderModified || isContentModified;
-
-                return (
-                  <Card
-                    key={mod.id}
-                    ref={setModuleRowRef(idx)}
-                    variant="elevated"
-                    padding="xs"
-                    dirty={isModuleDirty}
-                    dragging={isDragging}
-                    dropTarget={isDropTarget}
-                    data-module-row={idx}
-                  >
-                    <Stack
-                      direction="row"
-                      align="center"
-                      justify="between"
-                      gap="xs"
-                    >
-                      <Stack direction="row" align="center" gap="xs" flex1>
-                        <Badge
-                          variant={isOrderModified ? "warning" : "neutral"}
-                          size="xs"
-                        >
-                          {idx + 1}
-                        </Badge>
-                        <Checkbox
-                          checked={mod.enabled}
-                          onChange={() => toggleModule(mod.id)}
-                          label={
-                            <Text
-                              as="span"
-                              size="sm"
-                              weight="semibold"
-                              tone={mod.enabled ? "primary" : "muted"}
-                            >
-                              {mod.name}
-                            </Text>
-                          }
-                        />
-                        {hasDescription && (
-                          <TooltipIcon content={mod.description} />
-                        )}
-                        {isModuleDirty && (
-                          <Badge variant="warning" size="xs">
-                            {isNewModule ? "New" : "Modified"}
-                          </Badge>
-                        )}
-                      </Stack>
-
-                      <Stack direction="row" align="center" gap="2xs">
-                        <DragHandle
-                          onPointerDown={(e) =>
-                            handleModuleGripPointerDown(e, idx, mod.name)
-                          }
-                        />
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          iconOnly
-                          leftIcon="Pencil"
-                          tooltip={`Edit ${mod.name}`}
-                          aria-label={`Edit ${mod.name}`}
-                          onClick={() => openEditModule(mod)}
-                        />
-                        <Button
-                          variant="danger"
-                          size="xs"
-                          iconOnly
-                          leftIcon="X"
-                          tooltip={`Delete ${mod.name}`}
-                          aria-label={`Delete ${mod.name}`}
-                          onClick={() => deleteModule(mod.id, mod.name)}
-                        />
-                      </Stack>
-                    </Stack>
-                  </Card>
-                );
-              })}
-
-              <Stack direction="row" align="center" justify="start">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  leftIcon="Plus"
-                  onClick={addNewModule}
-                >
-                  Add Module
-                </Button>
-              </Stack>
-            </Stack>
-          </FormSection>
+          <TurnTimelineTab
+            config={config}
+            activePreset={activePreset}
+            sortedModules={sortedModules}
+            presetModulesById={presetModulesById}
+            entryFilter={entryFilter}
+            setEntryFilter={setEntryFilter}
+            activeTextJsonMode={activeTextJsonMode}
+            draggingFromIndex={
+              dragState?.list === "turn" ? dragState.fromIndex : null
+            }
+            overIndex={dragState?.list === "turn" ? overIndex : null}
+            setModuleRowRef={setModuleRowRef}
+            onGripPointerDown={handleModuleGripPointerDown}
+            onToggleModule={toggleModule}
+            onOpenEditModule={openEditModule}
+            onDeleteModule={deleteModule}
+            onAddNewModule={addNewModule}
+            onPersistPatch={persist}
+            editingModule={editingModule}
+            editModuleForm={editModuleForm}
+            setEditModuleForm={setEditModuleForm}
+            onCloseEditModule={() => setEditingModule(null)}
+            onSaveEditModule={saveEditModule}
+          />
         )}
 
         {dragGhost ? (
           <DragGhost x={dragGhost.x} y={dragGhost.y} name={dragGhost.name} />
         ) : null}
       </Stack>
-
-      <Modal
-        open={!!editingModule}
-        onClose={() => setEditingModule(null)}
-        size="md"
-        ariaLabel="Edit Module"
-      >
-        <Header
-          variant="modal"
-          title={
-            editingModule ? `Edit Module: ${editingModule.name}` : "Edit Module"
-          }
-          bordered
-          actions={
-            <Button
-              variant="ghost"
-              size="sm"
-              iconOnly
-              leftIcon="X"
-              tooltip="Close"
-              onClick={() => setEditingModule(null)}
-              aria-label="Close Edit Module"
-            />
-          }
-        />
-        <Modal.Body>
-          <Modal.Content>
-            <Stack direction="column" align="stretch" gap="xs">
-              <TextInput
-                label="Name"
-                size="sm"
-                dirty={
-                  !!editingBaseModule &&
-                  editModuleForm.name !== editingBaseModule.name
-                }
-                value={editModuleForm.name}
-                onChange={(e) =>
-                  setEditModuleForm((f) => ({ ...f, name: e.target.value }))
-                }
-              />
-              <TextArea
-                label="Description"
-                tooltip="Shown inside the info tooltip icon beside the module's name in the Turn tab. Leave empty to hide the tooltip icon."
-                size="sm"
-                rows={2}
-                dirty={
-                  !!editingBaseModule &&
-                  editModuleForm.description !== editingBaseModule.description
-                }
-                value={editModuleForm.description}
-                onChange={(e) =>
-                  setEditModuleForm((f) => ({
-                    ...f,
-                    description: e.target.value,
-                  }))
-                }
-              />
-              <TextArea
-                label="Content"
-                tooltip="Sent to the model when this module is enabled. Supports {{playthroughTags}} (expands to the playthrough's assigned themes, settings, and tropes) and {{user}} (the player character's name)."
-                size="sm"
-                rows={10}
-                dirty={
-                  !!editingBaseModule &&
-                  editModuleForm.content !== editingBaseModule.content
-                }
-                value={editModuleForm.content}
-                onChange={(e) =>
-                  setEditModuleForm((f) => ({ ...f, content: e.target.value }))
-                }
-              />
-            </Stack>
-          </Modal.Content>
-        </Modal.Body>
-        <Modal.Footer>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setEditingModule(null)}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            leftIcon="Check"
-            onClick={saveEditModule}
-          >
-            Save
-          </Button>
-        </Modal.Footer>
-      </Modal>
 
       {dialog ? renderDialog() : null}
     </>

@@ -1,15 +1,17 @@
 import { request } from "./client";
 import type {
-  CharacterFormat,
   ImageApiStyle,
-  ImageGenerationSettings,
   PromptConfig,
+  PromptPreset,
+  PromptPresetModule,
   ProviderConnection as ProviderConnectionRow,
   ProviderKind,
+  RegexScript,
   RegionDirection,
   TextJsonMode,
   TextProviderSource,
 } from "../../schemas";
+import type { StPresetImportReport } from "../../engine/stPresetImport";
 // Type-only, so it is erased at build time and the client bundle never reaches
 // `src/server` at runtime. The capability shape is PRODUCED there; hand-copying
 // it here is the drift this file already warns about for the connection row.
@@ -165,14 +167,7 @@ export type ConnectionModelsResult = {
   latencyMs?: number;
 };
 
-export type PresetModule = {
-  id: string;
-  name: string;
-  description: string;
-  content: string;
-  order: number;
-  enabled: boolean;
-};
+export type PresetModule = PromptPresetModule;
 
 export type PromptModuleSet = {
   turn: PresetModule[];
@@ -191,14 +186,7 @@ export type PresetSummary = {
  *  explicitly (same contract as the server). Declared here — rather than as an
  *  intersection type at the call site — so every consumer of `getPreset` /
  *  `updatePreset` / the prompt-settings snapshot sees the field with no cast. */
-export type Preset = {
-  id: string;
-  name: string;
-  readonly: boolean;
-  modules: PromptModuleSet;
-  characterFormat?: CharacterFormat;
-  imageGeneration?: ImageGenerationSettings;
-};
+export type Preset = PromptPreset;
 
 /** The single global prompt config plus the preset it is backing. `promptConfig`
  *  may carry unsaved edits; "dirty" is computed by comparing it to the backing
@@ -430,14 +418,9 @@ export function setActivePreset(presetId: string): Promise<PromptConfigState> {
   });
 }
 
-/** Write shape for `updatePreset`. The image block is preset-owned state (not a
- *  prompt module), so it travels on the same save call as the others. */
-export type PresetUpdatePayload = {
-  name?: string;
-  modules?: PromptModuleSet;
-  characterFormat?: CharacterFormat;
-  imageGeneration?: ImageGenerationSettings;
-};
+/** Write shape for `updatePreset`. Derived directly from `PromptPreset` so it
+ *  cannot drift behind `src/schemas`. */
+export type PresetUpdatePayload = Partial<Omit<PromptPreset, "id" | "readonly">>;
 
 export function listPresets(): Promise<PresetSummary[]> {
   return request<PresetSummary[]>("/api/prompt-presets");
@@ -469,4 +452,50 @@ export function updatePreset(
 
 export function deletePreset(id: string): Promise<void> {
   return request<void>(`/api/prompt-presets/${id}`, { method: "DELETE" });
+}
+
+export type { StPresetImportReport };
+
+export function importPromptPreset(
+  filename: string,
+  contents: unknown,
+): Promise<{ preset: Preset; report: StPresetImportReport }> {
+  return request<{ preset: Preset; report: StPresetImportReport }>(
+    "/api/prompt-presets/import",
+    {
+      method: "POST",
+      body: JSON.stringify({ filename, contents }),
+    },
+  );
+}
+
+export function getGlobalRegexScripts(): Promise<{ scripts: RegexScript[] }> {
+  return request<{ scripts: RegexScript[] }>("/api/settings/regex-scripts");
+}
+
+export function saveGlobalRegexScripts(
+  scripts: RegexScript[],
+): Promise<{ scripts: RegexScript[] }> {
+  return request<{ scripts: RegexScript[] }>("/api/settings/regex-scripts", {
+    method: "PUT",
+    body: JSON.stringify({ scripts }),
+  });
+}
+
+export function importGlobalRegexScripts(
+  contents: unknown,
+  replace = false,
+): Promise<{
+  scripts: RegexScript[];
+  importedCount: number;
+  skippedCount: number;
+}> {
+  return request<{
+    scripts: RegexScript[];
+    importedCount: number;
+    skippedCount: number;
+  }>("/api/settings/regex-scripts/import", {
+    method: "POST",
+    body: JSON.stringify({ contents, replace }),
+  });
 }

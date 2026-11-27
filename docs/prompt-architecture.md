@@ -14,48 +14,44 @@ Source of truth: `src/server/provider/promptBuilder.ts` (`assembleTurnPrompt`), 
 
 ## The message array
 
-A turn is sent as a real multi-turn chat array, not a flattened blob:
+A turn is sent as a real multi-turn chat array driven by the preset's **unified marker-ordered timeline** (defaulting to the cache-friendly BobbinLoom layout below):
 
 ```
-[system]    preset modules  +  lorebook entries at position 0 ("before")
+[system]    relative prompt entries + World Info (Before) + Persona / Character Description
 [user]      real player turn                    ┐
-[assistant] real narrative turn                 │  token-budgeted window of the
-   …                                            │  current chapter's visible
-[user]      real player turn                    ┘  messages, newest last
-[system]    memories + STORY SO FAR + CURRENT STATE
-            + PARSED INPUT + lorebook depth + lorebook position 1 ("after")
-            + OUTPUT FORMAT / statePatch contract
-[user]      the player's raw input for this turn
+[assistant] real narrative turn                 │  Chat History marker: token-budgeted
+   …                                            │  visible messages + current input.raw
+[role]      in-chat @Depth prompt & lorebook    │  spliced at depth (0 = after input.raw,
+            injections (depth/order/role tie)   │  1 = before input.raw, …)
+[user]      the player's raw input for this turn┘
+[system]    World & Runtime State (memories + STORY SO FAR + CURRENT STATE + PARSED INPUT)
+            + Output Format / statePatch contract (Engine Marker)
+[assistant] optional assistant_prefill (skipped with warning when jsonMode !== "off")
 ```
 
 Design rationale, in order of precedence:
 
-1. **The stable prefix is first and never changes.** Preset modules and lorebook `before` entries sit at index 0 so providers with prefix caching can cache that block *and* the append-only transcript behind it.
-2. **The transcript is real role messages.** The model sees its own prior turns as `assistant` turns rather than quoted prose inside a `user` message. This is what makes instruction-following and role alternation work; it is also what lets SillyTavern-style World Info positions map onto actual message slots.
-3. **Everything volatile sits at the tail.** Memories, story-so-far, world state, and the output contract all change every turn, so they go in one `system` message immediately before the final user turn — close to generation for instruction adherence, and after the cacheable region so they never invalidate it.
-
-### The no-history path
-
-When there is no transcript to send — a fresh playthrough, or immediately after closing a chapter, because archived messages are `hidden` — the tail block is **merged into the leading `system` message**, producing exactly `[system, user]`. This exists so the array never opens with two consecutive `system` messages, which some local runtimes reject or silently merge.
+1. **Cache-friendly placement by default.** BobbinLoom's shipped Default presets keep stable prompt entries and World Info `before` ahead of `Chat History`, and volatile runtime state + `Output Format` after it, so prefix-caching providers maximize hit rates. Imported SillyTavern presets may freely interleave `system` / `user` / `assistant` entries and Engine Markers in any order.
+2. **The transcript is real role messages with `input.raw` inside `Chat History`.** The model sees prior turns as `user` / `assistant` turns, and the player's current turn (`input.raw`) sits as the newest message inside `Chat History`. That lets SillyTavern `depth: 0` injections (such as CoT or internal-state trackers) land *after* `input.raw` while `depth: 1` injections land immediately *before* it.
+3. **Consecutive `system` squashing is preset-controlled.** When `squashSystemMessages` is enabled (the default), consecutive `system` messages are merged with `\n`, avoiding adjacent `system` roles that some local runtimes reject.
 
 ---
 
 ## Where each segment comes from
 
-| Segment | Source | Position |
+| Segment | Source | Default Timeline Slot |
 |---|---|---|
-| Preset modules | the global prompt config's `modules.turn` (passed in as an argument), enabled + sorted by `order` | leading `system` |
-| Lorebook position 0 | `scanLorebooks()`, entries with `position === 0` | leading `system` |
-| Chat transcript | `state.messages.filter(m => !m.hidden)` | middle, as real turns |
-| Relevant memories | `retrieveMemoriesVector(state, queryEmbedding)` | tail `system` |
-| STORY SO FAR | latest `storyMetaSummaries` + up to `VERBATIM_CHAPTER_LIMIT` uncompacted chapters | tail `system` |
-| CURRENT STATE | `summarizePlaythrough(state)` | tail `system` |
-| Lorebook depth | entries with `position >= 2`, sorted by depth then order | tail `system` |
-| Lorebook position 1 | entries with `position === 1` ("after") | tail `system` |
-| Output contract | `buildOutputContract(choicesEnabled, format)` | tail `system`, last |
-| Current input | `input.raw` | final `user` |
+| Relative Prompt Entries | Working Prompt Config `modules.turn` (`injectionPosition !== 1`), enabled + sorted by `order` | In timeline order (`system` \| `user` \| `assistant`) |
+| `worldInfoBefore` marker | `scanLorebooks()`, entries with `position === 0` | Before `Chat History` |
+| `personaDescription` / `charDescription` / `scenario` markers | Compiled player profile, active cast sheets (ST Group Chat `APPEND` order), and scenario text | Wherever placed in the timeline (deduplicated against `World & Runtime State`) |
+| `worldInfoAfter` marker | `scanLorebooks()`, entries with `position === 1` | After character/persona info (or tail in legacy presets) |
+| `chatHistory` marker | Visible `state.messages` + `input.raw` (with Prompt-Only regexes applied before budgeting) | Middle, as real `user` / `assistant` turns |
+| In-chat `@Depth` entries | Prompt entries with `injectionPosition === 1` and lorebook entries with `position === 2` or `position === 4` | Spliced into `Chat History` by `depth`, then `order`, then `assistant` → `user` → `system` |
+| `worldRuntimeState` marker | Relevant memories + STORY SO FAR + CURRENT STATE + PARSED INPUT (auto-omitting cast/persona already emitted via marker or macro) | After `Chat History` |
+| `outputFormat` marker | `buildOutputContract(choicesEnabled, format)` (non-deletable Engine Marker) | Last relative slot by default |
+| `assistantPrefill` | Preset-level `assistantPrefill` string | Final `assistant` message (skipped with warning when Text Provider `jsonMode !== "off"`) |
 
-`PARSED INPUT` (the action/spoken split) lives in the tail `system` message rather than the final user message, so the final message stays the player's verbatim words — which matters for edit and retry fidelity.
+`PARSED INPUT` (the action/spoken split) lives inside `World & Runtime State` rather than mutating the final user message, so the player's turn stays verbatim for edit and retry fidelity. Prompt-Only regex scripts run on visible transcript messages and `input.raw` *after* `parseUserInput` and *before* `selectHistory`, freeing real token budget without ever mutating Engine Markers.
 
 ### What is never sent
 
@@ -215,8 +211,9 @@ The **Debug** panel in the chat view:
 
 ## Macro expansion is a render-time step
 
-`{{char}}`, `{{user}}`, and `{{playthroughTags}}` are resolved while the prompt is assembled and
-never in stored data. Turn prompt modules resolve `{{playthroughTags}}` and `{{user}}`; character
-sheets and memory lines resolve `{{char}}` and `{{user}}`; shared surfaces with no single character
-owner (the player's fields, lorebook segments, and the image cast block) resolve `{{user}}` only.
-The per-surface table is in [`character-format.md`](character-format.md#macros).
+Prompt macros are resolved sequentially in `prompt_order` while the prompt is assembled and never
+mutated in stored data. Turn prompt entries support the SillyTavern macro subset (`{{setvar}}`/`{{getvar}}`,
+`{{// comment}}`, `{{trim}}`, `{{description}}`, `{{persona}}`, `{{char}}`, `{{group}}`, `{{user}}`,
+`{{playthroughTags}}`, `{{random}}`, `{{roll}}`, etc.); character sheets and memory lines resolve
+`{{char}}` and `{{user}}`; shared surfaces with no single character owner resolve `{{user}}` only.
+See [`prompt-modules.md`](prompt-modules.md#template-macros-) and [`character-format.md`](character-format.md#macros).

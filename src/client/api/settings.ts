@@ -383,16 +383,15 @@ export const UI_PREFERENCE_DEFAULTS: ResolvedUiPreferences = {
   settingsProviderKind: "text",
 };
 
+export type SettingsTab = NonNullable<
+  NonNullable<ViewPreferences["ui"]>["settingsTab"]
+>;
+
 export type ResolvedUiPreferences = {
-  settingsTab:
-    | "provider"
-    | "prompts"
-    | "tags"
-    | "chat"
-    | "interface"
-    | "appearance"
-    | "storage";
-  settingsProviderKind: "text" | "image" | "overrides";
+  settingsTab: SettingsTab;
+  settingsProviderKind: NonNullable<
+    NonNullable<ViewPreferences["ui"]>["settingsProviderKind"]
+  >;
 };
 
 export function resolveUiPreferences(

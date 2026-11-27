@@ -33,7 +33,7 @@ export const LorebookEntrySchema = z.object({
   cooldown: z.number().int().min(0).default(0),
   delay: z.number().int().min(0).default(0),
   order: z.number().int().default(100),
-  position: z.number().int().min(0).max(2).default(0),
+  position: z.number().int().min(0).max(7).default(0),
   depth: z.number().int().min(0).default(4),
   disable: z.boolean().default(false),
   group: z.string().default(""),
@@ -41,7 +41,7 @@ export const LorebookEntrySchema = z.object({
   preventRecursion: z.boolean().default(false),
   excludeRecursion: z.boolean().default(false),
   delayUntilRecursion: z.boolean().default(false),
-});
+}).passthrough();
 export type LorebookEntry = z.infer<typeof LorebookEntrySchema>;
 
 export const LorebookFileSchema = z.object({
@@ -402,6 +402,34 @@ export type WorldStateEntry = z.infer<typeof WorldStateEntrySchema>;
 export const MODULE_CONTEXTS = ["turn"] as const;
 export type ModuleContext = (typeof MODULE_CONTEXTS)[number];
 
+export const PromptEntryRoleSchema = z.enum(["system", "user", "assistant"]);
+export type PromptEntryRole = z.infer<typeof PromptEntryRoleSchema>;
+
+/** SillyTavern-compatible Regex Script (Global or Preset Regex Scope). */
+export const RegexScriptSchema = z.object({
+  id: z.string(),
+  scriptName: z.string(),
+  findRegex: z.string(),
+  replaceString: z.string().default(""),
+  trimStrings: z.array(z.string()).default([]),
+  /** ST placement enum: 1 = USER_INPUT, 2 = AI_OUTPUT, 3 = SLASH_COMMAND, 5 = WORLD_INFO, 6 = REASONING. */
+  placement: z.array(z.number().int()).default([2]),
+  disabled: z.boolean().default(false),
+  /** Display-Only mode: transforms rendered chat output without mutating stored messages or prompts. */
+  markdownOnly: z.boolean().default(false),
+  /** Prompt-Only mode: transforms transcript turns during prompt assembly without mutating stored messages. */
+  promptOnly: z.boolean().default(false),
+  runOnEdit: z.boolean().default(false),
+  /** ST substituteRegex enum: 0 = NONE, 1 = RAW, 2 = ESCAPED. */
+  substituteRegex: z.number().int().min(0).max(2).default(0),
+  minDepth: z.number().int().nullable().default(null),
+  maxDepth: z.number().int().nullable().default(null),
+});
+export type RegexScript = z.infer<typeof RegexScriptSchema>;
+
+/** One entry on the ordered prompt timeline (Prompt Entry or Engine Marker).
+ *  All ST timeline fields are strictly `.optional()` (no `.default()`) so existing
+ *  typed literals and legacy preset JSON files stay valid without migration noise. */
 export const PromptPresetModuleSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -409,6 +437,12 @@ export const PromptPresetModuleSchema = z.object({
   content: z.string(),
   order: z.number(),
   enabled: z.boolean(),
+  role: PromptEntryRoleSchema.optional(),
+  marker: z.boolean().optional(),
+  /** 0 = relative timeline position, 1 = in-chat depth injection. */
+  injectionPosition: z.union([z.literal(0), z.literal(1)]).optional(),
+  injectionDepth: z.number().int().min(0).optional(),
+  injectionOrder: z.number().int().optional(),
 });
 export type PromptPresetModule = z.infer<typeof PromptPresetModuleSchema>;
 
@@ -514,6 +548,9 @@ export const PromptPresetSchema = z.object({
   modules: PromptModuleSetSchema,
   characterFormat: CharacterFormatSchema.optional(),
   imageGeneration: ImageGenerationSettingsSchema.optional(),
+  squashSystemMessages: z.boolean().optional(),
+  assistantPrefill: z.string().optional(),
+  regexScripts: z.array(RegexScriptSchema).optional(),
 });
 export type PromptPreset = z.infer<typeof PromptPresetSchema>;
 
@@ -528,6 +565,9 @@ export const PromptConfigSchema = z.object({
   modules: PromptModuleSetSchema,
   characterFormat: CharacterFormatSchema.optional(),
   imageGeneration: ImageGenerationSettingsSchema.optional(),
+  squashSystemMessages: z.boolean().optional(),
+  assistantPrefill: z.string().optional(),
+  regexScripts: z.array(RegexScriptSchema).optional(),
 });
 export type PromptConfig = z.infer<typeof PromptConfigSchema>;
 
@@ -694,6 +734,7 @@ export const ViewPreferencesSchema = z.object({
         .enum([
           "provider",
           "prompts",
+          "regex",
           "tags",
           "chat",
           "interface",
@@ -720,6 +761,9 @@ export const AppSettingsSchema = z.object({
    *  so changing the default persona never dirties committed persona seed files. */
   defaultPersonaId: z.string().optional(),
   promptConfig: PromptConfigSchema.optional(),
+  /** Global Regex Scripts applied across all presets (stored separately from
+   *  `promptConfig.regexScripts` so switching presets never wipes Global rules). */
+  globalRegexScripts: z.array(RegexScriptSchema).optional(),
   tagTaxonomy: TagTaxonomyConfigSchema.optional(),
   avatarShape: AvatarShapeSchema.optional(),
   coverAspect: CoverAspectSchema.optional(),
@@ -831,6 +875,8 @@ export const ChatMessageSchema = z.object({
   editedAt: z.string().optional(),
   durationMs: z.number().int().nonnegative().optional(),
   model: z.string().optional(),
+  /** OpenAI finish_reason ("stop", "length", …) persisted so truncation survives reload. */
+  finishReason: z.string().nullable().optional(),
   hidden: z.boolean().optional(),
   chapterId: z.string().optional(),
   /** The story turn during which this message was added. Enables mapping to TurnSnapshots. */

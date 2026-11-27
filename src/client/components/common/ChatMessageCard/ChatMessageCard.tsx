@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ChatMessage, Playthrough } from "../../../../schemas";
+import type { ChatMessage, Playthrough, RegexScript } from "../../../../schemas";
+import {
+  applyRegexScripts,
+  REGEX_PLACEMENT,
+} from "../../../../engine/regexEngine";
 import {
   buildImageUrl,
   type ImageGenerationProgress,
@@ -492,6 +496,12 @@ export interface ChatMessageCardProps {
   onRetryImage?: (msg: ChatMessage, file: string) => void;
   onEditImageRequest?: (msg: ChatMessage, file: string) => void;
   onOpenViewer: (image: ImageViewerImage) => void;
+  /** Active Global + Preset Display-Only regex scripts (story chat boundary only). */
+  displayRegexScripts?: readonly RegexScript[];
+  /** Message depth from newest visible message (0 = newest) for regex minDepth/maxDepth. */
+  messageDepth?: number;
+  /** Macro context for Display-Only regex replacement/substitution. */
+  regexMacroContext?: { userName?: string; charName?: string };
 }
 
 export function ChatMessageCard({
@@ -534,7 +544,33 @@ export function ChatMessageCard({
   onRetryImage,
   onEditImageRequest,
   onOpenViewer,
+  displayRegexScripts,
+  messageDepth = 0,
+  regexMacroContext,
 }: ChatMessageCardProps) {
+  const [showRawDisplay, setShowRawDisplay] = useState(false);
+
+  const displayRegexResult = useMemo(() => {
+    if (!displayRegexScripts || displayRegexScripts.length === 0) {
+      return { text: msg.content, appliedCount: 0, warnings: [] as string[] };
+    }
+    const placement =
+      msg.role === "user"
+        ? REGEX_PLACEMENT.USER_INPUT
+        : REGEX_PLACEMENT.AI_OUTPUT;
+    return applyRegexScripts(msg.content, displayRegexScripts, {
+      placement,
+      mode: "display",
+      depth: messageDepth,
+      macroContext: regexMacroContext,
+    });
+  }, [msg.content, msg.role, displayRegexScripts, messageDepth, regexMacroContext]);
+
+  const hasDisplayRegexEffect = displayRegexResult.appliedCount > 0;
+  const renderedContent =
+    showRawDisplay || !hasDisplayRegexEffect
+      ? msg.content
+      : displayRegexResult.text;
   return (
     <article
       id={`message-${msg.id}`}
@@ -584,8 +620,34 @@ export function ChatMessageCard({
               {formatDuration(msg.durationMs)}
             </Badge>
           ) : null}
+          {msg.role === "assistant" && msg.finishReason === "length" ? (
+            <Badge
+              variant="warning"
+              size="xs"
+              leftIcon={<Icon name="AlertTriangle" size={10} />}
+              title="The provider cut off this response at max_tokens (finish_reason: length). Raise Max Tokens in Settings → Providers."
+            >
+              Truncated
+            </Badge>
+          ) : null}
         </div>
         <div className="message-actions">
+          {hasDisplayRegexEffect ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="message-action"
+              onClick={() => setShowRawDisplay((v) => !v)}
+              leftIcon={<Icon name="Code" size={11} />}
+              title={
+                showRawDisplay
+                  ? "Show Display-Only regex rendered output"
+                  : "Show raw stored message without Display-Only regexes"
+              }
+            >
+              {showRawDisplay ? "Rendered" : "Raw"}
+            </Button>
+          ) : null}
           <Button
             size="xs"
             variant="ghost"
@@ -692,7 +754,10 @@ export function ChatMessageCard({
           </div>
         </div>
       ) : (
-        <MarkdownView content={msg.content} />
+        <MarkdownView
+          content={renderedContent}
+          allowHtml={!showRawDisplay && hasDisplayRegexEffect}
+        />
       )}
 
       <Separator spacing="xs" />

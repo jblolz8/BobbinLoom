@@ -812,8 +812,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     );
 
     expect(html).toContain("base-stack--sticky");
-    expect(html).toContain("Prompt Preset");
-    expect(html).toContain("Turn Prompt Modules");
+    expect(html).toContain("Working Prompt Config");
+    expect(html).toContain("Turn Prompt Entries");
     expect(html).toContain("base-card--dragging");
     expect(html).toContain("base-card--drop-target");
     expect(html).toContain("base-drag-handle");

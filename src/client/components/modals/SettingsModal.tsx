@@ -9,8 +9,16 @@ import {
   adoptLocalPreferences,
   resolveUiPreferences,
   updateViewPreferences,
+  type SettingsTab,
 } from "../../api";
-import { PromptEditorPanel } from "../settings/PromptEditorPanel";
+import {
+  PromptEditorPanel,
+  type PromptPanelHandle,
+} from "../settings/PromptEditorPanel";
+import {
+  RegexScriptsPanel,
+  type RegexPanelHandle,
+} from "../settings/RegexScriptsPanel";
 import { ProviderConnectionsPanel } from "../settings/ProviderConnectionsPanel";
 import { ProviderOverridesPanel } from "../settings/ProviderOverridesPanel";
 import { TagTaxonomyPanel } from "../library/TagTaxonomyModal";
@@ -32,18 +40,10 @@ import {
   type TabItem,
 } from "../base";
 
-type SettingsTab =
-  | "provider"
-  | "prompts"
-  | "tags"
-  | "chat"
-  | "interface"
-  | "appearance"
-  | "storage";
-
 const SETTINGS_TABS: TabItem<SettingsTab>[] = [
   { id: "provider", label: "Providers", icon: "Cpu" },
   { id: "prompts", label: "Prompts", icon: "Sliders" },
+  { id: "regex", label: "Regex", icon: "Code" },
   { id: "tags", label: "Tags & Taxonomy", icon: "Tag" },
   { id: "chat", label: "Chat", icon: "MessageSquare" },
   { id: "interface", label: "Interface", icon: "Layout" },
@@ -191,6 +191,8 @@ export function SettingsModal(props: SettingsModalProps) {
     image: false,
   });
   const [confirmClose, setConfirmClose] = useState(false);
+  const promptPanelRef = useRef<PromptPanelHandle>(null);
+  const regexPanelRef = useRef<RegexPanelHandle>(null);
 
   const dirty = dirtyKinds.text || dirtyKinds.image;
 
@@ -240,8 +242,21 @@ export function SettingsModal(props: SettingsModalProps) {
   );
 
   const requestClose = useCallback(() => {
-    if (dirty) setConfirmClose(true);
-    else onClose();
+    const hasSubDraft =
+      Boolean(promptPanelRef.current?.hasOpenSubDraft()) ||
+      Boolean(regexPanelRef.current?.hasOpenSubDraft());
+    if (dirty || hasSubDraft) {
+      setConfirmClose(true);
+      return;
+    }
+    // Await any pending debounced Working Prompt Config save BEFORE firing onClose()
+    // so PlayView & ContextMeter read already-persisted state (ADR-0001).
+    void Promise.all([
+      promptPanelRef.current?.flushPendingSave(),
+      regexPanelRef.current?.flushPendingSave(),
+    ])
+      .catch(() => {})
+      .finally(() => onClose());
   }, [dirty, onClose]);
 
   return (
@@ -280,8 +295,22 @@ export function SettingsModal(props: SettingsModalProps) {
           items={SETTINGS_TABS}
           activeId={settingsTab}
           onSelect={(id) => {
-            setSettingsTab(id as SettingsTab);
+            const nextTab = id as SettingsTab;
             if (nav.narrow) nav.closeDrawer();
+            if (nextTab === settingsTab) return;
+            const pendingFlush =
+              settingsTab === "prompts"
+                ? promptPanelRef.current?.flushPendingSave()
+                : settingsTab === "regex"
+                  ? regexPanelRef.current?.flushPendingSave()
+                  : undefined;
+            if (pendingFlush) {
+              void pendingFlush
+                .catch(() => {})
+                .finally(() => setSettingsTab(nextTab));
+            } else {
+              setSettingsTab(nextTab);
+            }
           }}
           hidden={!nav.narrow && nav.collapsed}
           open={nav.narrow && nav.drawerOpen}
@@ -363,7 +392,21 @@ export function SettingsModal(props: SettingsModalProps) {
           </Tabs.Panel>
 
           <Tabs.Panel active={settingsTab === "prompts"}>
-            {visitedTabs.has("prompts") && <PromptEditorPanel />}
+            {visitedTabs.has("prompts") && (
+              <PromptEditorPanel
+                active={settingsTab === "prompts"}
+                panelRef={promptPanelRef}
+              />
+            )}
+          </Tabs.Panel>
+
+          <Tabs.Panel active={settingsTab === "regex"}>
+            {visitedTabs.has("regex") && (
+              <RegexScriptsPanel
+                active={settingsTab === "regex"}
+                panelRef={regexPanelRef}
+              />
+            )}
           </Tabs.Panel>
 
           <Tabs.Panel active={settingsTab === "tags"}>
@@ -421,13 +464,22 @@ export function SettingsModal(props: SettingsModalProps) {
       {confirmClose && (
         <ConfirmModal
           title="Discard unsaved changes?"
-          message="Your edits to this provider connection have not been saved."
+          message={
+            dirty
+              ? "Your edits to this provider connection have not been saved."
+              : "You have an open prompt or regex edit dialog with unapplied changes."
+          }
           confirmLabel="Discard changes"
           cancelLabel="Keep editing"
           danger
           onConfirm={() => {
             setConfirmClose(false);
-            onClose();
+            void Promise.all([
+              promptPanelRef.current?.flushPendingSave(),
+              regexPanelRef.current?.flushPendingSave(),
+            ])
+              .catch(() => {})
+              .finally(() => onClose());
           }}
           onCancel={() => setConfirmClose(false)}
         />

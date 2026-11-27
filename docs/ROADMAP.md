@@ -1,0 +1,21 @@
+# BobbinLoom Roadmap — SillyTavern Preset & Regex Compatibility
+
+Phased roadmap ratified by the Audit Council and aligned with [ADR-0001](adr/0001-sillytavern-preset-and-regex-architecture.md) and [GLOSSARY.md](GLOSSARY.md).
+
+## Phase 0 — Foundation Hotfixes & Headless Seams (Completed)
+- [x] **Fix `BUG-001` (`<think>` CoT JSON Extraction & `finishReason`):** Harden `stripThinkBlocks` (`<think|thinking|thought|reasoning>` + unclosed/orphan tags), invoke it inside `extractJsonPayload` across all JSON turn/generation paths, and surface `finishReason` on truncation/failure.
+- [x] **Fix `BUG-003` (`ContextMeter` Staleness & `/embeddings` Blocking):** Refresh `ContextMeter` on `SettingsModal` close and `confirmTruncate`, and decouple `GET /api/playthroughs/:id/context-usage` from live `/embeddings` network calls.
+- [x] **Headless Test Seams:** Inject `getLorebook` into `assembleTurnPrompt` / `executeTurn` / `buildLorebookContext` and injectable data directories into `presetRoutes` / `promptConfigRoutes` so Vitest runs isolated parallel suites without workspace disk coupling.
+
+## Phase 1 — Unified Prompt Timeline, Sequential Macro Bus & ST Importer (Completed)
+- [x] **Schema & Timeline Engine:** Extend Prompt Entry schema (`role`, `marker`, `injectionPosition`, `injectionDepth`, `injectionOrder`) and preset-level `squashSystemMessages` / `assistantPrefill` / `regexScripts`; migrate legacy presets seamlessly.
+- [x] **True Depth Interleaving & `BUG-002`:** Place `input.raw` inside `Chat History`, unify ST `injection_position: 1` depth/order/role tie-break (`assistant` → `user` → `system`) with `lorebookDepth`, and widen `LorebookEntrySchema` (`position` `0..7` + `.passthrough()`).
+- [x] **Sequential Macro Bus & Deduplication:** Evaluate the verified ST macro subset sequentially in `prompt_order` before splitting relative vs. in-chat entries; compile active cast (`charDescription`/`{{description}}`) and player profile (`personaDescription`/`{{persona}}`) with `emittedSurfaces` deduplication against `World & Runtime State`; emit Debug panel warnings for unknown macros.
+- [x] **Visible `Output Format` Engine Marker & Budget Calibration:** Expose `Output Format` as a non-deletable Engine Marker (last by default), skip/warn `assistant_prefill` under `jsonMode !== "off"`, run `promptOnly` regexes before `selectHistory`, and budget all pre/in/post-history entries accurately so `tokenCalibration` remains exact.
+- [x] **ST Preset Importer:** Import SillyTavern Chat Completion JSON (`character_id === 100001` fallback `100000` → last), auto-import bundled `extensions.regex_scripts`, ignore sampler params (keeping Provider Connections authoritative), inherit `characterFormat`/`imageGeneration` defaults, and use `crypto.randomUUID()` IDs.
+
+## Phase 2 — Regex Engine, Option A Display Renderer & Scalable Settings UI (Completed)
+- [x] **Regex Engine & Dedicated `Regex` Tab:** Add a **Regex** tab right after **Prompts** in `SettingsModal` supporting **Global** + **Preset** Regex Scopes, ST JSON array import/export, `placement`, `minDepth`/`maxDepth`, `trimStrings`, `substituteRegex`, `{{match}}`, and invalid-regex/ReDoS safety guards.
+- [x] **Option A Unified Chat Renderer:** Upgrade `MarkdownView` with a browser `DOMPurify` + injectable Node-safe `sanitizeHtml` seam (`marked` → tag-safe `.quote-text` pass → DOMPurify allowing inline `style="..."` while stripping `<script>`/`<style>`) for Display-Only HTML regexes, plus a `Raw / Rendered` toggle in `ChatMessageCard`.
+- [x] **Scalable `PromptEditorPanel` (63–123+ Entries):** Extract pure state/diff/reorder helpers (`promptEditorState.ts`), replace triplicated 6-field projections with schema-driven helpers, add search + enabled/role/position filters, fix sticky-header drag hit-testing and per-item dirty diffing, wire Prompt dirty/flush guard into `SettingsModal`, and surface a cross-tab `jsonMode` vs. `assistant_prefill` badge.
+- [x] **Post-Implementation Doc Sync:** Updated `docs/prompt-architecture.md`, `docs/prompt-modules.md`, `docs/lorebooks.md`, `docs/turns-and-chat.md`, `docs/settings-and-interface.md`, `docs/adr/0001-sillytavern-preset-and-regex-architecture.md`, `docs/BUGS.md`, and `docs/ROADMAP.md`.

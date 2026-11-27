@@ -1,5 +1,5 @@
 import { scanLorebooks } from "../engine/contextBudgeting";
-import type { LorebookEntry } from "../schemas";
+import type { LorebookEntry, LorebookFile } from "../schemas";
 import { getLorebook } from "./store";
 
 /** Budget estimate: 25% of max_tokens, ~4 chars/token. */
@@ -43,11 +43,12 @@ export function buildLorebookContext(
   lorebookIds: string[] | undefined,
   haystackText: string,
   budgetChars: number,
+  lookupLorebook: (id: string) => LorebookFile | null = getLorebook,
 ): string {
   if (!lorebookIds || lorebookIds.length === 0) return "";
   const entries: LorebookEntry[] = [];
   for (const id of lorebookIds) {
-    const lb = getLorebook(id);
+    const lb = lookupLorebook(id);
     if (!lb) continue;
     const lbScanDepth = lb.scanDepth ?? 2;
     const lbCaseSensitive = Boolean(lb.caseSensitive);

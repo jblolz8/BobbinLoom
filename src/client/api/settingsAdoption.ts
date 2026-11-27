@@ -416,10 +416,12 @@ export const ADOPTION_SOURCES: readonly LocalAdoptionSource[] = [
     parse: oneOf([
       "provider",
       "prompts",
+      "regex",
       "tags",
       "chat",
       "interface",
       "appearance",
+      "storage",
     ]),
   },
   {

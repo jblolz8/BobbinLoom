@@ -9,6 +9,7 @@ import type {
   CoverAspect,
   CustomThemeColors,
   PromptConfig,
+  RegexScript,
   TagTaxonomyConfig,
   ThemeMode,
   ViewPreferences,
@@ -141,6 +142,7 @@ export function saveAppSettings(
     activePresetId?: string;
     defaultPersonaId?: string;
     promptConfig?: PromptConfig;
+    globalRegexScripts?: RegexScript[];
     tagTaxonomy?: TagTaxonomyConfig;
     avatarShape?: AvatarShape;
     coverAspect?: CoverAspect;

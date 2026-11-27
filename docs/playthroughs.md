@@ -107,8 +107,7 @@ A playthrough is one JSON document. The parts you'll see while playing:
 | Field | What it is |
 |---|---|
 | `playerCharacter` | You — name, description, body type, appearance, clothing, conditions, flags |
-| `characters` | The detailed cast: mood, attitude toward you, memory summary, clothing, conditions, flags |
-| `npcs` | Background characters, one line each, with an optional one-word disposition |
+| `characters` | Detailed and simple characters in the story: mood, attitude toward you, memory summary, clothing, conditions, flags |
 | `characterTemplates` | A local copy of each detailed character's sheet, so the story keeps its own version |
 | `messages` | The chat, including hidden instruction messages and per-message metadata |
 | `chapters` | Closed chapters, each with its transcript, summary and turn range |

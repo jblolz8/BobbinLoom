@@ -34,8 +34,8 @@ stories. Which books a playthrough uses is chosen at setup and stored on the pla
 | `content` | The text inserted into the prompt |
 | `constant` | Always active, regardless of keywords |
 | `order` | Activation and injection priority — lower goes first |
-| `position` | Where the entry lands: 0 before the transcript, 1 just before your turn, 2+ at a depth from the bottom |
-| `depth` | For position 2 and above, how far up from the latest message to inject |
+| `position` | Where the entry lands: `0` before chat (`worldInfoBefore`), `1` after character info (`worldInfoAfter`), `2` or `4` (SillyTavern `@Depth`) spliced into `Chat History` at `depth` (`0..7` preserved via `.passthrough()`) |
+| `depth` | For position `2` / `4`, how far up from the latest message (`0` = after current player input, `1` = before it) to inject |
 | `scanDepth` | How many recent messages to search (overrides the file's default) |
 | `caseSensitive`, `matchWholeWords`, `useRegex` | How the keys are matched |
 | `useProbability`, `probability` | Give the entry a chance of activating rather than a certainty |

@@ -1309,8 +1309,8 @@ describe("OpenAICompatibleProvider", () => {
       testConfig({ contextWindow: 65536, maxTokens: 1000 }),
     );
 
-    expect(tight.length).toBe(5); // system + newest user/assistant + tail system + final user
-    expect(roomy.length).toBe(33); // system + all 30 seeded + tail system + final user
+    expect(tight.length).toBe(4); // newest user/assistant + current user + post-history state/output system (no empty leading system)
+    expect(roomy.length).toBe(32); // all 30 seeded + current user + post-history state/output system
     expect(tight.filter((m) => m.role === "assistant")).toHaveLength(1);
     expect(roomy.filter((m) => m.role === "assistant")).toHaveLength(15);
     for (let i = 0; i < 15; i += 1) {

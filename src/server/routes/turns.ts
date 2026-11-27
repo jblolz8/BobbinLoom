@@ -15,6 +15,7 @@ import { loadPromptConfig } from "../promptConfigStore";
 import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
+  loadAppSettings,
   providerManager,
   settingsDir,
 } from "./helpers";
@@ -88,6 +89,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           characterProvider: providerManager.getProvider(
             providerManager.characterTextProviderId() ?? undefined,
           ),
+          globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
         },
         loadPromptConfig(settingsDir).promptConfig,
       );
@@ -133,6 +135,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       providerManager.getProvider(
         providerManager.characterTextProviderId() ?? undefined,
       ),
+      loadAppSettings(settingsDir).globalRegexScripts,
     );
 
     if (controller.signal.aborted) return;
