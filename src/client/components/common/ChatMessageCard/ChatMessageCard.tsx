@@ -757,6 +757,7 @@ export function ChatMessageCard({
         <MarkdownView
           content={renderedContent}
           allowHtml={!showRawDisplay && hasDisplayRegexEffect}
+          surfaceRole={msg.role === "user" ? "user" : "ai"}
         />
       )}
 

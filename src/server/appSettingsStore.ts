@@ -30,6 +30,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   themeMode: "dark",
   themePreset: "default-dark",
   customThemeColors: {},
+  adaptDisplayHtmlLightMode: true,
   // Every close starts here; the player's last choice replaces it once they make one.
   chapterOpeningMode: "continuation",
   // Brainstorming starts without the CCv2 original in context; the reader opts in.
@@ -138,27 +139,7 @@ export function saveViewPreferences(
 
 export function saveAppSettings(
   dataDir: string,
-  input: {
-    activePresetId?: string;
-    defaultPersonaId?: string;
-    promptConfig?: PromptConfig;
-    globalRegexScripts?: RegexScript[];
-    tagTaxonomy?: TagTaxonomyConfig;
-    avatarShape?: AvatarShape;
-    coverAspect?: CoverAspect;
-    workspaceWidthPercent?: number;
-    themeMode?: ThemeMode;
-    themePreset?: string;
-    customThemeColors?: CustomThemeColors;
-    chapterOpeningMode?: ChapterOpeningMode;
-    brainstormIncludeOriginalCard?: boolean;
-    brainstormTextProviderId?: string | null;
-    brainstormAllowNewSections?: boolean;
-    /** The play view's panel swipe. Display, not data — which is why it rides in the appearance
-     *  settings beside the avatar shape, and why nothing reads it from a playthrough. */
-    paneSwipeEnabled?: boolean;
-    viewPreferences?: ViewPreferences;
-  },
+  input: Partial<Omit<AppSettings, "schemaVersion" | "updatedAt">>,
 ): AppSettings {
   mkdirSync(dataDir, { recursive: true });
   const current = loadAppSettings(dataDir);

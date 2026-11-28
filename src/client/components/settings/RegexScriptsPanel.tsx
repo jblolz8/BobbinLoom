@@ -25,7 +25,7 @@ import {
   TextInput,
   type SimpleSelectOption,
 } from "../base";
-import { ConfirmModal } from "../common";
+import { ConfirmModal, MarkdownView } from "../common";
 import {
   getGlobalRegexScripts,
   getPromptConfig,
@@ -52,11 +52,28 @@ const SUBSTITUTE_OPTIONS: SimpleSelectOption<string>[] = [
   { value: "2", label: "Escaped macros (safe regex literals)" },
 ];
 
-const PLACEMENT_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: REGEX_PLACEMENT.USER_INPUT, label: "User Input" },
-  { value: REGEX_PLACEMENT.AI_OUTPUT, label: "AI Output" },
-  { value: REGEX_PLACEMENT.WORLD_INFO, label: "World Info" },
-  { value: REGEX_PLACEMENT.REASONING, label: "Reasoning" },
+const PLACEMENT_OPTIONS: Array<{
+  value: number;
+  label: string;
+  supported: boolean;
+}> = [
+  { value: REGEX_PLACEMENT.USER_INPUT, label: "User Input", supported: true },
+  { value: REGEX_PLACEMENT.AI_OUTPUT, label: "AI Output", supported: true },
+  {
+    value: REGEX_PLACEMENT.WORLD_INFO,
+    label: "World Info (ST-preserved)",
+    supported: false,
+  },
+  {
+    value: REGEX_PLACEMENT.REASONING,
+    label: "Reasoning (ST-preserved)",
+    supported: false,
+  },
+];
+
+const SANDBOX_PREVIEW_TABS = [
+  { id: "rendered" as const, label: "Rendered" },
+  { id: "raw" as const, label: "Raw" },
 ];
 
 function createBlankScript(): RegexScript {
@@ -123,6 +140,9 @@ export function RegexScriptsPanel({
     String(REGEX_PLACEMENT.AI_OUTPUT),
   );
   const [testDepth, setTestDepth] = useState<string>("0");
+  const [sandboxPreviewMode, setSandboxPreviewMode] = useState<
+    "rendered" | "raw"
+  >("rendered");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inFlightSaveRef = useRef<Promise<void>>(Promise.resolve());
@@ -546,6 +566,10 @@ export function RegexScriptsPanel({
                 options={PLACEMENT_OPTIONS.map((p) => ({
                   value: String(p.value),
                   label: p.label,
+                  disabled: !p.supported,
+                  description: p.supported
+                    ? undefined
+                    : "Preserved on SillyTavern import; not executed yet.",
                 }))}
                 size="sm"
               />
@@ -567,16 +591,46 @@ export function RegexScriptsPanel({
             />
             {sandboxResult ? (
               <Stack direction="column" align="stretch" gap="2xs">
-                <Text size="xs" tone="secondary">
-                  Output ({sandboxResult.appliedCount} script
-                  {sandboxResult.appliedCount === 1 ? "" : "s"} matched)
-                </Text>
-                <TextArea
-                  rows={3}
-                  size="sm"
-                  value={sandboxResult.text}
-                  readOnly
-                />
+                <Stack direction="row" align="center" justify="between" gap="xs">
+                  <Text size="xs" tone="secondary">
+                    Output ({sandboxResult.appliedCount} script
+                    {sandboxResult.appliedCount === 1 ? "" : "s"} matched)
+                  </Text>
+                  {testMode === "display" ? (
+                    <Tabs<"rendered" | "raw">
+                      tabs={SANDBOX_PREVIEW_TABS}
+                      activeTab={sandboxPreviewMode}
+                      onChange={setSandboxPreviewMode}
+                      variant="segmented"
+                      size="sm"
+                      ariaLabel="Sandbox preview mode"
+                    />
+                  ) : null}
+                </Stack>
+                {testMode === "display" && sandboxPreviewMode === "rendered" ? (
+                  (() => {
+                    const isUserPlacement =
+                      testPlacement === String(REGEX_PLACEMENT.USER_INPUT);
+                    return (
+                      <div
+                        className={`message ${isUserPlacement ? "user" : "assistant"}`}
+                      >
+                        <MarkdownView
+                          content={sandboxResult.text}
+                          allowHtml
+                          surfaceRole={isUserPlacement ? "user" : "ai"}
+                        />
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <TextArea
+                    rows={3}
+                    size="sm"
+                    value={sandboxResult.text}
+                    readOnly
+                  />
+                )}
                 {sandboxResult.warnings.length > 0 ? (
                   <Text size="xs" tone="danger">
                     {sandboxResult.warnings.join(" ")}
@@ -746,6 +800,12 @@ export function RegexScriptsPanel({
                           key={opt.value}
                           label={opt.label}
                           checked={checked}
+                          disabled={!opt.supported && !checked}
+                          title={
+                            opt.supported
+                              ? undefined
+                              : "Preserved on SillyTavern import; not executed by BobbinLoom yet."
+                          }
                           onChange={() => {
                             const nextPlacement = checked
                               ? editing.script.placement.filter(

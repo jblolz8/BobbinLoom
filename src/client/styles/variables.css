@@ -163,6 +163,9 @@
   --scrollbar-thumb-hover: var(--accent-base, #2b4b7b);
   --scrollbar-thumb-active: var(--accent-hover, #345a8a);
   --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-floating: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --shadow-floating-hover: 0 6px 18px rgba(0, 0, 0, 0.35);
+  --table-row-stripe: rgba(255, 255, 255, 0.02);
   --segmented-bg: var(--bg-app);
   --segmented-border: var(--border-subtle);
   --segmented-active-bg: var(--bg-surface-elevated);
@@ -366,6 +369,9 @@
   --scrollbar-thumb-hover: var(--accent-base, #2563eb);
   --scrollbar-thumb-active: var(--accent-hover, #1d4ed8);
   --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.08);
+  --shadow-floating: 0 4px 12px rgba(15, 23, 42, 0.08);
+  --shadow-floating-hover: 0 6px 16px rgba(15, 23, 42, 0.14);
+  --table-row-stripe: rgba(15, 23, 42, 0.03);
   --segmented-bg: var(--bg-app);
   --segmented-border: var(--border-subtle);
   --segmented-active-bg: var(--bg-surface-elevated);

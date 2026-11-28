@@ -85,16 +85,20 @@ dialogue (`"..."`).
 When **Display-Only** Regex Scripts (configured in **Settings → Regex**) rewrite a message to emit
 HTML markup (such as styled HUD cards or colored dialogue spans), the message renders through the
 unified `marked` + tag-safe `.quote-text` + DOMPurify sanitizer pipeline (preserving inline
-`style="..."` attributes while stripping `<script>` and `<style>` tags). Any message modified by a
-Display-Only regex displays a **Raw / Rendered** toggle in its header so you can inspect the
-original text at any time.
+`style="..."` attributes while stripping `<script>` and `<style>` tags). Explicit inline colors and
+font weights set by Display-Only HTML take precedence over BobbinLoom's automatic **Dialogue
+Highlight** (`.quote-text`), and in Light Theme Presets **Smart Light-Mode Adaptation** softens harsh
+dark `text-shadow` halos and recalibrates low-contrast foreground hues while preserving self-painted
+dark HUD cards. Any message modified by a Display-Only regex displays a **Raw / Rendered** toggle in
+its header so you can inspect the original text at any time.
 
 Assistant messages that hit the model's output token cap (`finishReason: "length"`) also display a
 **Truncated** warning badge in the message header.
 
-When **Show Message Numbers** is enabled in Settings → Chat, each user and assistant message bubble
-displays its sequential index (`#0`, `#1`, `#2`...). The Scene Overview displays the total turn count
-along with a breakdown of player and assistant turns.
+When **Display Message Numbers** is enabled in Settings → Chat, each user and assistant message
+bubble displays its sequential index (`#0`, `#1`, `#2`...). **Message Font Size** adjusts story
+typography density across `ChatPanel`, and the Scene Overview displays the total turn count along
+with a breakdown of player and assistant turns.
 
 ## The debug box
 

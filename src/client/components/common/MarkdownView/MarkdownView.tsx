@@ -1,4 +1,5 @@
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useMemo, useSyncExternalStore } from "react";
+import { THEME_UPDATED_EVENT } from "../../../api/settings";
 import {
   containsHtmlMarkup,
   renderDisplayMarkdownHtml,
@@ -18,6 +19,105 @@ export interface MarkdownViewProps {
    *  story chat boundary after Display-Only regex scripts run; defaults to `false`
    *  so Brainstorm bubbles and Raw mode stay on the pure native React AST path). */
   allowHtml?: boolean;
+  /** Chat bubble surface role used to resolve the active light-mode backdrop hex
+   *  (`--chat-user-bg` vs `--chat-ai-bg`) during Smart Light-Mode Adaptation. */
+  surfaceRole?: "ai" | "user";
+}
+
+interface DisplayThemeStoreSnapshot {
+  adaptLightMode: boolean;
+  aiBgHex: string;
+  userBgHex: string;
+}
+
+const DEFAULT_DISPLAY_THEME_SNAPSHOT: DisplayThemeStoreSnapshot = {
+  adaptLightMode: false,
+  aiBgHex: "#ffffff",
+  userBgHex: "#eff6ff",
+};
+
+let cachedDisplayThemeSnapshot: DisplayThemeStoreSnapshot =
+  DEFAULT_DISPLAY_THEME_SNAPSHOT;
+const displayThemeListeners = new Set<() => void>();
+let displayThemeBound = false;
+
+function readGlobalDisplayThemeSnapshot(): DisplayThemeStoreSnapshot {
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return DEFAULT_DISPLAY_THEME_SNAPSHOT;
+  }
+  const root = document.documentElement;
+  const isLight = root.getAttribute("data-theme") === "light";
+  const adaptEnabled =
+    root.getAttribute("data-adapt-display-light") !== "false";
+  // Fast exit in Dark mode or when adaptation is opted out — zero getComputedStyle calls.
+  if (!isLight || !adaptEnabled) {
+    return DEFAULT_DISPLAY_THEME_SNAPSHOT;
+  }
+  const computed = window.getComputedStyle(root);
+  const aiBgHex =
+    computed.getPropertyValue("--chat-ai-bg").trim() ||
+    root.style.getPropertyValue("--chat-ai-bg").trim() ||
+    "#ffffff";
+  const userBgHex =
+    computed.getPropertyValue("--chat-user-bg").trim() ||
+    root.style.getPropertyValue("--chat-user-bg").trim() ||
+    "#eff6ff";
+  return {
+    adaptLightMode: true,
+    aiBgHex,
+    userBgHex,
+  };
+}
+
+function refreshDisplayThemeCache(): DisplayThemeStoreSnapshot {
+  const next = readGlobalDisplayThemeSnapshot();
+  if (
+    cachedDisplayThemeSnapshot.adaptLightMode !== next.adaptLightMode ||
+    cachedDisplayThemeSnapshot.aiBgHex !== next.aiBgHex ||
+    cachedDisplayThemeSnapshot.userBgHex !== next.userBgHex
+  ) {
+    cachedDisplayThemeSnapshot = next;
+  }
+  return cachedDisplayThemeSnapshot;
+}
+
+function handleGlobalThemeUpdated() {
+  const prev = cachedDisplayThemeSnapshot;
+  const next = refreshDisplayThemeCache();
+  if (next !== prev) {
+    for (const listener of displayThemeListeners) {
+      listener();
+    }
+  }
+}
+
+function subscribeDisplayTheme(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  displayThemeListeners.add(listener);
+  if (!displayThemeBound) {
+    refreshDisplayThemeCache();
+    window.addEventListener(THEME_UPDATED_EVENT, handleGlobalThemeUpdated);
+    displayThemeBound = true;
+  }
+  return () => {
+    displayThemeListeners.delete(listener);
+    if (displayThemeListeners.size === 0 && displayThemeBound) {
+      window.removeEventListener(THEME_UPDATED_EVENT, handleGlobalThemeUpdated);
+      displayThemeBound = false;
+    }
+  };
+}
+
+function getDisplayThemeSnapshot(): DisplayThemeStoreSnapshot {
+  return refreshDisplayThemeCache();
+}
+
+function getServerDisplayThemeSnapshot(): DisplayThemeStoreSnapshot {
+  return DEFAULT_DISPLAY_THEME_SNAPSHOT;
+}
+
+function subscribeNoop(): () => void {
+  return () => {};
 }
 
 export interface DocMarkdownViewProps {
@@ -77,11 +177,25 @@ export const MarkdownView = React.memo(function MarkdownView({
   content,
   className = "",
   allowHtml = false,
+  surfaceRole = "ai",
 }: MarkdownViewProps) {
   const useHtmlPipeline = allowHtml && containsHtmlMarkup(content);
+  const displayTheme = useSyncExternalStore(
+    useHtmlPipeline ? subscribeDisplayTheme : subscribeNoop,
+    useHtmlPipeline ? getDisplayThemeSnapshot : getServerDisplayThemeSnapshot,
+    getServerDisplayThemeSnapshot,
+  );
+  const surfaceBgHex =
+    surfaceRole === "user" ? displayTheme.userBgHex : displayTheme.aiBgHex;
   const sanitizedHtml = useMemo(
-    () => (useHtmlPipeline ? renderDisplayMarkdownHtml(content) : null),
-    [content, useHtmlPipeline],
+    () =>
+      useHtmlPipeline
+        ? renderDisplayMarkdownHtml(content, {
+            adaptLightMode: displayTheme.adaptLightMode,
+            lightSurfaceBgHex: surfaceBgHex,
+          })
+        : null,
+    [content, useHtmlPipeline, displayTheme.adaptLightMode, surfaceBgHex],
   );
   const blocks = useMemo(
     () => (useHtmlPipeline ? [] : parseMarkdown(content)),

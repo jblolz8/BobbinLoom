@@ -58,3 +58,25 @@ _Avoid_: Main cast (when referring to the data tier)
 **Simple Character**:
 A lightweight named character with a short description and story role that can later be fleshed out into a Detailed Character.
 _Avoid_: SimpleNPC, `npcs`
+
+## Appearance & Chat Display
+
+**Theme Preset**:
+A paired Dark/Light CSS token palette defining surfaces, borders, typography, accents, and chat bubble colors across the app.
+_Avoid_: bare "preset", color theme
+
+**Chat Style**:
+A selectable layout and presentation theme for `ChatPanel` messages (such as *Card Bubbles*, *Storybook Prose*, or *RPG HUD*) that composes cleanly across any active Theme Preset.
+_Avoid_: bare "theme", Style Preset
+
+**Display-Only HTML**:
+Sanitized Option A HTML and Markdown output rendered by the chat display pipeline whenever Display-Only Regex Scripts emit markup.
+_Avoid_: regex markdown
+
+**Dialogue Highlight**:
+BobbinLoom's automatic `.quote-text` (`--story-quote`) styling of spoken quotes, which yields to explicit colors and weights set by Display-Only HTML.
+_Avoid_: dialogue colorizer
+
+**Style Preset**:
+An image-generation aesthetic preset (such as a Venice AI `style_preset`) configured on an Image Provider connection.
+_Avoid_: bare "preset"

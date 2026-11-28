@@ -51,6 +51,7 @@ const AppearanceBody = z.object({
   themeMode: ThemeModeSchema.optional(),
   themePreset: z.string().optional(),
   customThemeColors: CustomThemeColorsSchema.optional(),
+  adaptDisplayHtmlLightMode: z.boolean().optional(),
   /** The panel swipe is display, not appearance — it lives here because this is the settings surface
    *  the play view already reads, and the panel that edits it is the one the user thinks of as
    *  "how the app behaves". */
@@ -366,6 +367,10 @@ export async function presetRoutes(
       themeMode: settings.themeMode ?? DEFAULT_APP_SETTINGS.themeMode,
       themePreset: settings.themePreset ?? DEFAULT_APP_SETTINGS.themePreset,
       customThemeColors: settings.customThemeColors ?? {},
+      adaptDisplayHtmlLightMode:
+        settings.adaptDisplayHtmlLightMode ??
+        DEFAULT_APP_SETTINGS.adaptDisplayHtmlLightMode ??
+        true,
       paneSwipeEnabled:
         settings.paneSwipeEnabled ??
         DEFAULT_APP_SETTINGS.paneSwipeEnabled ??
@@ -396,6 +401,10 @@ export async function presetRoutes(
       themeMode: updated.themeMode ?? DEFAULT_APP_SETTINGS.themeMode,
       themePreset: updated.themePreset ?? DEFAULT_APP_SETTINGS.themePreset,
       customThemeColors: updated.customThemeColors ?? {},
+      adaptDisplayHtmlLightMode:
+        updated.adaptDisplayHtmlLightMode ??
+        DEFAULT_APP_SETTINGS.adaptDisplayHtmlLightMode ??
+        true,
       paneSwipeEnabled:
         updated.paneSwipeEnabled ??
         DEFAULT_APP_SETTINGS.paneSwipeEnabled ??

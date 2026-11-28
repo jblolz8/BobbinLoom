@@ -18,6 +18,7 @@
  * identical: a difference between them is worse than the flash this replaced.
  */
 import {
+  counterpartPresetId,
   effectiveThemeMode,
   themeRootAttributes,
   themeShapeTokens,
@@ -31,10 +32,14 @@ const SYSTEM_MODE_SCRIPT =
   `document.documentElement.setAttribute("data-theme","light");}}catch(e){}})();</script>`;
 
 function declarations(settings: AppSettings, mode: "dark" | "light"): string {
+  const resolvedPreset =
+    settings.themeMode === "system" && settings.themePreset
+      ? counterpartPresetId(settings.themePreset, mode)
+      : settings.themePreset;
   const tokens = {
     ...themeTokens(
       {
-        themePreset: settings.themePreset,
+        themePreset: resolvedPreset,
         customThemeColors: settings.customThemeColors,
       },
       mode,
@@ -71,6 +76,7 @@ export function themeFirstPaint(settings: AppSettings): {
       mode: baseMode,
       avatarShape: settings.avatarShape,
       coverAspect: settings.coverAspect,
+      adaptDisplayHtmlLightMode: settings.adaptDisplayHtmlLightMode,
     }),
   )
     .map(([name, value]) => `${name}="${escapeAttribute(value)}"`)
@@ -103,5 +109,5 @@ export function injectThemeFirstPaint(
       /<html([^>]*)>/,
       (_match, existing: string) => `<html${existing} ${paint.attributes}>`,
     )
-    .replace("</head>", `    ${paint.markup}\n  </head>`);
+    .replace("</head>", () => `    ${paint.markup}\n  </head>`);
 }

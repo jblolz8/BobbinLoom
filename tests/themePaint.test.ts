@@ -7,7 +7,11 @@
  *
  *  Pure logic, no DOM: the markup the server emits is asserted as the string it is.
  */
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AppSettings } from "../src/schemas";
 import { AppSettingsSchema } from "../src/schemas";
 import {
@@ -18,10 +22,16 @@ import {
   counterpartPresetId,
   effectiveThemeMode,
   presetCardTokens,
+  themeRootAttributes,
   themePresetFor,
   themeShapeTokens,
   themeTokens,
 } from "../src/engine/theme";
+import {
+  loadAppSettings,
+  saveAppSettings,
+} from "../src/server/appSettingsStore";
+import { presetRoutes } from "../src/server/routes/presets";
 import {
   injectThemeFirstPaint,
   themeFirstPaint,
@@ -245,7 +255,7 @@ describe("themeFirstPaint", () => {
     const { attributes, markup } = themeFirstPaint(settings());
 
     expect(attributes).toBe(
-      'data-theme="light" data-avatar-shape="circle" data-cover-aspect="square"',
+      'data-theme="light" data-avatar-shape="circle" data-cover-aspect="square" data-adapt-display-light="true"',
     );
     expect(markup).toContain('<style id="theme-first-paint">');
     expect(markup.match(/:root\[data-theme\]\{/g)).toHaveLength(1);
@@ -279,7 +289,7 @@ describe("themeFirstPaint", () => {
     );
 
     expect(attributes).toBe(
-      'data-theme="dark" data-avatar-shape="rounded" data-cover-aspect="landscape"',
+      'data-theme="dark" data-avatar-shape="rounded" data-cover-aspect="landscape" data-adapt-display-light="true"',
     );
     expect(markup.match(/:root\[data-theme\]\{/g)).toHaveLength(2);
 
@@ -303,7 +313,7 @@ describe("injectThemeFirstPaint", () => {
 
     expect(html.match(/<html/g)).toHaveLength(1);
     expect(html).toContain(
-      '<html lang="en" data-theme="light" data-avatar-shape="circle" data-cover-aspect="square">',
+      '<html lang="en" data-theme="light" data-avatar-shape="circle" data-cover-aspect="square" data-adapt-display-light="true">',
     );
     expect(html.indexOf('<style id="theme-first-paint">')).toBeGreaterThan(-1);
     expect(html.indexOf('<style id="theme-first-paint">')).toBeLessThan(
@@ -408,5 +418,315 @@ describe("presetCardTokens and extended preset tokens", () => {
       expect(counterpartPresetId(darkPreset.id, "dark")).toBe(darkPreset.id);
       expect(counterpartPresetId(lightPreset.id, "light")).toBe(lightPreset.id);
     }
+  });
+
+  it("emits data-adapt-display-light on first-frame root attributes (default true, false when disabled)", () => {
+    const defaultAttrs = themeRootAttributes({ mode: "light" });
+    expect(defaultAttrs["data-adapt-display-light"]).toBe("true");
+
+    const disabledAttrs = themeRootAttributes({
+      mode: "light",
+      adaptDisplayHtmlLightMode: false,
+    });
+    expect(disabledAttrs["data-adapt-display-light"]).toBe("false");
+  });
+});
+
+const tempDirs: string[] = [];
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "bobbinloom-themepaint-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("theme first-paint adversarial, transition, and appearance route coverage", () => {
+  it("injectThemeFirstPaint_SystemCounterpartAndClampedWidth_PreservesShellAndEscapesAttrs", () => {
+    const bareShell = "<html><head></head><body>BODY_SENTINEL</body></html>";
+    const systemSettings = settings({
+      themeMode: "system",
+      themePreset: "polar-mist",
+      adaptDisplayHtmlLightMode: false,
+    });
+
+    const html = injectThemeFirstPaint(bareShell, systemSettings);
+
+    expect(html.match(/BODY_SENTINEL/g)).toHaveLength(1);
+    expect(html.match(/<\/head>/g)).toHaveLength(1);
+    expect(html.match(/<html/g)).toHaveLength(1);
+    expect(html).toContain(
+      '<html data-theme="dark" data-avatar-shape="circle" data-cover-aspect="square" data-adapt-display-light="false">',
+    );
+    expect(html).toContain('data-adapt-display-light="false"');
+
+    const [base, media] = html.split("@media (prefers-color-scheme: light)");
+    expect(media).toBeTruthy();
+    expect(base).toContain("--bg-app:#2e3440");
+    expect(media).toContain("--bg-app:#eaf0f6");
+
+    expect(
+      injectThemeFirstPaint(bareShell, {
+        ...settings(),
+        workspaceWidthPercent: 49,
+      }),
+    ).toContain("--workspace-max-width:50%");
+    expect(
+      injectThemeFirstPaint(bareShell, {
+        ...settings(),
+        workspaceWidthPercent: 50,
+      }),
+    ).toContain("--workspace-max-width:50%");
+    expect(
+      injectThemeFirstPaint(bareShell, {
+        ...settings(),
+        workspaceWidthPercent: 120,
+      }),
+    ).toContain("--workspace-max-width:100%");
+  });
+
+  it("BUG-016: injectThemeFirstPaint preserves literal $'/$&/$` in customThemeColors without duplicating </head>/<body>", () => {
+    const bareShell = "<html><head></head><body>BODY_SENTINEL</body></html>";
+    const adversarialSettings = settings({
+      themeMode: "system",
+      themePreset: "polar-mist",
+      adaptDisplayHtmlLightMode: false,
+      customThemeColors: { "--note": "/* $' $& $` $$ */" },
+    });
+
+    const html = injectThemeFirstPaint(bareShell, adversarialSettings);
+
+    expect(html.match(/BODY_SENTINEL/g)).toHaveLength(1);
+    expect(html.match(/<\/head>/g)).toHaveLength(1);
+    expect(html.match(/<html/g)).toHaveLength(1);
+    const [base, media] = html.split("@media (prefers-color-scheme: light)");
+    expect(media).toBeTruthy();
+    expect(base).toContain("--note:/* $' $& $` $$ */");
+    expect(media).toContain("--note:/* $' $& $` $$ */");
+  });
+
+  it("themeFirstPaint_SystemModeCounterpartAndCustomColorTransitions_MatchesEngineAndPreservesPresetSingleton", () => {
+    const dir = tempDir();
+    const presetsBefore = JSON.stringify(THEME_PRESETS);
+
+    // 1. system + nord-frost -> dark base uses nord-frost, @media uses polar-mist
+    saveAppSettings(dir, {
+      themeMode: "system",
+      themePreset: "nord-frost",
+    });
+    const step1 = loadAppSettings(dir);
+    const html1 = injectThemeFirstPaint(SHELL, step1);
+    const [base1, media1] = html1.split("@media (prefers-color-scheme: light)");
+    expect(media1).toBeTruthy();
+    expect(html1).toContain('data-adapt-display-light="true"');
+    const step1DarkTokens = themeTokens(
+      {
+        themePreset: counterpartPresetId("nord-frost", "dark"),
+        customThemeColors: step1.customThemeColors,
+      },
+      "dark",
+    );
+    const step1LightTokens = themeTokens(
+      {
+        themePreset: counterpartPresetId("nord-frost", "light"),
+        customThemeColors: step1.customThemeColors,
+      },
+      "light",
+    );
+    expect(base1).toContain(`--bg-app:${step1DarkTokens["--bg-app"]}`);
+    expect(base1).toContain("--bg-app:#2e3440");
+    expect(media1).toContain(`--bg-app:${step1LightTokens["--bg-app"]}`);
+    expect(media1).toContain("--bg-app:#eaf0f6");
+
+    // 2. system + warm-parchment + adaptDisplayHtmlLightMode:false + custom --accent-base
+    saveAppSettings(dir, {
+      themeMode: "system",
+      themePreset: "warm-parchment",
+      adaptDisplayHtmlLightMode: false,
+      customThemeColors: { "--accent-base": "#123456" },
+    });
+    const step2 = loadAppSettings(dir);
+    const html2 = injectThemeFirstPaint(SHELL, step2);
+    const [base2, media2] = html2.split("@media (prefers-color-scheme: light)");
+    expect(media2).toBeTruthy();
+    expect(html2).toContain('data-adapt-display-light="false"');
+    const step2DarkTokens = themeTokens(
+      {
+        themePreset: counterpartPresetId("warm-parchment", "dark"),
+        customThemeColors: step2.customThemeColors,
+      },
+      "dark",
+    );
+    const step2LightTokens = themeTokens(
+      {
+        themePreset: counterpartPresetId("warm-parchment", "light"),
+        customThemeColors: step2.customThemeColors,
+      },
+      "light",
+    );
+    expect(base2).toContain(`--bg-app:${step2DarkTokens["--bg-app"]}`);
+    expect(base2).toContain("--bg-app:#13110e");
+    expect(base2).toContain("--accent-base:#123456");
+    expect(media2).toContain(`--bg-app:${step2LightTokens["--bg-app"]}`);
+    expect(media2).toContain("--bg-app:#ede3d5");
+    expect(media2).toContain("--accent-base:#123456");
+
+    // 3. system + nonexistent-preset -> falls back to default-dark base & default-light @media
+    saveAppSettings(dir, {
+      themeMode: "system",
+      themePreset: "nonexistent-preset",
+    });
+    const step3 = loadAppSettings(dir);
+    const html3 = injectThemeFirstPaint(SHELL, step3);
+    const [base3, media3] = html3.split("@media (prefers-color-scheme: light)");
+    expect(media3).toBeTruthy();
+    const step3DarkTokens = themeTokens(
+      {
+        themePreset: "default-dark",
+        customThemeColors: step3.customThemeColors,
+      },
+      "dark",
+    );
+    const step3LightTokens = themeTokens(
+      {
+        themePreset: "default-light",
+        customThemeColors: step3.customThemeColors,
+      },
+      "light",
+    );
+    expect(base3).toContain(
+      `--text-primary:${step3DarkTokens["--text-primary"]}`,
+    );
+    expect(base3).toContain("--text-primary:#eceff4");
+    expect(base3).toContain(`--story-quote:${step3DarkTokens["--story-quote"]}`);
+    expect(media3).toContain(
+      `--text-primary:${step3LightTokens["--text-primary"]}`,
+    );
+    expect(media3).toContain("--text-primary:#0f172a");
+    expect(media3).toContain("--bg-app:#eef2f6");
+
+    // 4. light + sakura-blossom -> single :root[data-theme] block, no @media, no <script>
+    saveAppSettings(dir, {
+      themeMode: "light",
+      themePreset: "sakura-blossom",
+    });
+    const step4 = loadAppSettings(dir);
+    const html4 = injectThemeFirstPaint(SHELL, step4);
+    expect(html4).toContain('data-theme="light"');
+    expect(html4.match(/:root\[data-theme\]\{/g)).toHaveLength(1);
+    expect(html4).not.toContain("@media");
+    expect(html4).not.toContain("<script");
+    expect(html4).toContain("--bg-app:#f5e8ee");
+    expect(html4).toContain("--text-primary:#2a1220");
+
+    expect(JSON.stringify(THEME_PRESETS)).toBe(presetsBefore);
+  });
+
+  it("appearanceRoutes_LegacyLoadToggleRejectReloadAndFirstPaint_RetainsCustomColorsAndLightAdaptFlag", async () => {
+    const dir = tempDir();
+    const settingsPath = join(dir, "user-settings.json");
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        themeMode: "dark",
+        themePreset: "default-dark",
+        customThemeColors: { "--accent-base": "#336699" },
+      }),
+      "utf8",
+    );
+
+    const app = Fastify();
+    try {
+      await app.register(presetRoutes, { settingsDir: dir });
+
+      const getRes = await app.inject({
+        method: "GET",
+        url: "/api/settings/appearance",
+      });
+      expect(getRes.statusCode).toBe(200);
+      const initial = getRes.json() as {
+        adaptDisplayHtmlLightMode?: boolean;
+        customThemeColors?: Record<string, string>;
+      };
+      expect(initial.adaptDisplayHtmlLightMode).toBe(true);
+      expect(initial.customThemeColors).toEqual({ "--accent-base": "#336699" });
+
+      const putRes = await app.inject({
+        method: "PUT",
+        url: "/api/settings/appearance",
+        payload: {
+          adaptDisplayHtmlLightMode: false,
+          workspaceWidthPercent: 92,
+          themeMode: "system",
+          themePreset: "nord-frost",
+        },
+      });
+      expect(putRes.statusCode).toBe(200);
+      const updated = putRes.json() as {
+        adaptDisplayHtmlLightMode?: boolean;
+        workspaceWidthPercent?: number;
+        themeMode?: string;
+        themePreset?: string;
+        customThemeColors?: Record<string, string>;
+      };
+      expect(updated.adaptDisplayHtmlLightMode).toBe(false);
+      expect(updated.workspaceWidthPercent).toBe(92);
+      expect(updated.themeMode).toBe("system");
+      expect(updated.themePreset).toBe("nord-frost");
+      expect(updated.customThemeColors).toEqual({ "--accent-base": "#336699" });
+
+      const rawBeforeInvalid = readFileSync(settingsPath);
+
+      const invalidAdaptRes = await app.inject({
+        method: "PUT",
+        url: "/api/settings/appearance",
+        payload: { adaptDisplayHtmlLightMode: "false" },
+      });
+      expect(invalidAdaptRes.statusCode).toBe(400);
+      expect(readFileSync(settingsPath).equals(rawBeforeInvalid)).toBe(true);
+
+      const invalidWidthRes = await app.inject({
+        method: "PUT",
+        url: "/api/settings/appearance",
+        payload: { workspaceWidthPercent: 49 },
+      });
+      expect(invalidWidthRes.statusCode).toBe(400);
+      expect(readFileSync(settingsPath).equals(rawBeforeInvalid)).toBe(true);
+    } finally {
+      await app.close();
+    }
+
+    const reloadedApp = Fastify();
+    try {
+      await reloadedApp.register(presetRoutes, { settingsDir: dir });
+
+      const putLightRes = await reloadedApp.inject({
+        method: "PUT",
+        url: "/api/settings/appearance",
+        payload: { themeMode: "light" },
+      });
+      expect(putLightRes.statusCode).toBe(200);
+    } finally {
+      await reloadedApp.close();
+    }
+
+    const reloaded = loadAppSettings(dir);
+    expect(reloaded.adaptDisplayHtmlLightMode).toBe(false);
+    expect(reloaded.workspaceWidthPercent).toBe(92);
+    expect(reloaded.customThemeColors?.["--accent-base"]).toBe("#336699");
+    expect(reloaded.themeMode).toBe("light");
+
+    const html = injectThemeFirstPaint(SHELL, reloaded);
+    expect(html).toContain('data-adapt-display-light="false"');
+    expect(html).toContain("--workspace-max-width:92%");
+    expect(html).toContain('data-theme="light"');
+    expect(html).toContain("--accent-base:#336699");
   });
 });

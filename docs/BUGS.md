@@ -1,10 +1,42 @@
 # Known Bugs
 
-**Next ID:** BUG-009
+**Next ID:** BUG-017
 
-All tracked bugs (`BUG-001` through `BUG-008`) are resolved.
+All tracked bugs (`BUG-001` through `BUG-016`) are resolved.
 
 ## Resolved
+
+### BUG-016 — `injectThemeFirstPaint` Expanded `$'`/`$&`/`` $` `` in `customThemeColors` (Resolved in Phase 3A)
+- **Location:** `src/server/themeFirstPaint.ts`
+- **Resolution:** Switched `.replace("</head>", ...)` to a replacer callback `() => ...` so `$` sequences inside `customThemeColors` never expand `</head>` or `<body>` into `<style id="theme-first-paint">`.
+
+### BUG-015 — `adaptTextShadowForLightSurface` `softAlpha = 0.26` Tripped `>= 0.25` Dark-Halo Drop on Pass 2 (Resolved in Phase 3A)
+- **Location:** `src/client/utils/displayHtmlLightAdapt.ts`
+- **Resolution:** Capped softened colored glow alpha at `0.24` (strictly below the `>= 0.25` dark-halo drop threshold) so repeated Light-Mode adaptation passes are strictly idempotent.
+
+### BUG-014 — `adaptForegroundForLightSurface` Quantized Alpha After Binary Search (Resolved in Phase 3A)
+- **Location:** `src/engine/colorContrast.ts`
+- **Resolution:** Quantized translucent `effectiveAlpha` to 3 decimals before running the contrast binary search so emitted `rgba(...)` values stay strictly fixed-point idempotent on pass 2.
+
+### BUG-013 — `parseCssColor` Accepted Empty-Unit / Empty-Slot `rgb()`/`rgba()`/`hsl()` Tokens as `0` (Resolved in Phase 3A)
+- **Location:** `src/engine/colorContrast.ts`, `src/client/utils/displayHtmlLightAdapt.ts`
+- **Resolution:** Added strict numeric token validation (`parseFiniteNumber`) and preserved blank comma slots when splitting `rgb`/`rgba`/`hsl` arguments so malformed inputs and masked `rgba(var(--r), ...)` return `null` instead of fabricating dark colors.
+
+### BUG-009 — Inner `.quote-text` (and `em`/`strong`) Overrides Display-Only Regex Inline `color` & `font-weight` (Resolved in Phase 3A)
+- **Location:** `src/client/components/common/MarkdownView/MarkdownView.css`
+- **Resolution:** Added boundary-matched foreground color (`[style^="color" i]`, `[style*=";color" i]`, `[style*=" color" i]`, `font[color]`, `[class*="bl-tone-"]`) and `font-weight` inheritance rules so explicit Display-Only HTML dialogue styles take precedence over `.quote-text`, `em`, and `strong` without colliding with `background-color`.
+
+### BUG-010 — `displayHtml.ts` Omits `.message-*` Classes, Letting Tailwind v4 Preflight Strip Lists, Blockquotes & HRs (Resolved in Phase 3A)
+- **Location:** `src/client/components/common/MarkdownView/MarkdownView.css`
+- **Resolution:** Aliased bare `.message-markdown` descendant rules (`p`, `blockquote`, `hr`, `ul`, `ol`, `li::marker`) alongside `.message-*` classes (without `white-space: pre-wrap` on bare `p`) so Display-Only HTML messages retain lists, blockquotes, and scene breaks under Tailwind v4 Preflight.
+
+### BUG-011 — Opening `Settings → Appearance` Silently Wipes Persisted `customThemeColors` from Live DOM (Resolved in Phase 3A)
+- **Location:** `src/client/components/settings/AppearanceSettingsPanel.tsx`
+- **Resolution:** Retained `customThemeColors` and `adaptDisplayHtmlLightMode` in `AppearanceSettingsPanel` state and forwarded both into every `applyTheme` call.
+
+### BUG-012 — Dark-First Chat Chrome Shadows & Invisible Light-Mode Stripes/Badges (Resolved in Phase 3A)
+- **Location:** `src/client/styles/variables.css`, `src/client/components/common/ChatMessageCard/ChatMessageCard.css`, `src/client/components/common/MarkdownView/MarkdownView.css`
+- **Resolution:** Added `--shadow-floating`, `--shadow-floating-hover`, and `--table-row-stripe` tokens for dark/light modes, migrated floating button shadows, blockquote/table stripes, and `.message.user .message-number-badge` (`color-mix()`), and added zero-specificity `:where(.message-markdown details/summary/mark)` defaults.
 
 ### BUG-004 — `collectLorebookSegments` Dropped ST World Info Positions `3, 5, 6, 7` (Resolved)
 - **Location:** `src/server/provider/promptBuilder.ts`

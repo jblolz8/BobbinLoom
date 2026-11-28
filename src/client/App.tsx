@@ -82,6 +82,7 @@ export default function App() {
           themeMode: res.themeMode,
           themePreset: res.themePreset,
           customThemeColors: res.customThemeColors,
+          adaptDisplayHtmlLightMode: res.adaptDisplayHtmlLightMode,
         });
       })
       .catch(() => {

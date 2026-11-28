@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ThemeMode } from "../../../schemas";
+import type { CustomThemeColors, ThemeMode } from "../../../schemas";
 import { counterpartPresetId, presetCardTokens } from "../../../engine/theme";
 import {
   applyTheme,
@@ -18,6 +18,7 @@ import {
   Icon,
   Separator,
   Stack,
+  SwitchRow,
   Tabs,
   Text,
   type IconName,
@@ -436,16 +437,26 @@ export function AppearanceSettingsPanel() {
   // the GET below fills the controls, so the device cache is gone (it desynced across devices).
   const [themeMode, setThemeMode] = useState<ThemeMode>("dark");
   const [themePreset, setThemePreset] = useState<string>("default-dark");
+  const [customThemeColors, setCustomThemeColors] =
+    useState<CustomThemeColors>({});
+  const [adaptDisplayHtmlLightMode, setAdaptDisplayHtmlLightMode] =
+    useState<boolean>(true);
 
   useEffect(() => {
     getAppearanceSettings()
       .then((res) => {
         if (res.themeMode) setThemeMode(res.themeMode);
         if (res.themePreset) setThemePreset(res.themePreset);
+        const loadedCustomColors = res.customThemeColors ?? {};
+        const loadedAdapt = res.adaptDisplayHtmlLightMode ?? true;
+        setCustomThemeColors(loadedCustomColors);
+        setAdaptDisplayHtmlLightMode(loadedAdapt);
 
         applyTheme({
           themeMode: res.themeMode,
           themePreset: res.themePreset,
+          customThemeColors: loadedCustomColors,
+          adaptDisplayHtmlLightMode: loadedAdapt,
         });
       })
       .catch(() => {
@@ -456,6 +467,7 @@ export function AppearanceSettingsPanel() {
   async function persistAppearance(updates: {
     themeMode?: ThemeMode;
     themePreset?: string;
+    adaptDisplayHtmlLightMode?: boolean;
   }) {
     try {
       await updateAppearanceSettings(updates);
@@ -472,6 +484,8 @@ export function AppearanceSettingsPanel() {
     applyTheme({
       themeMode: mode,
       themePreset: newPreset,
+      customThemeColors,
+      adaptDisplayHtmlLightMode,
     });
     void persistAppearance({ themeMode: mode, themePreset: newPreset });
   }
@@ -482,11 +496,24 @@ export function AppearanceSettingsPanel() {
     applyTheme({
       themeMode: preset.mode,
       themePreset: preset.id,
+      customThemeColors,
+      adaptDisplayHtmlLightMode,
     });
     void persistAppearance({
       themeMode: preset.mode,
       themePreset: preset.id,
     });
+  }
+
+  function handleToggleAdaptDisplayLight(enabled: boolean) {
+    setAdaptDisplayHtmlLightMode(enabled);
+    applyTheme({
+      themeMode,
+      themePreset,
+      customThemeColors,
+      adaptDisplayHtmlLightMode: enabled,
+    });
+    void persistAppearance({ adaptDisplayHtmlLightMode: enabled });
   }
 
   const effectiveMode: "dark" | "light" =
@@ -521,6 +548,13 @@ export function AppearanceSettingsPanel() {
           size="sm"
           fullWidth
           ariaLabel="Theme mode"
+        />
+
+        <SwitchRow
+          title="Adapt Display-Only HTML in Light Mode"
+          description="Softens harsh dark text-shadows and recalibrates low-contrast pastel dialogue colors from imported SillyTavern regexes on light surfaces while sparing dark HUD cards."
+          checked={adaptDisplayHtmlLightMode}
+          onChange={(e) => handleToggleAdaptDisplayLight(e.target.checked)}
         />
       </Stack>
 

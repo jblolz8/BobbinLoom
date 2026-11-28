@@ -773,6 +773,10 @@ export const AppSettingsSchema = z.object({
   themeMode: ThemeModeSchema.optional(),
   themePreset: z.string().optional(),
   customThemeColors: CustomThemeColorsSchema.optional(),
+  /** Whether Light Theme Presets automatically soften dark `#000` text-shadows and recalibrate
+   *  low-contrast inline foreground colors in Display-Only HTML (sparing dark HUD cards).
+   *  Optional so existing settings files parse untouched; absent means enabled (`true`). */
+  adaptDisplayHtmlLightMode: z.boolean().optional(),
   /** The last chapter-opening mode the player chose. Optional, so a settings file written before
    *  this preference parses untouched and no `dataMigrations` entry is needed. */
   chapterOpeningMode: ChapterOpeningModeSchema.optional(),

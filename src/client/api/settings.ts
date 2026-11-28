@@ -15,6 +15,7 @@ import {
   COVER_ASPECT_VALUES,
   avatarBadgeRadius,
   clampWorkspaceWidthPercent,
+  counterpartPresetId,
   effectiveThemeMode,
   themeTokens,
 } from "../../engine/theme";
@@ -409,6 +410,8 @@ export interface AppearanceSettings {
   themeMode: ThemeMode;
   themePreset: string;
   customThemeColors: CustomThemeColors;
+  /** Whether Display-Only HTML automatically adapts dark-first inline colors and `#000` shadows in Light mode. */
+  adaptDisplayHtmlLightMode: boolean;
   /** Whether a horizontal swipe moves between the play view's panels on the single-panel layout.
    *  The play view reads it; there is no `apply…`/cache helper here on purpose — a cache exists to
    *  avoid a wrong PAINT before the server answers, and arming a gesture has no such flicker. */
@@ -580,22 +583,66 @@ export function applyMessageFontSize(size: MessageFontSize) {
 /** Applies CSS variables, data-theme attribute, and custom colors globally. The tokens come from the
  *  shared compiler (`src/engine/theme.ts`), which the server also uses to paint the first frame — the two
  *  must agree leaf for leaf, or a reload would visibly correct itself. */
-export function applyTheme(settings: {
+export const THEME_UPDATED_EVENT = "bobbinloom:theme-updated";
+
+type AppliedThemeSettings = {
   themeMode?: ThemeMode;
   themePreset?: string;
   customThemeColors?: CustomThemeColors;
-}) {
+  adaptDisplayHtmlLightMode?: boolean;
+};
+
+let lastAppliedThemeSettings: AppliedThemeSettings | null = null;
+let systemSchemeMediaQuery: MediaQueryList | null = null;
+let systemSchemeListener: (() => void) | null = null;
+
+function syncSystemSchemeListener(mode: ThemeMode) {
+  if (typeof window === "undefined" || !window.matchMedia) return;
+  if (mode === "system") {
+    if (!systemSchemeListener) {
+      systemSchemeMediaQuery = window.matchMedia(
+        "(prefers-color-scheme: light)",
+      );
+      systemSchemeListener = () => {
+        if (lastAppliedThemeSettings?.themeMode === "system") {
+          applyTheme(lastAppliedThemeSettings);
+        }
+      };
+      systemSchemeMediaQuery.addEventListener?.(
+        "change",
+        systemSchemeListener,
+      );
+    }
+  } else if (systemSchemeMediaQuery && systemSchemeListener) {
+    systemSchemeMediaQuery.removeEventListener?.(
+      "change",
+      systemSchemeListener,
+    );
+    systemSchemeMediaQuery = null;
+    systemSchemeListener = null;
+  }
+}
+
+export function applyTheme(settings: AppliedThemeSettings) {
   if (typeof document === "undefined") return;
+  lastAppliedThemeSettings = { ...settings };
   const root = document.documentElement;
 
   // `system` follows the reader's OS, which only this side can ask about.
   const mode = settings.themeMode ?? "dark";
+  syncSystemSchemeListener(mode);
   const prefersLight =
     typeof window !== "undefined" && !!window.matchMedia
       ? window.matchMedia("(prefers-color-scheme: light)").matches
       : false;
   const effectiveMode = effectiveThemeMode(mode, prefersLight);
   root.setAttribute("data-theme", effectiveMode);
+  if (typeof settings.adaptDisplayHtmlLightMode === "boolean") {
+    root.setAttribute(
+      "data-adapt-display-light",
+      settings.adaptDisplayHtmlLightMode ? "true" : "false",
+    );
+  }
 
   // Clear any previously set inline custom property so we start clean — except the two that belong to their
   // own appliers (the avatar shape's badge radius and the cover frame's aspect), which would otherwise be
@@ -618,7 +665,14 @@ export function applyTheme(settings: {
     style.removeProperty(p);
   }
 
-  const tokens = themeTokens(settings, effectiveMode);
+  const resolvedPreset =
+    mode === "system" && settings.themePreset
+      ? counterpartPresetId(settings.themePreset, effectiveMode)
+      : settings.themePreset;
+  const tokens = themeTokens(
+    { ...settings, themePreset: resolvedPreset },
+    effectiveMode,
+  );
   for (const [key, value] of Object.entries(tokens)) {
     root.style.setProperty(key, value);
   }
@@ -650,6 +704,9 @@ export function applyTheme(settings: {
   }
 
   updateFavicon(activeAccent, effectiveMode === "light");
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(THEME_UPDATED_EVENT));
+  }
 }
 
 /** Generates dynamic thread spool SVG data URI for browser tab favicon */

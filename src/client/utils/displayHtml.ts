@@ -8,8 +8,9 @@
  *   stripping `<script>`, event handlers, and `<style>` blocks (ADR-0001)
  * - Injectable `sanitizeHtml` seam so pure-Node Vitest suites test without `jsdom`.
  */
-import DOMPurify from "dompurify";
+import DOMPurify, { type Config as DOMPurifyConfig } from "dompurify";
 import { Marked, Renderer } from "marked";
+import { adaptDisplayHtmlForLightMode } from "./displayHtmlLightAdapt";
 import {
   SAFE_PROTOCOL,
   escapeHtml,
@@ -77,37 +78,58 @@ export function containsHtmlMarkup(text: string): boolean {
 }
 
 /**
- * Default browser sanitizer using DOMPurify: permits safe formatting & ST display
- * widget tags (`details`, `summary`, `div`, `span`, `b`, `i`, `ul`, `ol`, `li`,
- * `table`, `button[data-copy-code]`, SVG copy icons, inline `style`) while stripping
- * `<script>`, `<iframe>`, `<style>`, and all `on*` event handlers.
+ * Canonical DOMPurify allowlist/forbidlist for Option A Display-Only HTML:
+ * permits safe formatting & ST display widget tags (`details`, `summary`, `mark`,
+ * `div`, `span`, `b`, `i`, `ul`, `ol`, `li`, `table`, `button[data-copy-code]`,
+ * SVG copy icons, inline `style`) while stripping `<script>`, `<iframe>`,
+ * `<style>`, `<object>`, `<embed>`, `<form>`, and all `on*` event handlers.
+ */
+export const DISPLAY_PURIFY_CONFIG: DOMPurifyConfig = {
+  USE_PROFILES: { html: true, svg: true },
+  ADD_TAGS: ["details", "summary", "mark"],
+  ADD_ATTR: [
+    "style",
+    "class",
+    "open",
+    "title",
+    "target",
+    "rel",
+    "data-copy-code",
+    "data-state",
+    "aria-label",
+    "aria-hidden",
+  ],
+  FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form"],
+};
+
+/**
+ * Create a Display-Only HTML sanitizer bound to an injected DOM window
+ * (usable both in the browser and in headless tests with a DOM window adapter).
+ */
+export function createDisplaySanitizer(
+  domWindow: Parameters<typeof DOMPurify>[0],
+): (html: string) => string {
+  const purify = DOMPurify(domWindow);
+  return (html: string) => purify.sanitize(html, DISPLAY_PURIFY_CONFIG);
+}
+
+/**
+ * Default browser sanitizer using DOMPurify (`DISPLAY_PURIFY_CONFIG`).
  */
 export function defaultSanitizeHtml(html: string): string {
   if (typeof window === "undefined") {
     return html;
   }
-  return DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true, svg: true },
-    ADD_TAGS: ["details", "summary", "mark"],
-    ADD_ATTR: [
-      "style",
-      "class",
-      "open",
-      "title",
-      "target",
-      "rel",
-      "data-copy-code",
-      "data-state",
-      "aria-label",
-      "aria-hidden",
-    ],
-    FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form"],
-  });
+  return DOMPurify.sanitize(html, DISPLAY_PURIFY_CONFIG);
 }
 
 export type RenderDisplayHtmlOptions = {
   /** Injectable sanitizer seam for pure-Node Vitest suites (defaults to browser DOMPurify). */
   sanitizeHtml?: (html: string) => string;
+  /** When `true`, runs Smart Light-Mode Adaptation after sanitization (defaults to `false`). */
+  adaptLightMode?: boolean;
+  /** Light surface background hex used as contrast reference when `adaptLightMode` is `true`. */
+  lightSurfaceBgHex?: string;
 };
 
 /**
@@ -127,5 +149,11 @@ export function renderDisplayMarkdownHtml(
     )
     .replace(/<\/table>/gi, "</table></div>");
   const sanitize = options.sanitizeHtml ?? defaultSanitizeHtml;
-  return sanitize(wrapped);
+  const sanitized = sanitize(wrapped);
+  if (options.adaptLightMode) {
+    return adaptDisplayHtmlForLightMode(sanitized, {
+      surfaceBgHex: options.lightSurfaceBgHex,
+    });
+  }
+  return sanitized;
 }

@@ -18,19 +18,20 @@ first visit so switching tabs never discards an in-progress draft.
 | **Tags & Taxonomy** | The tag categories and colours the character library uses |
 | **Chat** | The switches and auto-scroll behaviour that control what the chat displays and how turns run |
 | **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, and narrow-screen panel swipe |
-| **Appearance** | Theme mode, 5 paired Dark ↔ Light theme presets, custom palette overrides, live story & markdown preview, and the active token showcase |
+| **Appearance** | Theme mode, 5 paired Dark ↔ Light Theme Presets, live theme & typography preview, and the active token showcase |
 | **Files & Storage** | Data directory overview and local storage management |
 
 ## Chat
 
-| Switch | Effect |
+| Switch / Control | Effect |
 |---|---|
 | Show Choices | Whether responses offer suggested next actions |
 | Display Response Generation Time | The stopwatch on each assistant message |
 | Display Chat Message Timestamps | The timestamp on each message |
 | Display AI Model Name | The model badge on each response |
-| Show Message Numbers | Displays turn numbers (`#0`, `#1`, `#2`...) on both user and assistant message bubbles |
-| AI Response Auto-Scroll | Auto-scroll behavior on response arrival: *Scroll to Start of Message* (default), *Scroll to Bottom*, or *No Auto-Scroll* |
+| Display Message Numbers | Displays turn numbers (`#0`, `#1`, `#2`...) on both user and assistant message bubbles |
+| Message Font Size | Adjusts story text scale in chat bubbles (*Compact*, *Default*, *Large*, *Extra Large*) |
+| Auto-Scroll on AI Reply | Auto-scroll behavior on response arrival: *Top of Message* (default), *Bottom of Message*, or *Off* |
 | Show Context Usage | The context meter below the input |
 | Review Image Prompt Before Generating | Whether the image prompt opens for review before the image call |
 | Generate Image right after AI Response | Chains an image generation onto each response |
@@ -76,20 +77,15 @@ does not ask and does not replace anything: that is a save, and it leaves the im
 | **Emerald Archive** | **Matcha & Cream** | Phosphor CRT terminal green ↔ botanical sage & warm clay |
 | **Midnight Violet** | **Sakura Blossom** | Obsidian plum & neon orchid ↔ soft petal blush & plum rose |
 
-- **Self-Contained Preset Cards** — Every preset card scopes its own surface, border, text, accent,
+- **Self-Contained Preset Cards** — Every Theme Preset card scopes its own surface, border, text, accent,
   `"Quotes"`, and `**Bold**` tokens, so light presets preview accurately while in dark mode and
   vice versa.
-- **Custom Palette Tweaks** — A collapsible drawer for overriding individual CSS tokens on top of
-  the active preset across Core Surfaces, Typography & Story Markdown (`--story-text`,
-  `--story-emphasis`, `--story-italic`, `--story-quote`), Accents, and Chat Bubbles, with per-token
-  and full reset actions.
-- **Live Story & Markdown Preview** — Renders sample assistant and player chat bubbles with
-  headings, bold emphasis, italics, strikethrough, `"spoken dialogue"`, blockquotes, lists, inline
-  code, and fenced code blocks using the active palette.
-- **Theme Color Palette (Active Tokens)** — An always-visible visual reference of all active theme
-  tokens grouped into seven functional sections (*Background Surfaces*, *Borders & Dividers*,
-  *Typography & Hierarchy*, *Story & Markdown Highlights*, *Accents & Semantic Status*, *Chat
-  Bubbles & Timeline*, and *Inputs & Code Blocks*), each with a full-width preview stage.
+- **Live Theme & Typography Preview** — Renders sample assistant and player chat cards with
+  emphasis, italics, `"spoken dialogue"`, and UI badges using the active Theme Preset. *(Planned in
+  Phase 3B: full live `MarkdownView` preview, `Chat Style` selector, and interactive `Custom Palette
+  Tweaks` drawer.)*
+- **Theme Color Palette (Active Tokens)** — An always-visible read-only reference of all active theme
+  tokens grouped by functional category, each with a full-width preview stage.
 - **First-Frame Server Paint** — Theme tokens, `data-theme`, `data-avatar-shape`,
   `data-cover-aspect`, and `--workspace-max-width` are compiled through `src/engine/theme.ts` and
   injected into `index.html` (`#theme-first-paint`) on every request, so reloads paint the exact

@@ -53,7 +53,7 @@
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border-main);
   color: var(--text-secondary);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow-floating);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -75,7 +75,7 @@
   border-color: var(--accent-highlight, var(--accent-base));
   color: var(--accent-highlight, var(--accent-base));
   transform: translateY(-2px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-floating-hover);
 }
 
 .scroll-to-bottom-floating-btn:active {
@@ -244,8 +244,16 @@
 }
 
 .message.user .message-number-badge {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: color-mix(
+    in srgb,
+    var(--chat-user-text, var(--text-primary)) 8%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--chat-user-text, var(--text-primary)) 16%,
+    transparent
+  );
 }
 
 .message-timestamp {

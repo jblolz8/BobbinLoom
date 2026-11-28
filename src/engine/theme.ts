@@ -14,6 +14,7 @@ import type {
   CustomThemeColors,
   ThemeMode,
 } from "../schemas";
+import { hexToRgba } from "./colorContrast";
 
 export interface ThemePreset {
   id: string;
@@ -759,21 +760,6 @@ export const COVER_ASPECT_VALUES: Record<CoverAspect, string> = {
   landscape: "16 / 9",
 };
 
-function hexToAlpha(hex: string, alpha: number): string {
-  let clean = hex.trim().replace(/^#/, "");
-  if (clean.length === 3) {
-    clean = clean
-      .split("")
-      .map((c) => c + c)
-      .join("");
-  }
-  if (clean.length !== 6) return `rgba(150, 89, 56, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
 /** The badge radius each avatar shape means. */
 export function avatarBadgeRadius(shape: AvatarShape): string {
   return shape === "circle" ? "50%" : shape === "square" ? "2px" : "8px";
@@ -858,7 +844,7 @@ export function themeTokens(
     !combinedColors["--accent-translucent"] &&
     combinedColors["--accent-base"].startsWith("#")
   ) {
-    combinedColors["--accent-translucent"] = hexToAlpha(
+    combinedColors["--accent-translucent"] = hexToRgba(
       combinedColors["--accent-base"],
       0.14,
     );
@@ -879,7 +865,7 @@ export function themeTokens(
       !combinedColors["--input-focus-ring"] &&
       combinedColors["--accent-base"].startsWith("#")
     ) {
-      combinedColors["--input-focus-ring"] = hexToAlpha(
+      combinedColors["--input-focus-ring"] = hexToRgba(
         combinedColors["--accent-base"],
         0.25,
       );
@@ -891,7 +877,7 @@ export function themeTokens(
     !combinedColors["--ai-accent-translucent"] &&
     combinedColors["--ai-accent"].startsWith("#")
   ) {
-    combinedColors["--ai-accent-translucent"] = hexToAlpha(
+    combinedColors["--ai-accent-translucent"] = hexToRgba(
       combinedColors["--ai-accent"],
       0.14,
     );
@@ -925,11 +911,14 @@ export function themeRootAttributes(settings: {
   mode: "dark" | "light";
   avatarShape?: AvatarShape;
   coverAspect?: CoverAspect;
+  adaptDisplayHtmlLightMode?: boolean;
 }): Record<string, string> {
   return {
     "data-theme": settings.mode,
     "data-avatar-shape": settings.avatarShape ?? "rounded",
     "data-cover-aspect": settings.coverAspect ?? "landscape",
+    "data-adapt-display-light":
+      (settings.adaptDisplayHtmlLightMode ?? true) ? "true" : "false",
   };
 }
 

@@ -12,11 +12,23 @@
   color: var(--chat-user-text, var(--story-text, var(--text-primary)));
 }
 
-.message-paragraph {
+.message-paragraph,
+.message-markdown p {
   margin: 0;
-  white-space: pre-wrap;
   line-height: 1.55;
-  color: var(--story-text, var(--chat-ai-text, var(--text-primary)));
+  color: inherit;
+}
+
+.message-paragraph {
+  white-space: pre-wrap;
+}
+
+.message-markdown :is(blockquote, details, div, li) p {
+  margin: 0 0 0.5em 0;
+}
+
+.message-markdown :is(blockquote, details, div, li) p:last-child {
+  margin-bottom: 0;
 }
 
 /* ── Story Roleplay Inline Tokens (Dialogue, Action/Thought Italics, Bold Emphasis) ── */
@@ -62,6 +74,26 @@
   font-weight: 700;
 }
 
+/* Yield Dialogue Highlight (.quote-text) and inner em/strong to explicit Display-Only HTML
+ * foreground colors and weights (boundary-matched so `background-color`/`border-color` never trigger). */
+.message-markdown
+  :is(
+    [style^="color" i],
+    [style*=";color" i],
+    [style*=" color" i],
+    font[color],
+    [class*="bl-tone-"]
+  )
+  :is(.quote-text, em, strong, strong em, em strong) {
+  color: inherit;
+}
+
+.message-markdown
+  :is([style*="font-weight" i], [class*="bl-tone-"])
+  .quote-text {
+  font-weight: inherit;
+}
+
 .message-markdown del,
 .message del {
   color: var(--text-muted);
@@ -88,29 +120,34 @@
   margin-bottom: 0;
 }
 
-.message-blockquote {
+.message-blockquote,
+.message-markdown blockquote {
   margin: 0.5rem 0;
   padding: 0.4rem 0.75rem;
   border-left: 3px solid var(--story-blockquote-border, var(--border-light));
-  background: var(--story-blockquote-bg, rgba(255, 255, 255, 0.03));
+  background: var(--story-blockquote-bg, var(--table-row-stripe));
   border-radius: 0 6px 6px 0;
   color: var(--story-blockquote-text, var(--text-secondary));
   font-style: italic;
 }
 
-.message-blockquote:last-child {
+.message-blockquote:last-child,
+.message-markdown blockquote:last-child {
   margin-bottom: 0;
 }
 
-.message-blockquote p {
+.message-blockquote p,
+.message-markdown blockquote p {
   margin: 0 0 0.65em 0;
 }
 
-.message-blockquote p:last-child {
+.message-blockquote p:last-child,
+.message-markdown blockquote p:last-child {
   margin-bottom: 0;
 }
 
-.message-hr {
+.message-hr,
+.message-markdown hr {
   border: 0;
   border-top: 1px solid var(--border-main);
   margin: 1rem 0;
@@ -145,28 +182,47 @@
   font-size: 1.04em;
 }
 
-.message-list {
+.message-list,
+.message-markdown ul,
+.message-markdown ol {
   margin: 0.4rem 0 0.65rem 0;
   padding-left: 1.4rem;
 }
 
-.message-list li::marker {
+.message-markdown ul {
+  list-style: disc;
+}
+
+.message-markdown ol {
+  list-style: decimal;
+}
+
+.message-markdown ul ul {
+  list-style: circle;
+}
+
+.message-list li::marker,
+.message-markdown :is(ul, ol) li::marker {
   color: var(--text-muted);
 }
 
-.message-list:last-child {
+.message-list:last-child,
+.message-markdown :is(ul, ol):last-child {
   margin-bottom: 0;
 }
 
-.message-list li {
+.message-list li,
+.message-markdown :is(ul, ol) li {
   margin-bottom: 0.25rem;
 }
 
-.message-list li:last-child {
+.message-list li:last-child,
+.message-markdown :is(ul, ol) li:last-child {
   margin-bottom: 0;
 }
 
-.message-sublist {
+.message-sublist,
+.message-markdown :is(ul, ol) :is(ul, ol) {
   margin: 0.25rem 0 0.25rem 0;
   padding-left: 1.25rem;
 }
@@ -214,7 +270,35 @@
 }
 
 .message-table tbody tr:nth-child(even) td {
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--table-row-stripe);
+}
+
+/* Zero-specificity defaults for allowlisted Display-Only semantic tags so inline styles
+ * and future `.bl-*` classes override cleanly without specificity fights. */
+:where(.message-markdown details) {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.45rem 0.7rem;
+  margin: 0.25rem 0;
+}
+
+:where(.message-markdown summary) {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+:where(.message-markdown details[open] > summary) {
+  margin-bottom: 0.4rem;
+}
+
+:where(.message-markdown mark) {
+  background: var(--doc-hit-bg);
+  color: var(--doc-hit-text);
+  border-radius: 3px;
+  padding: 0 0.2em;
 }
 
 /* ==========================================================================
