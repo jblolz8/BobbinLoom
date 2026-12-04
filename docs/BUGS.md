@@ -1,10 +1,34 @@
 # Known Bugs
 
-**Next ID:** BUG-027
+**Next ID:** BUG-033
 
-All tracked bugs (`BUG-001` through `BUG-026`) are resolved.
+All tracked bugs (`BUG-001` through `BUG-032`) are resolved.
 
 ## Resolved
+
+### BUG-032 — `tokenizeQueryText` ASCII-Only Regex Dropped Unicode/Diacritic Words During Keyword Recall (Resolved in Phase 4B)
+- **Location:** `src/engine/contextBudgeting.ts`
+- **Resolution:** Upgraded `tokenizeQueryText` to normalize with `.normalize("NFC")` and match Unicode letters/numbers via `/[\p{L}\p{N}]{3,}/gu`.
+
+### BUG-031 — Non-Finite `event.turn` / `event.importance` (`NaN`) Poisoned `retrieveMemoriesVector` Sort Transitivity (Resolved in Phase 4B)
+- **Location:** `src/engine/contextBudgeting.ts`
+- **Resolution:** Guarded `importance` (default `3`) and `turn` (clamped `>= 0`) with `Number.isFinite` inside `scoreEventKeyword` and normalized non-finite scores to `-Infinity` before sorting.
+
+### BUG-030 — `retrieveMemoriesVector` Did Not Trim Whitespace-Only `activeEmbeddingModel`, Silently Excluding Model-Tagged Vectors (Resolved in Phase 4B)
+- **Location:** `src/engine/contextBudgeting.ts`
+- **Resolution:** Normalized `const normalizedActiveModel = activeEmbeddingModel?.trim() || null;` before checking cross-model compatibility so whitespace-only strings behave identically to `null`.
+
+### BUG-029 — `normalizeEventDraftPayload` Leaked `NaN` Importance and `-0` Turn on Malformed Drafts (Resolved in Phase 4B)
+- **Location:** `src/client/engine/journalEvents.ts`
+- **Resolution:** Normalized `-0` turns to `+0` and guarded `draft.importance` with `Number.isFinite` (defaulting to `3` before clamping to `1..5`).
+
+### BUG-028 — `updateMemoryEvent` Retained Stale `embeddingModel` Provenance When Replacing `embedding` Without an Explicit Model (Resolved in Phase 4B)
+- **Location:** `src/engine/memoryEvents.ts`
+- **Resolution:** Cleared `updated.embeddingModel` whenever a non-empty replacement `patch.embedding` is supplied without a truthy `patch.embeddingModel`.
+
+### BUG-027 — Corrupt `/embeddings` Vector Payloads Bypassed Validation and Threw on Persistence Instead of Returning HTTP `502` (Resolved in Phase 4B)
+- **Location:** `src/server/openAiCompatibleProvider.ts`, `src/server/memoryEventActions.ts`
+- **Resolution:** Validated returned embedding vectors (`Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === "number" && Number.isFinite(n))`) in `OpenAICompatibleProvider.embedTexts` (throwing when `throwOnError: true`) and defensively in `memoryEventActions.ts`, so corrupt upstream payloads cleanly fail with HTTP `502` without corrupting disk state.
 
 ### BUG-026 — `PUT /chapters/:chapterId` and `PUT /meta-summary` Returned HTTP `500` on Invalid JSON Field Types (Resolved in Phase 4A)
 - **Location:** `src/server/routes/playthroughs.ts`

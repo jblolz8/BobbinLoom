@@ -23,6 +23,86 @@ export const MEMORY_ROTATION_THRESHOLD = 60;
 export const COMPRESSED_EVENT_CAP = 50;
 /** Minimum importance rating treated as a milestone preserved ahead of routine events on rotation. */
 export const MILESTONE_IMPORTANCE_FLOOR = 4;
+/** Moderate retrieval ranking bonus granted to pinned events within the memory budget. */
+export const PINNED_EVENT_SCORE_BONUS = 5;
+
+const QUERY_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "that",
+  "this",
+  "with",
+  "from",
+  "your",
+  "you",
+  "are",
+  "was",
+  "were",
+  "have",
+  "has",
+  "had",
+  "not",
+  "but",
+  "what",
+  "when",
+  "where",
+  "who",
+  "will",
+  "would",
+  "could",
+  "should",
+  "they",
+  "them",
+  "their",
+  "she",
+  "her",
+  "him",
+  "his",
+  "its",
+  "into",
+  "out",
+  "about",
+  "just",
+  "then",
+  "than",
+  "there",
+  "here",
+]);
+
+/**
+ * Build the shared memory query text from the player's current input and the
+ * most recent visible chat messages. Used both for `/embeddings` queries (when
+ * enabled) and for keyword-fallback scoring (when disabled or offline).
+ */
+export function buildMemoryQueryText(
+  inputRaw: string,
+  visibleMessages: readonly { content: string }[],
+): string {
+  const recent = visibleMessages
+    .slice(-4)
+    .map((m) => m.content.trim())
+    .filter(Boolean);
+  const trimmedInput = inputRaw.trim();
+  const parts = trimmedInput ? [...recent, trimmedInput] : recent;
+  return parts.join("\n");
+}
+
+function tokenizeQueryText(queryText?: string): Set<string> {
+  const tokens = new Set<string>();
+  if (!queryText) return tokens;
+  const matches = queryText
+    .normalize("NFC")
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]{3,}/gu);
+  if (!matches) return tokens;
+  for (const word of matches) {
+    if (!QUERY_STOPWORDS.has(word)) {
+      tokens.add(word);
+    }
+  }
+  return tokens;
+}
 
 /**
  * Collect all memory events across active and archived layers, deduplicated by id.
@@ -87,9 +167,13 @@ interface KeywordScoringIndex {
   activeIds: Set<string>;
   questIds: Set<string>;
   flagSet: Set<string>;
+  queryTokens: Set<string>;
 }
 
-function buildKeywordScoringIndex(state: Playthrough): KeywordScoringIndex {
+function buildKeywordScoringIndex(
+  state: Playthrough,
+  queryText?: string,
+): KeywordScoringIndex {
   const worldState = state.worldState ?? [];
   return {
     characterIds: new Set(state.characters.map((c) => c.id)),
@@ -97,6 +181,7 @@ function buildKeywordScoringIndex(state: Playthrough): KeywordScoringIndex {
     activeIds: new Set(state.activeCharacters ?? []),
     questIds: new Set(worldState.map((q) => q.id)),
     flagSet: new Set(worldState.map((q) => q.name.toLowerCase())),
+    queryTokens: tokenizeQueryText(queryText),
   };
 }
 
@@ -104,7 +189,13 @@ function scoreEventKeyword(
   event: MemoryEvent,
   index: KeywordScoringIndex,
 ): number {
-  let score = event.importance * 3;
+  const safeImportance = Number.isFinite(event.importance)
+    ? event.importance
+    : 3;
+  let score = safeImportance * 3;
+  if (event.pinned) {
+    score += PINNED_EVENT_SCORE_BONUS;
+  }
 
   if (
     event.characterInstanceId &&
@@ -120,7 +211,22 @@ function scoreEventKeyword(
     if (index.flagSet.has(lowerTag)) score += 4;
   }
 
-  score += Math.min(event.turn / 5, 5);
+  if (index.queryTokens.size > 0) {
+    const eventTokens = tokenizeQueryText(
+      `${event.summary} ${event.tags.join(" ")}`,
+    );
+    let matches = 0;
+    for (const token of eventTokens) {
+      if (index.queryTokens.has(token)) {
+        matches++;
+        if (matches >= 4) break;
+      }
+    }
+    score += matches * 2.5;
+  }
+
+  const safeTurn = Number.isFinite(event.turn) ? Math.max(0, event.turn) : 0;
+  score += Math.min(safeTurn / 5, 5);
 
   return score;
 }
@@ -128,26 +234,36 @@ function scoreEventKeyword(
 export function retrieveMemoriesVector(
   state: Playthrough,
   queryEmbedding: number[],
+  queryText?: string,
+  activeEmbeddingModel?: string | null,
 ): string {
   const allEvents = getAllMemoryEvents(state);
   if (allEvents.length === 0) return "";
 
-  const scoringIndex = buildKeywordScoringIndex(state);
+  const normalizedActiveModel = activeEmbeddingModel?.trim() || null;
+  const scoringIndex = buildKeywordScoringIndex(state, queryText);
   const scored: ScoredEvent[] = [];
 
   for (const event of allEvents) {
     let score = scoreEventKeyword(event, scoringIndex);
 
+    const modelCompatible =
+      !normalizedActiveModel ||
+      !event.embeddingModel ||
+      event.embeddingModel === normalizedActiveModel;
+
     if (
+      modelCompatible &&
       event.embedding &&
       event.embedding.length > 0 &&
-      queryEmbedding.length > 0
+      queryEmbedding.length > 0 &&
+      event.embedding.length === queryEmbedding.length
     ) {
       const similarity = cosineSimilarity(queryEmbedding, event.embedding);
       score += similarity * 10;
     }
 
-    scored.push({ event, score });
+    scored.push({ event, score: Number.isFinite(score) ? score : -Infinity });
   }
 
   scored.sort((a, b) => b.score - a.score);
@@ -195,17 +311,24 @@ export function rotateMemoryEvents(
   if (combined.length <= COMPRESSED_EVENT_CAP) {
     compressed = combined;
   } else {
-    const milestones = combined.filter(
-      (e) => e.importance >= MILESTONE_IMPORTANCE_FLOOR,
+    const pinned = combined.filter((e) => e.pinned === true);
+    const unpinnedMilestones = combined.filter(
+      (e) => e.pinned !== true && e.importance >= MILESTONE_IMPORTANCE_FLOOR,
     );
-    const routine = combined.filter(
-      (e) => e.importance < MILESTONE_IMPORTANCE_FLOOR,
+    const unpinnedRoutine = combined.filter(
+      (e) => e.pinned !== true && e.importance < MILESTONE_IMPORTANCE_FLOOR,
     );
-    const keptMilestones = milestones.slice(-COMPRESSED_EVENT_CAP);
-    const remainingSlots = COMPRESSED_EVENT_CAP - keptMilestones.length;
+    const milestoneBudget = Math.max(0, COMPRESSED_EVENT_CAP - pinned.length);
+    const keptMilestones =
+      milestoneBudget > 0 ? unpinnedMilestones.slice(-milestoneBudget) : [];
+    const routineBudget = Math.max(
+      0,
+      COMPRESSED_EVENT_CAP - pinned.length - keptMilestones.length,
+    );
     const keptRoutine =
-      remainingSlots > 0 ? routine.slice(-remainingSlots) : [];
+      routineBudget > 0 ? unpinnedRoutine.slice(-routineBudget) : [];
     const keptIds = new Set<string>();
+    for (const e of pinned) keptIds.add(e.id);
     for (const e of keptMilestones) keptIds.add(e.id);
     for (const e of keptRoutine) keptIds.add(e.id);
     compressed = combined.filter((e) => keptIds.has(e.id));

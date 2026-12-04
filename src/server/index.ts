@@ -16,6 +16,7 @@ import { characterRoutes } from "./routes/characters";
 import { docsRoutes } from "./routes/docs";
 import { imageRoutes } from "./routes/images";
 import { lorebookRoutes } from "./routes/lorebooks";
+import { memoryEventRoutes } from "./routes/memoryEvents";
 import { personaRoutes } from "./routes/personas";
 import { playthroughRoutes } from "./routes/playthroughs";
 import { presetRoutes } from "./routes/presets";
@@ -38,6 +39,7 @@ async function main(): Promise<void> {
   await app.register(providerRoutes);
   await app.register(lorebookRoutes);
   await app.register(playthroughRoutes);
+  await app.register(memoryEventRoutes);
   await app.register(turnRoutes);
   await app.register(imageRoutes);
   await app.register(docsRoutes);

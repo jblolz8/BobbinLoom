@@ -65,10 +65,6 @@ _Avoid_: SimpleNPC, `npcs`
 A paired Dark/Light CSS token palette defining surfaces, borders, typography, accents, and chat bubble colors across the app.
 _Avoid_: bare "preset", color theme
 
-**Chat Style**:
-A selectable layout and presentation theme for `ChatPanel` messages (such as *Card Bubbles*, *Storybook Prose*, or *RPG HUD*) that composes cleanly across any active Theme Preset.
-_Avoid_: bare "theme", Style Preset
-
 **Display-Only HTML**:
 Sanitized Option A HTML and Markdown output rendered by the chat display pipeline whenever Display-Only Regex Scripts emit markup.
 _Avoid_: regex markdown
@@ -88,8 +84,12 @@ The ordered list of Prompt Entries and Engine Markers compiled into an outgoing 
 _Avoid_: bare "Timeline" (collides with Event Log and Timeline Tree)
 
 **Event Log**:
-The per-turn chronological log of AI-recorded Memory Events displayed in the Journal tab and scored for semantic/keyword retrieval.
+The curatable per-turn chronological log of AI-recorded and manual Memory Events displayed in the Journal tab, supporting Add/Edit/Delete/Pin, vector Backfill, and semantic/keyword retrieval.
 _Avoid_: Event Timeline, Timeline Highlights, bare "Timeline"
+
+**Author's Note**:
+An optional per-playthrough steering note (`content`, `depth`, `enabled`, `role`) configured in Live Journal Context, macro-expanded at render time, and spliced into `Chat History` via `@Depth` while surviving Retry/Revert snapshots.
+_Avoid_: System Prompt Override, Note Module
 
 **Timelines (Timeline Tree)**:
 The family tree of forked playthrough branches rooted at an original story, viewed and switched via the Timeline Tree Graph.

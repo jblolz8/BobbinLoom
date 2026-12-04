@@ -131,3 +131,137 @@ export function filterChapterEventGroups(
         (!query && minImportance === 0 && group.chapterId === null),
     );
 }
+
+export type VectorCoverageMode = "keyword-only" | "ready" | "needs-backfill";
+
+export type VectorCoverage = {
+  total: number;
+  embedded: number;
+  outdated: number;
+  missing: number;
+  mode: VectorCoverageMode;
+};
+
+/**
+ * Pure coverage summary for the Event Log vectorized status pill and
+ * Re-embed / Backfill action.
+ */
+export function computeVectorCoverage(
+  events: readonly MemoryEvent[],
+  activeEmbeddingModel: string | null | undefined,
+): VectorCoverage {
+  const total = events.length;
+  const activeModel = activeEmbeddingModel?.trim() || null;
+
+  if (!activeModel) {
+    let embedded = 0;
+    let missing = 0;
+    for (const e of events) {
+      if (e.embedding && e.embedding.length > 0) {
+        embedded += 1;
+      } else {
+        missing += 1;
+      }
+    }
+    return {
+      total,
+      embedded,
+      outdated: 0,
+      missing,
+      mode: "keyword-only",
+    };
+  }
+
+  let embedded = 0;
+  let outdated = 0;
+  let missing = 0;
+  for (const e of events) {
+    if (!e.embedding || e.embedding.length === 0) {
+      missing += 1;
+    } else if (e.embeddingModel !== activeModel) {
+      outdated += 1;
+    } else {
+      embedded += 1;
+    }
+  }
+
+  return {
+    total,
+    embedded,
+    outdated,
+    missing,
+    mode: outdated > 0 || missing > 0 ? "needs-backfill" : "ready",
+  };
+}
+
+export type MemoryEventDraft = {
+  summary: string;
+  turn: string;
+  type: string;
+  importance: number;
+  tags: string[];
+  pinned: boolean;
+};
+
+export type NormalizedMemoryEventDraft =
+  | {
+      ok: true;
+      payload: {
+        summary: string;
+        turn: number;
+        type: string;
+        importance: number;
+        tags: string[];
+        pinned: boolean;
+      };
+    }
+  | { ok: false; error: string };
+
+/**
+ * Validate and normalize an Event Log Add/Edit form draft before sending to
+ * the server API.
+ */
+export function normalizeEventDraftPayload(
+  draft: MemoryEventDraft,
+  fallbackTurn: number,
+): NormalizedMemoryEventDraft {
+  const summary = draft.summary.trim();
+  if (!summary) {
+    return { ok: false, error: "Event summary is required." };
+  }
+  const parsedTurn =
+    draft.turn.trim() === "" ? fallbackTurn : Number(draft.turn.trim());
+  if (
+    !Number.isFinite(parsedTurn) ||
+    !Number.isInteger(parsedTurn) ||
+    parsedTurn < 0
+  ) {
+    return { ok: false, error: "Turn must be a non-negative whole number." };
+  }
+  const turn = parsedTurn === 0 ? 0 : parsedTurn;
+  const type = draft.type.trim() || "manual";
+  const importance = Number.isFinite(draft.importance)
+    ? Math.max(1, Math.min(5, Math.round(draft.importance)))
+    : 3;
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const raw of draft.tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(trimmed);
+  }
+  return {
+    ok: true,
+    payload: {
+      summary,
+      turn,
+      type,
+      importance,
+      tags,
+      pinned: draft.pinned,
+    },
+  };
+}

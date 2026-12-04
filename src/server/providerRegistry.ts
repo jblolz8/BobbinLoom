@@ -41,6 +41,12 @@ export type ProviderRegistry = {
   chapterTextProviderId?: string | null;
   characterTextProviderId?: string | null;
   tagTextProviderId?: string | null;
+  /** Text connection used for `/embeddings`. `null` or absent explicitly means
+   *  **Disabled — Keyword Only** (never falls back to `activeTextProviderId`). */
+  embeddingTextProviderId?: string | null;
+  /** Optional embedding model ID override sent to `/embeddings` when reusing a
+   *  chat text connection. Blank/null uses the selected connection's own model. */
+  embeddingModel?: string | null;
   /** Global prompt used by "Test response" across all text connections; null/absent uses DEFAULT_PROVIDER_TEST_PROMPT. */
   testPrompt?: string | null;
   connections: ProviderConnection[];
@@ -145,6 +151,13 @@ function migrateToV2(raw: Record<string, unknown>): Record<string, unknown> {
     raw.tagTextProviderId === null
       ? { tagTextProviderId: raw.tagTextProviderId }
       : {}),
+    ...(typeof raw.embeddingTextProviderId === "string" ||
+    raw.embeddingTextProviderId === null
+      ? { embeddingTextProviderId: raw.embeddingTextProviderId }
+      : {}),
+    ...(typeof raw.embeddingModel === "string" || raw.embeddingModel === null
+      ? { embeddingModel: raw.embeddingModel }
+      : {}),
     connections: connections.map((c) =>
       c && typeof c === "object" && !Array.isArray(c)
         ? { kind: "text", ...(c as Record<string, unknown>) }
@@ -209,6 +222,8 @@ function readRegistry(dir: string): ReadResult {
           chapterTextProviderId: parsed.chapterTextProviderId ?? null,
           characterTextProviderId: parsed.characterTextProviderId ?? null,
           tagTextProviderId: parsed.tagTextProviderId ?? null,
+          embeddingTextProviderId: parsed.embeddingTextProviderId ?? null,
+          embeddingModel: parsed.embeddingModel ?? null,
           testPrompt: parsed.testPrompt ?? null,
           connections: decryptConnections(parsed.connections, vaultKey),
         },
@@ -224,6 +239,8 @@ function readRegistry(dir: string): ReadResult {
         chapterTextProviderId: file.data.chapterTextProviderId ?? null,
         characterTextProviderId: file.data.characterTextProviderId ?? null,
         tagTextProviderId: file.data.tagTextProviderId ?? null,
+        embeddingTextProviderId: file.data.embeddingTextProviderId ?? null,
+        embeddingModel: file.data.embeddingModel ?? null,
         testPrompt: file.data.testPrompt ?? null,
         connections: decryptConnections(file.data.connections, vaultKey),
       },
@@ -277,6 +294,16 @@ function readRegistry(dir: string): ReadResult {
       rawObj.tagTextProviderId === null
         ? rawObj.tagTextProviderId
         : null,
+    embeddingTextProviderId:
+      typeof rawObj.embeddingTextProviderId === "string" ||
+      rawObj.embeddingTextProviderId === null
+        ? rawObj.embeddingTextProviderId
+        : null,
+    embeddingModel:
+      typeof rawObj.embeddingModel === "string" ||
+      rawObj.embeddingModel === null
+        ? rawObj.embeddingModel
+        : null,
     testPrompt:
       typeof rawObj.testPrompt === "string" || rawObj.testPrompt === null
         ? rawObj.testPrompt
@@ -303,6 +330,8 @@ function readRegistry(dir: string): ReadResult {
       chapterTextProviderId: salvaged.chapterTextProviderId ?? null,
       characterTextProviderId: salvaged.characterTextProviderId ?? null,
       tagTextProviderId: salvaged.tagTextProviderId ?? null,
+      embeddingTextProviderId: salvaged.embeddingTextProviderId ?? null,
+      embeddingModel: salvaged.embeddingModel ?? null,
       testPrompt: salvaged.testPrompt ?? null,
       connections: decryptConnections(salvaged.connections, vaultKey),
     },
@@ -321,6 +350,8 @@ function writeRegistry(dir: string, reg: ProviderRegistry): void {
     chapterTextProviderId: reg.chapterTextProviderId ?? null,
     characterTextProviderId: reg.characterTextProviderId ?? null,
     tagTextProviderId: reg.tagTextProviderId ?? null,
+    embeddingTextProviderId: reg.embeddingTextProviderId ?? null,
+    embeddingModel: reg.embeddingModel ?? null,
     testPrompt: reg.testPrompt ?? null,
     connections: reg.connections.map((c) =>
       c.apiKey ? { ...c, apiKey: encryptApiKey(c.apiKey, vaultKey) } : c,
@@ -340,6 +371,8 @@ export function seedRegistry(dir: string): ProviderRegistry {
     chapterTextProviderId: null,
     characterTextProviderId: null,
     tagTextProviderId: null,
+    embeddingTextProviderId: null,
+    embeddingModel: null,
     testPrompt: null,
     connections: [],
   };
@@ -363,9 +396,10 @@ export function toPublicConnection(
   };
 }
 
-export function listConnections(dir: string): PublicProviderRegistry {
-  const { registry, warnings } = readRegistry(dir);
-  const reg = registry ?? seedRegistry(dir);
+function toPublicRegistry(
+  reg: ProviderRegistry,
+  warnings: string[] = [],
+): PublicProviderRegistry {
   return {
     activeTextProviderId: reg.activeTextProviderId,
     activeImageProviderId: reg.activeImageProviderId,
@@ -373,10 +407,18 @@ export function listConnections(dir: string): PublicProviderRegistry {
     chapterTextProviderId: reg.chapterTextProviderId ?? null,
     characterTextProviderId: reg.characterTextProviderId ?? null,
     tagTextProviderId: reg.tagTextProviderId ?? null,
+    embeddingTextProviderId: reg.embeddingTextProviderId ?? null,
+    embeddingModel: reg.embeddingModel ?? null,
     testPrompt: reg.testPrompt ?? null,
     connections: reg.connections.map(toPublicConnection),
     warnings,
   };
+}
+
+export function listConnections(dir: string): PublicProviderRegistry {
+  const { registry, warnings } = readRegistry(dir);
+  const reg = registry ?? seedRegistry(dir);
+  return toPublicRegistry(reg, warnings);
 }
 
 export function createConnection(
@@ -580,17 +622,7 @@ export function deleteConnection(
   if (reg.activeTextProviderId === id) reg.activeTextProviderId = "";
   if (reg.activeImageProviderId === id) reg.activeImageProviderId = "";
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
 }
 
 /** Activate a connection in the slot matching its KIND (a text connection can
@@ -610,17 +642,7 @@ export function setActiveConnection(
   }
   conn.lastActiveAt = new Date().toISOString();
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
 }
 
 /** Remember which text connection NEW playthroughs are generated with. `null` means
@@ -637,17 +659,7 @@ export function setGenerationTextProvider(
   const reg = getRegistry(dir);
   reg.generationTextProviderId = id;
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
 }
 
 /** Remember which text connection CLOSES chapters (the summary and the opening turn).
@@ -661,17 +673,7 @@ export function setChapterTextProvider(
   const reg = getRegistry(dir);
   reg.chapterTextProviderId = id;
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
 }
 
 /** Remember which text connection fleshes out simple characters.
@@ -685,17 +687,7 @@ export function setCharacterTextProvider(
   const reg = getRegistry(dir);
   reg.characterTextProviderId = id;
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
 }
 
 /** Remember which text connection suggests tags for playthroughs and characters.
@@ -707,17 +699,24 @@ export function setTagTextProvider(
   const reg = getRegistry(dir);
   reg.tagTextProviderId = id;
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
+}
+
+/** Remember which text connection (and optional model ID override) handles
+ *  `/embeddings`. `null` explicitly means **Disabled — Keyword Only**. */
+export function setEmbeddingTextProvider(
+  dir: string,
+  id: string | null,
+  model?: string | null,
+): PublicProviderRegistry {
+  const reg = getRegistry(dir);
+  reg.embeddingTextProviderId = id;
+  if (model !== undefined) {
+    const trimmed = model?.trim() ?? "";
+    reg.embeddingModel = trimmed ? trimmed : null;
+  }
+  writeRegistry(dir, reg);
+  return toPublicRegistry(reg);
 }
 
 /** Remember the global test prompt used by "Test response" across all text connections. */
@@ -729,17 +728,7 @@ export function setProviderTestPrompt(
   const trimmed = testPrompt?.trim() ?? "";
   reg.testPrompt = trimmed ? trimmed : null;
   writeRegistry(dir, reg);
-  return {
-    activeTextProviderId: reg.activeTextProviderId,
-    activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
-    testPrompt: reg.testPrompt ?? null,
-    connections: reg.connections.map(toPublicConnection),
-    warnings: [],
-  };
+  return toPublicRegistry(reg);
 }
 
 /** Steps one model publishes: its default and its ceiling. */

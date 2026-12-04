@@ -264,11 +264,16 @@ describe("ST integration & lifecycle regression suite", () => {
     expect(expectedCharDesc).not.toContain("[Clothing]");
     expect(expectedCharDesc).not.toContain("Tattered cloak");
 
+    const expectedScenarioRuntime = pt.scenarioDescription?.trim()
+      ? `SCENARIO\n${pt.scenarioDescription.trim()}`
+      : "";
+
     expect(resEnabled.promptUsage.breakdown.stateSummary).toBe(
       estimateTokens(
         expectedOmittedSummary.length +
           expectedCharDesc.length +
-          expectedPersonaDesc.length,
+          expectedPersonaDesc.length +
+          expectedScenarioRuntime.length,
       ),
     );
     expect(resEnabled.promptUsage.breakdown.stateSummary).toBeGreaterThan(

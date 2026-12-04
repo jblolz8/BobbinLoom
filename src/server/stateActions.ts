@@ -16,12 +16,14 @@ import {
 } from "../engine/characterFormat";
 import { expandUserMacro } from "../engine/macros";
 import type {
+  AuthorNote,
   Chapter,
   ChapterMetaSummary,
   CharacterContextScope,
   CharacterInstance,
   CharacterTemplate,
   ClothingItem,
+  LorebookFile,
   Playthrough,
   PromptConfig,
   RegexScript,
@@ -33,6 +35,7 @@ import {
 } from "./imageStore";
 import {
   getCharacterTemplate,
+  getLorebook,
   getPlaythroughRecord,
   listCharacterTemplates,
   saveCharacterAvatar,
@@ -46,7 +49,7 @@ import {
   chapterOpeningModeNeedsMessage,
 } from "../engine/chapterLifecycle";
 import type { ChapterOpeningMode } from "../schemas";
-import type { TurnProvider } from "./provider";
+import type { EmbeddingProvider, TurnProvider } from "./provider";
 import {
   COMPACT_TRIGGER_COUNT,
   IMPORTANCE_FLOOR,
@@ -972,6 +975,7 @@ export async function closeChapterAction(
     openingMode?: ChapterOpeningMode;
     openingMessage?: string;
     globalRegexScripts?: RegexScript[];
+    embeddingProvider?: EmbeddingProvider | null;
   },
 ): Promise<CloseChapterResult> {
   const openingMode: ChapterOpeningMode =
@@ -1138,6 +1142,9 @@ export async function closeChapterAction(
         ...(signal ? { signal } : {}),
         ...(options?.globalRegexScripts
           ? { globalRegexScripts: options.globalRegexScripts }
+          : {}),
+        ...(options?.embeddingProvider !== undefined
+          ? { embeddingProvider: options.embeddingProvider }
           : {}),
       },
       promptConfig,
@@ -1461,4 +1468,86 @@ export async function recompactMetaSummaryAction(
   updatePlaythroughRecord(dataDir, fresh);
 
   return { ok: true, state: fresh };
+}
+
+export interface PlaythroughContextPatch {
+  scenarioDescription?: string;
+  lorebookIds?: string[];
+  authorNote?: AuthorNote | null;
+}
+
+/**
+ * Update live mid-story Journal context (`scenarioDescription`, `lorebookIds`,
+ * and/or per-playthrough `authorNote`). When `lorebookIds` changes, prunes
+ * orphaned entry UIDs from `lorebookTimingStates` against surviving attached
+ * lorebooks so immediate context-usage checks stay accurate.
+ */
+export function updatePlaythroughContextAction(
+  dataDir: string,
+  playthroughId: string,
+  patch: PlaythroughContextPatch,
+  options?: {
+    getLorebook?: (id: string) => LorebookFile | null;
+  },
+): { ok: true; state: Playthrough } | ActionFailure {
+  const loaded = load(dataDir, playthroughId);
+  if (isFailure(loaded)) return loaded;
+
+  if (patch.scenarioDescription !== undefined) {
+    const trimmed = patch.scenarioDescription.trim();
+    if (trimmed) {
+      loaded.scenarioDescription = trimmed;
+    } else {
+      delete loaded.scenarioDescription;
+    }
+  }
+
+  if (patch.lorebookIds !== undefined) {
+    const dedupedIds = [...new Set(patch.lorebookIds.map((id) => id.trim()).filter(Boolean))];
+    loaded.lorebookIds = dedupedIds;
+
+    if (loaded.lorebookTimingStates) {
+      if (dedupedIds.length === 0) {
+        delete loaded.lorebookTimingStates;
+      } else {
+        const lookup = options?.getLorebook ?? ((id: string) => getLorebook(id));
+        const survivingUids = new Set<string>();
+        for (const lbId of dedupedIds) {
+          const lb = lookup(lbId);
+          if (!lb) continue;
+          for (const entry of Object.values(lb.entries)) {
+            survivingUids.add(String(entry.uid));
+          }
+        }
+        const pruned: typeof loaded.lorebookTimingStates = {};
+        for (const [uid, timing] of Object.entries(loaded.lorebookTimingStates)) {
+          if (survivingUids.has(uid)) {
+            pruned[uid] = timing;
+          }
+        }
+        if (Object.keys(pruned).length > 0) {
+          loaded.lorebookTimingStates = pruned;
+        } else {
+          delete loaded.lorebookTimingStates;
+        }
+      }
+    }
+  }
+
+  if (patch.authorNote !== undefined) {
+    if (patch.authorNote === null) {
+      delete loaded.authorNote;
+    } else {
+      loaded.authorNote = {
+        content: patch.authorNote.content,
+        depth: Math.max(0, Math.floor(patch.authorNote.depth)),
+        enabled: patch.authorNote.enabled,
+        ...(patch.authorNote.role ? { role: patch.authorNote.role } : {}),
+      };
+    }
+  }
+
+  loaded.updatedAt = new Date().toISOString();
+  updatePlaythroughRecord(dataDir, loaded);
+  return { ok: true, state: loaded };
 }

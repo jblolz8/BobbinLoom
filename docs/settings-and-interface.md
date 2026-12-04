@@ -81,9 +81,7 @@ does not ask and does not replace anything: that is a save, and it leaves the im
   `"Quotes"`, and `**Bold**` tokens, so light presets preview accurately while in dark mode and
   vice versa.
 - **Live Theme & Typography Preview** — Renders sample assistant and player chat cards with
-  emphasis, italics, `"spoken dialogue"`, and UI badges using the active Theme Preset. *(Planned in
-  Phase 3B: full live `MarkdownView` preview, `Chat Style` selector, and interactive `Custom Palette
-  Tweaks` drawer.)*
+  emphasis, italics, `"spoken dialogue"`, and UI badges using the active Theme Preset.
 - **Theme Color Palette (Active Tokens)** — An always-visible read-only reference of all active theme
   tokens grouped by functional category, each with a full-width preview stage.
 - **First-Frame Server Paint** — Theme tokens, `data-theme`, `data-avatar-shape`,

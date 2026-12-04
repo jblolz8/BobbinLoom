@@ -1,8 +1,10 @@
 import type {
+  AuthorNote,
   ChapterOpeningMode,
   CharacterContextScope,
   CharacterInstance,
   ClothingItem,
+  MemoryEvent,
   Playthrough,
   PlaythroughCover,
   PlaythroughListResponse,
@@ -582,6 +584,106 @@ export function resummarizeChapter(
     `/api/playthroughs/${playthroughId}/chapters/${chapterId}/resummarize`,
     {
       method: "POST",
+    },
+  );
+}
+
+export type PlaythroughContextPayload = {
+  scenarioDescription?: string;
+  lorebookIds?: string[];
+  authorNote?: AuthorNote | null;
+};
+
+export function updatePlaythroughContext(
+  playthroughId: string,
+  payload: PlaythroughContextPayload,
+): Promise<Playthrough> {
+  return request<Playthrough>(`/api/playthroughs/${playthroughId}/context`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export type CreateMemoryEventPayload = {
+  summary: string;
+  turn?: number;
+  type?: string;
+  importance?: number;
+  tags?: string[];
+  pinned?: boolean;
+  characterInstanceId?: string;
+  chapterId?: string;
+};
+
+export type UpdateMemoryEventPayload = {
+  summary?: string;
+  turn?: number;
+  type?: string;
+  importance?: number;
+  tags?: string[];
+  pinned?: boolean;
+  characterInstanceId?: string | null;
+};
+
+export type MemoryEventBackfillResponse = {
+  state: Playthrough;
+  embeddedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  error?: string;
+};
+
+export function createMemoryEvent(
+  playthroughId: string,
+  payload: CreateMemoryEventPayload,
+): Promise<{ state: Playthrough; event: MemoryEvent }> {
+  return request<{ state: Playthrough; event: MemoryEvent }>(
+    `/api/playthroughs/${playthroughId}/memory-events`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateMemoryEvent(
+  playthroughId: string,
+  eventId: string,
+  payload: UpdateMemoryEventPayload,
+): Promise<{ state: Playthrough; event: MemoryEvent }> {
+  return request<{ state: Playthrough; event: MemoryEvent }>(
+    `/api/playthroughs/${playthroughId}/memory-events/${encodeURIComponent(eventId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteMemoryEvent(
+  playthroughId: string,
+  eventId: string,
+): Promise<{ state: Playthrough }> {
+  return request<{ state: Playthrough }>(
+    `/api/playthroughs/${playthroughId}/memory-events/${encodeURIComponent(eventId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function backfillMemoryEvents(
+  playthroughId: string,
+  options?: { force?: boolean; signal?: AbortSignal },
+): Promise<MemoryEventBackfillResponse> {
+  return request<MemoryEventBackfillResponse>(
+    `/api/playthroughs/${playthroughId}/memory-events/backfill`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        ...(options?.force ? { force: true } : {}),
+      }),
+      signal: options?.signal,
     },
   );
 }

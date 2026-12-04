@@ -49,6 +49,12 @@ export function repairMemoryEventTurns(playthrough: Playthrough): boolean {
   let modified = false;
 
   const repairEvent = (event: MemoryEvent) => {
+    // Never overwrite user-created manual events or events whose turn was
+    // explicitly curated via the Event Log editor.
+    if (event.type === "manual" || event.turnCurated === true) {
+      return;
+    }
+
     // Primary: match by exact summary recorded in patchInfo
     const exactTurn = summaryToTurn.get(event.summary?.trim());
     if (exactTurn !== undefined && exactTurn > 0) {

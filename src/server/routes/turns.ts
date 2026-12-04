@@ -90,6 +90,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
             providerManager.characterTextProviderId() ?? undefined,
           ),
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+          embeddingProvider: providerManager.getEmbeddingProvider(),
         },
         loadPromptConfig(settingsDir).promptConfig,
       );
@@ -100,7 +101,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
 
     if (controller.signal.aborted) return;
 
-    mergeConcurrentCharacterPortraits(dataDir, result.state);
+    mergeConcurrentCharacterPortraits(dataDir, result.state, playthrough);
     updatePlaythroughRecord(dataDir, result.state);
 
     return {
@@ -136,6 +137,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         providerManager.characterTextProviderId() ?? undefined,
       ),
       loadAppSettings(settingsDir).globalRegexScripts,
+      providerManager.getEmbeddingProvider(),
     );
 
     if (controller.signal.aborted) return;

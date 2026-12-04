@@ -44,8 +44,8 @@ Closing produces:
 2. a **chapter opening** — a fresh assistant message that opens the new chapter in the way the mode
    asks for (and as your opening message describes, when you wrote one), so the chat is never left
    empty and the opening can be retried or edited like any other response
-3. a **chapter tag** on the memory events in that chapter's turn range, which keeps the event
-   timeline grouped by chapter
+3. a **chapter tag** on the memory events in that chapter's turn range, which keeps the Event
+   Log grouped by chapter
 
 A chapter needs at least six visible messages before it can be closed.
 
@@ -73,7 +73,7 @@ no longer match them."*
 
 A chapter is a save point in both directions. **Revert** turns the story back to one:
 
-- **Journal → Chapters → a volume's accordion → Revert to this Chapter** — every later chapter is
+- **Journal → Chapters → a chapter's accordion → Revert to this Chapter** — every later chapter is
   discarded and this one becomes the running chapter again, its messages live in the chat once
   more.
 - **View Transcript → an assistant response → Revert** — the same operation with the cut at that
@@ -110,18 +110,48 @@ matter how long the story runs, chapters roll up:
   chapters, with high-importance memory events included verbatim
 
 Folding never deletes a chapter: it only changes which form the story takes in the prompt. If a
-consolidation call fails, overflow chapters should stay out of the meta-summary's folded list so
-they remain in `RECENT CHAPTERS` and genuinely retry on the next fold (tracked in `BUG-019`). When
-an already-folded chapter is edited or re-summarized, re-compacting the rolling meta-summary is an
-explicit user action—nothing regenerates behind your back.
+consolidation call fails, overflow chapters stay out of the meta-summary's folded list so they
+remain in `RECENT CHAPTERS` and retry cleanly on the next fold. Both individual **Chapter**
+summaries and the rolling **Earlier Story** meta-summary can be edited inline directly in the
+Journal tab; when an already-folded chapter is edited or re-summarized, the Earlier Story card
+flags itself as stale and offers an explicit **Re-compact Earlier Story** action—nothing
+regenerates behind your back.
+
+## Live Journal Context & Author's Note
+
+Beyond chapters and memory events, the Journal tab exposes three live story-context controls that
+update mid-story and immediately refresh the Context Meter:
+
+- **Setting & Scenario** — always visible (even if blank at creation) and editable mid-story. Under
+  Default presets that do not place an explicit `scenario` Engine Marker or `{{scenario}}` macro,
+  non-empty scenario text is automatically included inside `World & Runtime State` (`SCENARIO`),
+  deduplicated whenever a preset or Author's Note already emits `{{scenario}}`.
+- **Author's Note** — an optional per-playthrough steering note (`content`, `depth`, `enabled`,
+  `role`) spliced into `Chat History` via `@Depth` (`order: 1000`, supporting render-time macros
+  such as `{{user}}`, `{{char}}`, `{{scenario}}`, and `{{getvar::...}}`).
+- **Lorebooks** — an inline checklist to attach or detach lorebooks mid-story, pruning orphaned
+  entry timing states on save.
+
+All three live context fields are **preserved across Retry, Truncate, and Revert** so player-authored
+notes and lorebook attachments are never silently wiped by a snapshot rollback.
 
 ## Memory events
 
 The model chronicles the story as it unfolds by recording **1–2 Event Log entries per turn**: a short summary, a type (`action`, `dialogue`, `discovery`, `combat`, `milestone`), an importance rating (1–5), and relevant tags. These form the chronological **Event Log** displayed in the Journal tab and fuel memory retrieval.
 
-In the Journal tab, each event displays a turn badge (`T1`, `T4`, `T11`...) marking the narrative turn on which it occurred. Newly added events are stamped with the executed turn number as they are generated, preserving each event's historical turn as the story advances. Existing playthrough saves are also self-healed on load by cross-referencing event summaries with immutable assistant message turn logs.
+You can also curate the **Event Log** directly in the Journal tab:
 
-Tags are what make retrieval work — they carry the character names, location ids and quest ids the event belongs to, and the model is instructed to always include them. When a model specifies a character name in `characterInstanceId`, the engine automatically resolves it to the correct character ID, and newly added events are stamped with the executed turn number so the Journal Event Log stays synchronized with the narrative.
+- **Add, Edit, Delete, and Pin** — create manual events, edit any event's summary, turn, type,
+  importance, or tags across both live and compressed layers, delete unwanted entries (automatically
+  scrubbing archived chapter references), or **Pin** key events.
+- **Curated turn preservation & chapter attribution** — manual events and events whose `turn` was
+  explicitly edited are marked `turnCurated` so legacy load-time turn repair never overwrites them,
+  and assigning a historical turn automatically attributes the event to its matching archived chapter.
+- **Turn stamping & legacy self-healing** — newly AI-generated events are stamped with the executed
+  turn number, and older saves without curated flags still self-heal on load against immutable
+  assistant message turn logs.
+
+Tags are what make retrieval work — they carry the character names, location ids and quest ids the event belongs to, and the model is instructed to always include them. When a model specifies a character name in `characterInstanceId`, the engine automatically resolves it to the correct character ID.
 
 Events are stored in two active layers (plus a deprecated read-only legacy slot), and older ones rotate down:
 
@@ -132,19 +162,36 @@ Events are stored in two active layers (plus a deprecated read-only legacy slot)
 | `memoryLayers.recent` | *(Deprecated / read-only)* — legacy bucket drained on rotation and retained for older saves |
 
 Rotation is driven by event count, not by turns or messages: once the live set reaches **60
-events**, events rotate into the compressed layer (currently capped at **50**; preserving
-high-importance/pinned milestones is tracked in `BUG-020` / Phase 4A–4B). Rotation is the only
-thing that retires an event — messages are never hidden to make room for memory.
+events**, events rotate into the compressed layer using a **3-tier retention policy**:
 
-Chapters tag the events inside their turn range, and the Journal's Event Log groups them
-by chapter.
+1. **Pinned events (`pinned: true`)** — 100% exempt from eviction, even if the pinned count exceeds
+   the compressed cap.
+2. **Unpinned milestones (`importance >= 4`)** — fill remaining slots up to the **50-event** cap
+   (newest kept first).
+3. **Unpinned routine events (`importance < 4`)** — fill any slots left over after pins and
+   milestones.
+
+Rotation is the only thing that retires an event — messages are never hidden to make room for
+memory.
+
+Chapters tag the events inside their turn range, and the Journal's Event Log groups them by chapter.
 
 ## How memory reaches the prompt
 
-Memory retrieval is relevance-selected rather than "the last N events": the current scene is
-embedded and candidate events are scored against it by cosine similarity, alongside their
-importance and recency, within a fixed share of the prompt budget. The memory segments in the
-context meter show how much of the budget they take on any given turn.
+Memory retrieval is relevance-selected rather than "the last N events": candidate events across all
+layers are scored by importance, pinning (`+5` bonus within the memory budget), character/world-state
+tags, Unicode-aware query-text keyword overlap (`input.raw` + the last 4 visible messages), recency,
+and — when a **Memory Embeddings** override is enabled in **Settings → Providers** — cosine
+similarity against the query embedding.
 
-The scoring, the embedding call and the fallback when embeddings are unavailable are all
-described in [Prompt architecture](prompt-architecture.md).
+- **Default: Disabled — Keyword Only.** Embeddings are off by default so chat-only connections are
+  never probed for `/embeddings`.
+- **Dedicated Embeddings Override & Backfill.** When you select a text connection (with an optional
+  **Embedding Model Override**, e.g. `text-embedding-3-small` or `nomic-embed-text`), new turns and
+  event edits compute vectors stamped with `embeddingModel` provenance so switching models never
+  mixes incompatible vector spaces. The Journal Event Log displays a live coverage pill (`Keyword
+  only` or `N/M vectorized`) and a one-click **Backfill / Re-embed All** button that chunks updates
+  across all memory layers.
+
+The scoring formula, embeddings seam, and token budget are described in
+[Prompt architecture](prompt-architecture.md).

@@ -1,4 +1,4 @@
-import type { TurnProvider } from "./provider";
+import type { EmbeddingProvider, TurnProvider } from "./provider";
 import { MockProvider } from "./provider";
 import { OpenAICompatibleProvider } from "./openAiCompatibleProvider";
 import { resolveConnectionConfig } from "./providerConfig";
@@ -25,6 +25,7 @@ import {
   setGenerationTextProvider as setGenerationRegistryTextProvider,
   setCharacterTextProvider as setCharacterRegistryTextProvider,
   setTagTextProvider as setTagRegistryTextProvider,
+  setEmbeddingTextProvider as setEmbeddingRegistryTextProvider,
   setProviderTestPrompt,
   testProviderConnection,
   testProviderResponse,
@@ -116,11 +117,65 @@ export class ProviderManager {
     return this.getProvider(this.tagTextProviderId() ?? undefined);
   }
 
+  /** The stored embeddings provider override, or null when disabled (keyword-only).
+   *  Unlike the other task overrides, null NEVER falls back to the active text connection. */
+  embeddingTextProviderId(): string | null {
+    return getRegistry(this.dataDir).embeddingTextProviderId ?? null;
+  }
+
+  embeddingModel(): string | null {
+    return getRegistry(this.dataDir).embeddingModel ?? null;
+  }
+
+  setEmbeddingTextProvider(
+    id: string | null,
+    model?: string | null,
+  ): PublicProviderRegistry {
+    return setEmbeddingRegistryTextProvider(this.dataDir, id, model);
+  }
+
+  /** Lightweight lookup for the active embeddings model ID (or `null` when
+   *  disabled / dangling), avoiding secret decryption or provider construction
+   *  on read-only metering routes like `/context-usage`. */
+  activeEmbeddingModel(): string | null {
+    const reg = getRegistry(this.dataDir);
+    const id = reg.embeddingTextProviderId;
+    if (!id) return null;
+    const conn = reg.connections.find((c) => c.id === id && c.kind === "text");
+    if (!conn) return null;
+    return reg.embeddingModel?.trim() || conn.model || null;
+  }
+
+  /** Returns an `EmbeddingProvider` when an explicit embeddings override is
+   *  configured and matches an existing text connection; otherwise `null`
+   *  (**Disabled — Keyword Only**). Never falls back to `activeTextConnection()`. */
+  getEmbeddingProvider(): EmbeddingProvider | null {
+    const reg = getRegistry(this.dataDir);
+    const id = reg.embeddingTextProviderId;
+    if (!id) return null;
+    const conn = reg.connections.find((c) => c.id === id && c.kind === "text");
+    if (!conn) return null;
+    const baseConfig = resolveConnectionConfig(conn, this.env);
+    const overrideModel = reg.embeddingModel?.trim();
+    const resolvedModel = overrideModel || baseConfig.model;
+    const provider = new OpenAICompatibleProvider(
+      { ...baseConfig, model: resolvedModel },
+      this.fetchImpl,
+    );
+    return {
+      providerId: conn.id,
+      model: resolvedModel,
+      embedTexts: (texts, signal) =>
+        provider.embedTexts(texts, signal, { throwOnError: true }),
+    };
+  }
+
   getProvider(id?: string): TurnProvider {
     const conn = this.textConnection(id);
     if (!conn) return new MockProvider(); // no text connection configured yet
     return new OpenAICompatibleProvider(
       resolveConnectionConfig(conn, this.env),
+      this.fetchImpl,
     );
   }
 

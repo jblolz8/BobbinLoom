@@ -46,8 +46,8 @@ Design rationale, in order of precedence:
 | `personaDescription` / `charDescription` / `scenario` markers | Compiled player profile, active cast sheets (ST Group Chat `APPEND` order), and scenario text | Wherever placed in the timeline (deduplicated against `World & Runtime State`) |
 | `worldInfoAfter` marker | `scanLorebooks()`, entries with `position === 1` | After character/persona info (or tail in legacy presets) |
 | `chatHistory` marker | Visible `state.messages` + `input.raw` (with Prompt-Only regexes applied before budgeting) | Middle, as real `user` / `assistant` turns |
-| In-chat `@Depth` entries | Prompt entries with `injectionPosition === 1` and lorebook entries with `position === 2` or `position === 4` | Spliced into `Chat History` by `depth`, then `order`, then `assistant` → `user` → `system` |
-| `worldRuntimeState` marker | Relevant memories + STORY SO FAR + CURRENT STATE + PARSED INPUT (auto-omitting cast/persona already emitted via marker or macro) | After `Chat History` |
+| In-chat `@Depth` entries & Author's Note | Prompt entries with `injectionPosition === 1`, lorebook entries with `position === 2` or `4`, and enabled per-playthrough `authorNote` (`order: 1000`, macro-expanded at render time, metered in `modules`) | Spliced into `Chat History` by `depth`, then `order`, then `assistant` → `user` → `system` |
+| `worldRuntimeState` marker | Relevant memories + STORY SO FAR + fallback `SCENARIO` (when not already emitted via marker/macro) + CURRENT STATE + PARSED INPUT (auto-omitting cast/persona already emitted via marker or macro) | After `Chat History` |
 | `outputFormat` marker | `buildOutputContract(choicesEnabled, format)` (non-deletable Engine Marker) | Last relative slot by default |
 | `assistantPrefill` | Preset-level `assistantPrefill` string | Final `assistant` message (skipped with warning when Text Provider `jsonMode !== "off"`) |
 
@@ -91,7 +91,7 @@ If `fixedCost` alone exceeds `usable`, `historyBudget` floors at 0 and `MIN_HIST
 `selectHistory(state, budgetTokens)` walks visible messages from the newest backwards, keeping whole messages while they fit, and returns them oldest-first. Characteristics worth knowing:
 
 - Selection is by token budget only. Chapter boundaries are not respected — a window can start mid-chapter.
-- The remainder is reported as `droppedHistoryChars`, which is currently **not surfaced in the UI**. The hook exists so a future meter segment can show "history not sent" and make closing a chapter an informed choice.
+- The remainder is reported as `droppedHistoryChars` and `droppedHistoryMessages`, surfaced in the Context Meter tooltip and the Journal's Current Chapter accordion so you can see when older messages have fallen outside the prompt window and decide when to close a chapter.
 - Because archived messages are `hidden` and excluded here, the transcript is always the current chapter's messages. Older material reaches the model as STORY SO FAR, not as raw turns.
 
 ---
@@ -135,29 +135,31 @@ Verified on an 8192-token connection with 1200 reserved: uncalibrated the prompt
 
 ## Memory retrieval is relevance-selected
 
-`retrieveMemoriesVector(state, queryEmbedding)` merges all three memory layers (`memoryEvents`, `memoryLayers.recent`, `memoryLayers.compressed`), deduped by id, and scores every event:
+`retrieveMemoriesVector(state, queryEmbedding, queryText?, activeEmbeddingModel?)` merges all three memory layers (`memoryEvents`, `memoryLayers.recent`, `memoryLayers.compressed`), deduped by id, and scores every event:
 
 ```
 importance * 3
+  + 5  if event.pinned === true
   + 8  if it belongs to a character currently in the cast
   + 3  additional bonus if that character is currently Active (In-Scene)
   + 6  per tag matching a current character name (case-insensitive)
   + 4  per tag matching an active world state id
-  + 4  per tag matching an active world state name
+  + 4  per tag matching an active world state name (case-insensitive)
+  + 2.5 per matched Unicode query token (up to 4 tokens = +10) from input.raw + last 4 visible messages
   + min(turn / 5, 5)                      recency
-  + cosineSimilarity(queryEmbedding, event.embedding) * 10
+  + cosineSimilarity(queryEmbedding, event.embedding) * 10   (only when activeEmbeddingModel & vector length match)
 ```
 
-The highest-scoring events win until the budget is exhausted. The query embedding is built from the **last 4 visible messages**.
+The highest-scoring events win until the budget is exhausted. Both query-text keyword matching and optional `/embeddings` queries share `buildMemoryQueryText(input.raw, visibleMessages)` (the current turn's raw input plus the **last 4 visible messages**).
 
 Consequences:
 
 - Selection changes every turn. It is keyword-heavy against *current* state, so the memory block is volatile by construction and belongs in the tail.
-- Only a few events fit. `MEMORY_RETRIEVAL_BUDGET = 800` is charged as `wordCount * 4 + 10` per event — an estimate in *characters* compared against a number named "budget", so the effective ceiling is roughly a third of what it reads as: measured, **4 events out of 40 stored** (~270 real tokens).
-- Older chapters reach the model mainly through STORY SO FAR, not through this list. If a beat must survive, it belongs in a chapter summary.
-- The candidate pool is bounded by `rotateMemoryEvents` (`MEMORY_ROTATION_THRESHOLD = 60` live events, compressed layer capped at 50), so the oldest events are eventually dropped from retrieval.
+- Only a few events fit. `MEMORY_RETRIEVAL_BUDGET = 800` is charged as `wordCount * 4 + 10` per event — an estimate in *characters* compared against a number named "budget", so the effective ceiling is roughly a third of what it reads as: measured, **4 events out of 40 stored** (~270 real tokens). Pinned events receive a `+5` ranking bonus within this budget rather than bypassing it unconditionally.
+- Older chapters reach the model mainly through STORY SO FAR, not through this list. If a beat must survive, it belongs in a chapter summary (or pinned in the Event Log).
+- The candidate pool is bounded by 3-tier `rotateMemoryEvents` (`MEMORY_ROTATION_THRESHOLD = 60` live events, compressed layer capped at 50 for unpinned events while preserving 100% of `pinned` events and prioritizing `importance >= 4` milestones over routine events).
 
-Per `BUG-003`, read-only meter routes (`GET /api/playthroughs/:id/context-usage` and the post-close estimate in `POST /api/playthroughs/:id/close-chapter`) intentionally pass `queryEmbedding = []` (keyword-only scoring) so opening or refreshing the Context Meter never blocks on live `/embeddings` network calls or retries. Live turns call `embedTexts` when available and degrade to keyword-only scoring (`[]`) on failure. (Dedicated embedding provider/model overrides defaulting to keyword-only are planned in Phase 4B.)
+**Embeddings default to `Disabled — Keyword Only`.** `OpenAICompatibleProvider.generateTurn` never probes `/embeddings` directly. Instead, `ProviderManager.getEmbeddingProvider()` returns an `EmbeddingProvider` only when the user explicitly selects a connection (and optional model override) in **Settings → Providers → Overrides → Memory Embeddings** (`embeddingTextProviderId` / `embeddingModel`), and `executeTurn` computes pre-turn query embeddings and stamps post-turn event vectors (`embedding` + `embeddingModel`) through that seam. Read-only meter routes (`GET /api/playthroughs/:id/context-usage` and post-close metering) always pass `queryEmbedding = []` and use `ProviderManager.activeEmbeddingModel()` so refreshing the Context Meter never blocks on network calls or decrypts secrets.
 
 ---
 

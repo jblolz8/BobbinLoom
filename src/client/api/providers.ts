@@ -116,6 +116,10 @@ export type ProviderRegistry = {
   chapterTextProviderId?: string | null;
   characterTextProviderId?: string | null;
   tagTextProviderId?: string | null;
+  /** Text connection used for `/embeddings`; null/absent = Disabled — Keyword Only. */
+  embeddingTextProviderId?: string | null;
+  /** Optional embedding model ID override when reusing a chat text connection. */
+  embeddingModel?: string | null;
   testPrompt?: string | null;
   connections: ProviderConnection[];
   warnings: string[];
@@ -196,50 +200,69 @@ export type PromptConfigState = {
   promptConfig: PromptConfig;
 };
 
+function notifyProvidersUpdated(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("bobbinloom:providers-updated"));
+  }
+}
+
 export function listProviderConnections(): Promise<ProviderRegistry> {
   return request<ProviderRegistry>("/api/settings/providers");
 }
-export function createProviderConnection(
+export async function createProviderConnection(
   p: ProviderConnectionPayload,
 ): Promise<ProviderConnection> {
-  return request<ProviderConnection>("/api/settings/providers", {
+  const res = await request<ProviderConnection>("/api/settings/providers", {
     method: "POST",
     body: JSON.stringify(p),
   });
+  notifyProvidersUpdated();
+  return res;
 }
-export function updateProviderConnection(
+export async function updateProviderConnection(
   id: string,
   p: ProviderConnectionPayload,
 ): Promise<ProviderConnection> {
-  return request<ProviderConnection>(`/api/settings/providers/${id}`, {
+  const res = await request<ProviderConnection>(`/api/settings/providers/${id}`, {
     method: "PUT",
     body: JSON.stringify(p),
   });
+  notifyProvidersUpdated();
+  return res;
 }
-export function deleteProviderConnection(
+export async function deleteProviderConnection(
   id: string,
 ): Promise<ProviderRegistry> {
-  return request<ProviderRegistry>(`/api/settings/providers/${id}`, {
+  const res = await request<ProviderRegistry>(`/api/settings/providers/${id}`, {
     method: "DELETE",
   });
+  notifyProvidersUpdated();
+  return res;
 }
-export function duplicateProviderConnection(
+export async function duplicateProviderConnection(
   id: string,
 ): Promise<ProviderConnection> {
-  return request<ProviderConnection>(
+  const res = await request<ProviderConnection>(
     `/api/settings/providers/${id}/duplicate`,
     { method: "POST", body: JSON.stringify({}) },
   );
+  notifyProvidersUpdated();
+  return res;
 }
 /** Activating returns the whole registry (registry v2), so the caller can
  *  replace its state in one call instead of activate-then-reload. */
-export function setActiveProviderConnection(
+export async function setActiveProviderConnection(
   id: string,
 ): Promise<ProviderRegistry> {
-  return request<ProviderRegistry>(`/api/settings/providers/${id}/active`, {
-    method: "PUT",
-    body: JSON.stringify({}),
-  });
+  const res = await request<ProviderRegistry>(
+    `/api/settings/providers/${id}/active`,
+    {
+      method: "PUT",
+      body: JSON.stringify({}),
+    },
+  );
+  notifyProvidersUpdated();
+  return res;
 }
 /** Remember the text connection new playthroughs are generated with. `null` = follow
  *  whichever connection is active. */
@@ -284,6 +307,24 @@ export function setTagTextProvider(
     method: "PUT",
     body: JSON.stringify({ providerId }),
   });
+}
+
+export async function setEmbeddingTextProvider(
+  providerId: string | null,
+  model?: string | null,
+): Promise<ProviderRegistry> {
+  const res = await request<ProviderRegistry>(
+    "/api/settings/providers/embedding-provider",
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        providerId,
+        ...(model !== undefined ? { model } : {}),
+      }),
+    },
+  );
+  notifyProvidersUpdated();
+  return res;
 }
 
 export function testProviderConnection(p: {

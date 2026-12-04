@@ -9,6 +9,7 @@ import {
 } from "../../engine/characterFormat";
 import { ITEMS } from "../../engine/demoData";
 import {
+  buildMemoryQueryText,
   retrieveMemoriesVector,
   scanLorebooks,
   type ActivatedEntry,
@@ -17,6 +18,7 @@ import {
   evaluatePromptMacros,
   expandMacros,
   expandPlaythroughTagsMacro,
+  expandPromptMacrosInText,
   expandUserMacro,
   type PromptMacroContext,
 } from "../../engine/macros";
@@ -639,6 +641,9 @@ export type AssembleTurnPromptOptions = {
   jsonMode?: TextJsonMode;
   /** Global Regex Scripts (stored in AppSettings, separate from Preset-scoped scripts). */
   globalRegexScripts?: RegexScript[];
+  /** Active embeddings model ID (when embeddings override is enabled) for
+   *  guarding cross-model cosine comparisons in `retrieveMemoriesVector`. */
+  activeEmbeddingModel?: string | null;
 };
 
 type LorebookSegments = {
@@ -892,9 +897,25 @@ export function assembleTurnPrompt(
   // Evaluate macros sequentially across ALL enabled entries in `prompt_order`
   // BEFORE splitting relative vs. in-chat depth entries (matching ST `getPromptCollection`).
   const macroResult = evaluatePromptMacros(timeline, macroCtx);
-  if (macroResult.unknownMacros.length > 0) {
+  const allUnknownMacros = new Set<string>(macroResult.unknownMacros);
+
+  // Expand optional per-playthrough Author's Note macros at render time so
+  // `{{user}}`, `{{char}}`, `{{scenario}}`, etc. resolve cleanly and participate
+  // in `emittedSurfaces` deduplication before `World & Runtime State` compiles.
+  let resolvedAuthorNote = "";
+  if (state.authorNote?.enabled && state.authorNote.content.trim()) {
+    resolvedAuthorNote = expandPromptMacrosInText(
+      state.authorNote.content,
+      macroCtx,
+      macroResult.variables,
+      macroResult.emittedSurfaces,
+      allUnknownMacros,
+    ).trim();
+  }
+
+  if (allUnknownMacros.size > 0) {
     warnings.push(
-      `Unrecognized macros left literal in prompt: ${macroResult.unknownMacros.join(", ")}`,
+      `Unrecognized macros left literal in prompt: ${[...allUnknownMacros].join(", ")}`,
     );
   }
 
@@ -902,8 +923,22 @@ export function assembleTurnPrompt(
   const omitCastSheets = macroResult.emittedSurfaces.has("charDescription");
   const omitPlayerProfile =
     macroResult.emittedSurfaces.has("personaDescription");
+  const omitScenarioInRuntime = macroResult.emittedSurfaces.has("scenario");
+  const scenarioRuntimeBlock =
+    compiledScenario && !omitScenarioInRuntime
+      ? `SCENARIO\n${compiledScenario}`
+      : "";
 
-  const memories = retrieveMemoriesVector(state, queryEmbedding);
+  const memoryQueryText = buildMemoryQueryText(
+    effectiveInputRaw,
+    transformedVisible,
+  );
+  const memories = retrieveMemoriesVector(
+    state,
+    queryEmbedding,
+    memoryQueryText,
+    options?.activeEmbeddingModel,
+  );
   const storySoFarSection = buildStorySoFarSection(state);
   const stateSummary = summarizePlaythrough(state, {
     omitCastSheets,
@@ -916,6 +951,7 @@ export function assembleTurnPrompt(
   const worldRuntimeBlock = [
     memories,
     storySoFarSection,
+    scenarioRuntimeBlock,
     "CURRENT STATE",
     stateSummary,
     "PARSED INPUT",
@@ -978,6 +1014,11 @@ export function assembleTurnPrompt(
       entry.id === ENGINE_MARKER_IDS.SCENARIO
     ) {
       emittedMarkerStateChars += content.length;
+    } else if (
+      entry.id === ENGINE_MARKER_IDS.WORLD_RUNTIME_STATE &&
+      scenarioRuntimeBlock
+    ) {
+      emittedMarkerStateChars += scenarioRuntimeBlock.length;
     }
 
     if (!marker && entry.injectionPosition === 1) {
@@ -992,6 +1033,18 @@ export function assembleTurnPrompt(
     } else {
       postHistoryMessages.push({ role, content });
     }
+  }
+
+  // Optional per-playthrough Author's Note spliced at depth (before `fixedCost`
+  // so budget reservation and `breakdown.modules` stay exact).
+  if (resolvedAuthorNote && state.authorNote) {
+    authoredModulesChars += resolvedAuthorNote.length;
+    inChatInjections.push({
+      role: state.authorNote.role ?? "system",
+      content: resolvedAuthorNote,
+      depth: Math.max(0, state.authorNote.depth),
+      order: 1000,
+    });
   }
 
   // Optional assistant_prefill (skipped with warning when jsonMode !== "off")

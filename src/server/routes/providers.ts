@@ -241,6 +241,27 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     },
   );
 
+  const EmbeddingProviderBody = z.object({
+    providerId: z.string().nullable(),
+    model: z.string().nullable().optional(),
+  });
+
+  app.put(
+    "/api/settings/providers/embedding-provider",
+    async (request, reply) => {
+      const parsedBody = EmbeddingProviderBody.safeParse(request.body ?? {});
+      if (!parsedBody.success)
+        return reply.code(400).send({
+          error:
+            "providerId must be a string or null, and model must be a string, null, or omitted",
+        });
+      return manager.setEmbeddingTextProvider(
+        parsedBody.data.providerId,
+        parsedBody.data.model,
+      );
+    },
+  );
+
   app.post("/api/settings/providers/test", async (request) => {
     const body = TestConnectionBody.parse(request.body ?? {});
     return manager.testConnection(body);

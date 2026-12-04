@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyPluginOptions } from "fastify";
 import { z } from "zod";
 import {
+  AuthorNoteSchema,
   ChapterOpeningModeSchema,
   CharacterContextScopeSchema,
   ClothingItemSchema,
@@ -36,6 +37,7 @@ import {
   resummarizeChapterAction,
   updateChapterAction,
   updateMetaSummaryAction,
+  updatePlaythroughContextAction,
   recompactMetaSummaryAction,
 } from "../stateActions";
 import {
@@ -687,6 +689,7 @@ export const playthroughRoutes: FastifyPluginAsync<
             manager.characterTextProviderId() ?? undefined,
           ),
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+          embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
         },
         loadPromptConfig(settingsDir).promptConfig,
       );
@@ -746,6 +749,7 @@ export const playthroughRoutes: FastifyPluginAsync<
       loadPromptConfig(settingsDir).promptConfig,
       {
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+        activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
       },
     );
     return buildTokenUsage(
@@ -753,6 +757,42 @@ export const playthroughRoutes: FastifyPluginAsync<
       manager.getContextWindow(),
       playthrough,
     );
+  });
+
+  const UpdatePlaythroughContextBody = z
+    .object({
+      scenarioDescription: z.string().optional(),
+      lorebookIds: z.array(z.string()).optional(),
+      authorNote: AuthorNoteSchema.nullable().optional(),
+    })
+    .refine(
+      (body) =>
+        body.scenarioDescription !== undefined ||
+        body.lorebookIds !== undefined ||
+        body.authorNote !== undefined,
+      { message: "At least one context field must be provided" },
+    );
+
+  app.put("/api/playthroughs/:id/context", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const parsedBody = UpdatePlaythroughContextBody.safeParse(
+      request.body ?? {},
+    );
+    if (!parsedBody.success) {
+      return reply.code(400).send({
+        error: `Invalid playthrough context payload: ${parsedBody.error.issues.map((i) => i.message).join("; ")}`,
+      });
+    }
+
+    const result = updatePlaythroughContextAction(
+      dataDir,
+      params.id,
+      parsedBody.data,
+    );
+    if (!result.ok) {
+      return reply.code(result.status).send({ error: result.error });
+    }
+    return result.state;
   });
 
   app.post(
@@ -1051,6 +1091,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           ? { openingMessage: body.openingMessage }
           : {}),
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+        embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
       },
     );
 
@@ -1074,6 +1115,7 @@ export const playthroughRoutes: FastifyPluginAsync<
       loadPromptConfig(settingsDir).promptConfig,
       {
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+        activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
       },
     );
     return {

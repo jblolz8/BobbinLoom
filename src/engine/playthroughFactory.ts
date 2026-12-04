@@ -375,6 +375,29 @@ export function restoreSnapshotState(
   snapshot: TurnSnapshot | undefined,
 ): void {
   if (!snapshot) return;
+
+  // Preserve live cached embeddings/provenance on surviving earlier-turn events
+  // whose summaries have not changed (so Backfill work is not wiped by Retry/Truncate).
+  const liveEmbeddingsById = new Map<
+    string,
+    { summary: string; embedding: number[]; embeddingModel?: string }
+  >();
+  for (const layer of [
+    target.memoryLayers?.compressed ?? [],
+    target.memoryLayers?.recent ?? [],
+    target.memoryEvents ?? [],
+  ]) {
+    for (const ev of layer) {
+      if (ev.embedding && ev.embedding.length > 0) {
+        liveEmbeddingsById.set(ev.id, {
+          summary: ev.summary,
+          embedding: ev.embedding,
+          ...(ev.embeddingModel ? { embeddingModel: ev.embeddingModel } : {}),
+        });
+      }
+    }
+  }
+
   target.turn = snapshot.turn;
   target.worldState = clone(snapshot.worldState);
   target.playerCharacter = clone(snapshot.playerCharacter);
@@ -390,7 +413,31 @@ export function restoreSnapshotState(
   target.memoryLayers = snapshot.memoryLayers
     ? clone(snapshot.memoryLayers)
     : { recent: [], compressed: [] };
-  target.lorebookIds = snapshot.lorebookIds ?? [];
+
+  // Re-attach preserved embeddings onto surviving restored events with matching summaries.
+  if (liveEmbeddingsById.size > 0) {
+    for (const layer of [
+      target.memoryEvents,
+      target.memoryLayers.recent,
+      target.memoryLayers.compressed,
+    ]) {
+      for (const ev of layer) {
+        const live = liveEmbeddingsById.get(ev.id);
+        if (!live || live.summary !== ev.summary) continue;
+        if (!ev.embedding || ev.embedding.length === 0 || ev.embeddingModel !== live.embeddingModel) {
+          ev.embedding = [...live.embedding];
+          if (live.embeddingModel) {
+            ev.embeddingModel = live.embeddingModel;
+          } else {
+            delete ev.embeddingModel;
+          }
+        }
+      }
+    }
+  }
+
+  // Live Journal Context: keep `target.lorebookIds` (AI turns never mutate it,
+  // so attaching a lorebook mid-story and clicking Retry must keep it attached).
   target.lorebookTimingStates = snapshot.lorebookTimingStates
     ? clone(snapshot.lorebookTimingStates)
     : undefined;

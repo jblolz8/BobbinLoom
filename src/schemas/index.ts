@@ -347,6 +347,13 @@ export const ProviderRegistryFileSchema = z.object({
   chapterTextProviderId: z.string().nullable().optional(),
   characterTextProviderId: z.string().nullable().optional(),
   tagTextProviderId: z.string().nullable().optional(),
+  /** The text connection used for `/embeddings` requests. Unlike the other task
+   *  overrides above, `null` or absent explicitly means **Disabled — Keyword Only**
+   *  (never falls back to `activeTextProviderId`) so chat-only models are never probed. */
+  embeddingTextProviderId: z.string().nullable().optional(),
+  /** Optional embedding model ID override (e.g. `text-embedding-3-small`,
+   *  `nomic-embed-text`) sent to `/embeddings` when reusing a chat text connection. */
+  embeddingModel: z.string().nullable().optional(),
   testPrompt: z.string().nullable().optional(),
   connections: z.array(ProviderConnectionSchema),
 });
@@ -816,6 +823,15 @@ export const MemoryEventSchema = z.object({
    *  after the turn that creates it. Absent on older events or when the
    *  embedding API is unavailable — keyword fallback handles those. */
   embedding: z.array(z.number()).optional(),
+  /** Embedding model identifier that produced `embedding`, used to prevent
+   *  cross-model cosine comparisons and to target stale events during Backfill. */
+  embeddingModel: z.string().optional(),
+  /** When true, protects this memory event from rotation eviction and grants a
+   *  moderate retrieval ranking boost. Optional with no `.default()`. */
+  pinned: z.boolean().optional(),
+  /** Set when the user explicitly created or edited this event's `turn`, so
+   *  legacy `repairMemoryEventTurns` never silently overwrites it on load. */
+  turnCurated: z.boolean().optional(),
   createdAt: z.string(),
 });
 export type MemoryEvent = z.infer<typeof MemoryEventSchema>;
@@ -994,6 +1010,14 @@ export const GalleryImageSchema = z.object({
 });
 export type GalleryImage = z.infer<typeof GalleryImageSchema>;
 
+export const AuthorNoteSchema = z.object({
+  content: z.string(),
+  depth: z.number().int().min(0),
+  enabled: z.boolean(),
+  role: PromptEntryRoleSchema.optional(),
+});
+export type AuthorNote = z.infer<typeof AuthorNoteSchema>;
+
 export const PlaythroughSchema = z.object({
   schemaVersion: z.number().int().min(1).default(2),
   id: z.string(),
@@ -1024,6 +1048,10 @@ export const PlaythroughSchema = z.object({
   currentChapterStartedAtTurn: z.number().default(1),
   // Creation-time metadata (for "Start New with same Scenario")
   scenarioDescription: z.string().optional(),
+  /** Optional per-playthrough Author's Note spliced at `depth` in chat history.
+   *  Deliberately outside `TurnSnapshotSchema` so Retry/Revert never rewinds
+   *  player-authored steering notes. Optional with no `.default()`. */
+  authorNote: AuthorNoteSchema.optional(),
   personaId: z.string().optional(),
   initialCastIds: z.array(z.string()).optional(),
   // Per-playthrough input draft (client syncs a debounced copy; newer-wins vs

@@ -81,6 +81,13 @@ export type ProviderTurn = {
   warnings?: string[];
 };
 
+/** Narrow seam for `/embeddings` requests, decoupled from chat generation. */
+export interface EmbeddingProvider {
+  readonly providerId: string;
+  readonly model: string;
+  embedTexts(texts: string[], signal?: AbortSignal): Promise<number[][]>;
+}
+
 export interface TurnProvider {
   generateTurn(
     input: ParsedUserInput,
@@ -89,6 +96,8 @@ export interface TurnProvider {
     promptConfig: PromptConfig,
     signal?: AbortSignal,
     globalRegexScripts?: RegexScript[],
+    queryEmbedding?: number[],
+    activeEmbeddingModel?: string | null,
   ): Promise<ProviderTurn>;
 
   generateScenarioSeed(

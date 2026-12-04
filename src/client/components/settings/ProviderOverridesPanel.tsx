@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Badge,
+  Button,
   Card,
   FormSection,
   Icon,
@@ -9,6 +10,7 @@ import {
   Stack,
   StatusMessage,
   Text,
+  TextInput,
   type IconName,
   type SimpleSelectOption,
 } from "../base";
@@ -18,6 +20,7 @@ import {
   setBrainstormSettings,
   setChapterTextProvider,
   setCharacterTextProvider,
+  setEmbeddingTextProvider,
   setGenerationTextProvider,
   setTagTextProvider,
   updateProviderConnection,
@@ -83,6 +86,8 @@ export function ProviderOverridesPanel({
 }: ProviderOverridesPanelProps) {
   const [registry, setRegistry] = useState<ProviderRegistry | null>(null);
   const [brainstormProviderId, setBrainstormProviderId] = useState<string>("");
+  const [embeddingModelDraft, setEmbeddingModelDraft] = useState<string>("");
+  const [savingEmbeddingModel, setSavingEmbeddingModel] = useState(false);
   const [status, setStatus] = useState<{
     kind: "ok" | "err";
     text: string;
@@ -91,7 +96,10 @@ export function ProviderOverridesPanel({
   useEffect(() => {
     if (!active) return;
     listProviderConnections()
-      .then(setRegistry)
+      .then((reg) => {
+        setRegistry(reg);
+        setEmbeddingModelDraft(reg.embeddingModel ?? "");
+      })
       .catch((err) =>
         setStatus({
           kind: "err",
@@ -218,6 +226,48 @@ export function ProviderOverridesPanel({
   const chapterProviderId = registry?.chapterTextProviderId ?? "";
   const charProviderId = registry?.characterTextProviderId ?? "";
   const tagProviderId = registry?.tagTextProviderId ?? "";
+  const embeddingProviderId = registry?.embeddingTextProviderId ?? "";
+  const selectedEmbeddingConn = useMemo(
+    () => textConnections.find((c) => c.id === embeddingProviderId) ?? null,
+    [textConnections, embeddingProviderId],
+  );
+  const embeddingOptions = useMemo(() => {
+    const base: SimpleSelectOption[] = [
+      { value: "", label: "Disabled — Keyword Only" },
+      ...textConnections.map((c) => ({ value: c.id, label: c.label })),
+    ];
+    if (isTextOverrideMissing(embeddingProviderId)) {
+      base.push({
+        value: embeddingProviderId,
+        label: `${embeddingProviderId} (not found)`,
+      });
+    }
+    return base;
+  }, [textConnections, embeddingProviderId, registry]);
+
+  const embeddingModelDirty =
+    embeddingModelDraft.trim() !== (registry?.embeddingModel ?? "").trim();
+
+  async function handleSaveEmbeddingModel() {
+    if (!embeddingProviderId) return;
+    setSavingEmbeddingModel(true);
+    setStatus(null);
+    try {
+      const updated = await setEmbeddingTextProvider(
+        embeddingProviderId,
+        embeddingModelDraft.trim() || null,
+      );
+      setRegistry(updated);
+      setEmbeddingModelDraft(updated.embeddingModel ?? "");
+    } catch (err) {
+      setStatus({
+        kind: "err",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSavingEmbeddingModel(false);
+    }
+  }
 
   return (
     <Stack direction="column" align="stretch" gap="sm">
@@ -369,6 +419,123 @@ export function ProviderOverridesPanel({
                       );
                   }}
                 />
+
+                <Card variant="panel" padding="xs">
+                  <Stack direction="column" align="stretch" gap="xs">
+                    <Stack
+                      direction="row"
+                      align="center"
+                      justify="between"
+                      gap="xs"
+                      wrap
+                    >
+                      <Stack direction="row" align="center" gap="xs">
+                        <Icon
+                          name="Database"
+                          size={14}
+                          className="ds-icon-accent"
+                        />
+                        <Text
+                          as="span"
+                          size="xs"
+                          weight="semibold"
+                          tone="primary"
+                        >
+                          Memory Embeddings
+                        </Text>
+                      </Stack>
+                      <Stack direction="row" align="center" gap="2xs" wrap>
+                        {isTextOverrideMissing(embeddingProviderId) ? (
+                          <Badge
+                            variant="warning"
+                            size="xs"
+                            leftIcon="AlertTriangle"
+                          >
+                            Provider missing
+                          </Badge>
+                        ) : embeddingProviderId ? (
+                          <Badge variant="info" size="xs" leftIcon="Sliders">
+                            Semantic vectors
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" size="xs">
+                            Keyword only
+                          </Badge>
+                        )}
+                      </Stack>
+                    </Stack>
+                    <SimpleSelect
+                      size="sm"
+                      variant="filled"
+                      fullWidth
+                      value={embeddingProviderId}
+                      onChange={(val) => {
+                        setStatus(null);
+                        void setEmbeddingTextProvider(
+                          val || null,
+                          val ? embeddingModelDraft.trim() || null : null,
+                        )
+                          .then((updated) => {
+                            setRegistry(updated);
+                            setEmbeddingModelDraft(
+                              updated.embeddingModel ?? "",
+                            );
+                          })
+                          .catch((err) =>
+                            setStatus({
+                              kind: "err",
+                              text:
+                                err instanceof Error
+                                  ? err.message
+                                  : String(err),
+                            }),
+                          );
+                      }}
+                      options={embeddingOptions}
+                      aria-label="Memory Embeddings Provider"
+                    />
+                    <Text as="p" size="xs" tone="muted">
+                      Defaults to Keyword Only so chat-only models are never
+                      probed for /embeddings. Pick a connection (e.g. OpenAI,
+                      Ollama, LM Studio) to enable semantic vector recall.
+                    </Text>
+                    {embeddingProviderId && (
+                      <Stack direction="row" align="end" gap="xs" fullWidth>
+                        <Stack flex1>
+                          <TextInput
+                            size="sm"
+                            label="Embedding Model Override (optional)"
+                            value={embeddingModelDraft}
+                            onChange={(e) =>
+                              setEmbeddingModelDraft(e.target.value)
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && embeddingModelDirty) {
+                                e.preventDefault();
+                                void handleSaveEmbeddingModel();
+                              }
+                            }}
+                            placeholder={
+                              selectedEmbeddingConn?.model
+                                ? `Default: ${selectedEmbeddingConn.model} (e.g. text-embedding-3-small)`
+                                : "e.g. text-embedding-3-small or nomic-embed-text"
+                            }
+                          />
+                        </Stack>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={
+                            savingEmbeddingModel || !embeddingModelDirty
+                          }
+                          onClick={() => void handleSaveEmbeddingModel()}
+                        >
+                          {savingEmbeddingModel ? "Saving…" : "Save"}
+                        </Button>
+                      </Stack>
+                    )}
+                  </Stack>
+                </Card>
               </Stack>
             )}
           </FormSection>

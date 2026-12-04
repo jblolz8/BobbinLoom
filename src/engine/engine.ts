@@ -32,6 +32,8 @@ export {
   COMPRESSED_EVENT_CAP,
   MEMORY_ROTATION_THRESHOLD,
   MILESTONE_IMPORTANCE_FLOOR,
+  PINNED_EVENT_SCORE_BONUS,
+  buildMemoryQueryText,
   getAllMemoryEvents,
   cosineSimilarity,
   retrieveMemoriesVector,
@@ -40,6 +42,20 @@ export {
   scanLorebooks,
   updateTimingStates,
 } from "./contextBudgeting";
+
+export {
+  findMemoryEventById,
+  addMemoryEvent,
+  updateMemoryEvent,
+  deleteMemoryEvent,
+  applyMemoryEmbeddings,
+} from "./memoryEvents";
+
+export type {
+  CreateMemoryEventInput,
+  UpdateMemoryEventPatch,
+  MemoryEmbeddingUpdate,
+} from "./memoryEvents";
 
 export type { ActivatedEntry, LorebookScanOptions } from "./contextBudgeting";
 

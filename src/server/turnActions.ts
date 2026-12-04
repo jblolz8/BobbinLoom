@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
   applyStatePatch,
+  buildMemoryQueryText,
+  getAllMemoryEvents,
   parseUserInput,
   reconcileChaptersAfterTruncation,
   rotateMemoryEvents,
@@ -27,6 +29,7 @@ import type {
   TurnSnapshot,
 } from "../schemas";
 import type {
+  EmbeddingProvider,
   MeasuredUsage,
   PromptUsage,
   PromptUsageBreakdown,
@@ -141,15 +144,21 @@ export type TurnOptions = {
   getLorebook?: (id: string) => LorebookFile | null;
   /** Global Regex Scripts (stored in AppSettings) applied on Prompt-Only fallback metering. */
   globalRegexScripts?: RegexScript[];
+  /** Explicit embeddings provider seam (`null`/absent = Disabled — Keyword Only).
+   *  When set, `executeTurn` computes the pre-turn query embedding and embeds
+   *  newly created memory events using this provider instead of probing the chat model. */
+  embeddingProvider?: EmbeddingProvider | null;
 };
 
-/** If a background character portrait generation finished and saved to disk while
- *  an LLM turn was in flight, merge the newly saved `avatarFile` and `avatars`
- *  into `nextState` before `nextState` is written to disk so neither operation
+/** If background character portrait generation, Live Journal Context edits
+ *  (`scenarioDescription`, `authorNote`, `lorebookIds`), or Event Log
+ *  CRUD/backfill saved to disk while an LLM turn was in flight, merge those
+ *  concurrent changes into `nextState` before writing so neither operation
  *  clobbers the other. */
 export function mergeConcurrentCharacterPortraits(
   dataDir: string,
   nextState: Playthrough,
+  baseline?: Playthrough,
 ): void {
   const onDisk = getPlaythroughRecord(dataDir, nextState.id);
   if (!onDisk) return;
@@ -200,6 +209,103 @@ export function mergeConcurrentCharacterPortraits(
       }
     }
   }
+
+  if (!baseline) return;
+
+  // ── Merge concurrent Live Journal Context edits ──
+  if (onDisk.scenarioDescription !== baseline.scenarioDescription) {
+    if (onDisk.scenarioDescription !== undefined) {
+      nextState.scenarioDescription = onDisk.scenarioDescription;
+    } else {
+      delete nextState.scenarioDescription;
+    }
+  }
+
+  if (
+    JSON.stringify(onDisk.authorNote ?? null) !==
+    JSON.stringify(baseline.authorNote ?? null)
+  ) {
+    if (onDisk.authorNote !== undefined) {
+      nextState.authorNote = structuredClone(onDisk.authorNote);
+    } else {
+      delete nextState.authorNote;
+    }
+  }
+
+  if (
+    JSON.stringify(onDisk.lorebookIds ?? []) !==
+    JSON.stringify(baseline.lorebookIds ?? [])
+  ) {
+    nextState.lorebookIds = [...(onDisk.lorebookIds ?? [])];
+  }
+
+  // ── Merge concurrent Event Log additions, edits, deletions & backfilled embeddings ──
+  const baselineEvents = new Map(
+    getAllMemoryEvents(baseline).map((e) => [e.id, e]),
+  );
+  const diskEvents = new Map(getAllMemoryEvents(onDisk).map((e) => [e.id, e]));
+  const nextIds = new Set(getAllMemoryEvents(nextState).map((e) => e.id));
+
+  // 1) Concurrent deletions (present in baseline, gone on disk)
+  const deletedIds = new Set<string>();
+  for (const id of baselineEvents.keys()) {
+    if (!diskEvents.has(id)) {
+      deletedIds.add(id);
+    }
+  }
+  if (deletedIds.size > 0) {
+    nextState.memoryEvents = nextState.memoryEvents.filter(
+      (e) => !deletedIds.has(e.id),
+    );
+    if (nextState.memoryLayers) {
+      nextState.memoryLayers.compressed =
+        nextState.memoryLayers.compressed.filter((e) => !deletedIds.has(e.id));
+      nextState.memoryLayers.recent = nextState.memoryLayers.recent.filter(
+        (e) => !deletedIds.has(e.id),
+      );
+    }
+    for (const ch of nextState.chapters ?? []) {
+      ch.memoryEventIds = ch.memoryEventIds.filter((id) => !deletedIds.has(id));
+    }
+  }
+
+  // 2) Concurrent edits / pin toggles / backfilled embeddings on pre-existing events
+  const editedEvents = new Map<string, (typeof onDisk.memoryEvents)[number]>();
+  for (const [id, diskEv] of diskEvents) {
+    const baseEv = baselineEvents.get(id);
+    if (baseEv && JSON.stringify(diskEv) !== JSON.stringify(baseEv)) {
+      editedEvents.set(id, diskEv);
+    }
+  }
+  if (editedEvents.size > 0) {
+    const applyEdited = (layer: typeof nextState.memoryEvents | undefined) => {
+      if (!layer) return;
+      for (let i = 0; i < layer.length; i++) {
+        const replacement = editedEvents.get(layer[i].id);
+        if (replacement) {
+          layer[i] = structuredClone(replacement);
+        }
+      }
+    };
+    applyEdited(nextState.memoryEvents);
+    applyEdited(nextState.memoryLayers?.compressed);
+    applyEdited(nextState.memoryLayers?.recent);
+  }
+
+  // 3) Concurrent additions (present on disk, absent in baseline & nextState)
+  for (const [id, diskEv] of diskEvents) {
+    if (!baselineEvents.has(id) && !nextIds.has(id)) {
+      nextState.memoryEvents.push(structuredClone(diskEv));
+      if (diskEv.chapterId) {
+        const ch = (nextState.chapters ?? []).find(
+          (c) => c.id === diskEv.chapterId,
+        );
+        if (ch && !ch.memoryEventIds.includes(id)) {
+          ch.memoryEventIds.push(id);
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -218,6 +324,32 @@ export async function executeTurn(
 ): Promise<TurnExecution> {
   const snapshot = takeTurnSnapshot(playthrough);
   const parsedInput = parseUserInput(input);
+
+  // Pre-turn query embedding: ONLY runs when an explicit embeddings override is
+  // configured. When null/absent (`Disabled — Keyword Only`), zero `/embeddings`
+  // calls are issued and `assembleTurnPrompt` falls back to keyword scoring.
+  let queryEmbedding: number[] = [];
+  const embeddingProvider = options?.embeddingProvider ?? null;
+  if (embeddingProvider && !options?.signal?.aborted) {
+    const queryText = buildMemoryQueryText(
+      parsedInput.raw,
+      playthrough.messages.filter((m) => !m.hidden),
+    );
+    if (queryText) {
+      try {
+        const queryEmbeddings = await embeddingProvider.embedTexts(
+          [queryText],
+          options?.signal,
+        );
+        queryEmbedding = queryEmbeddings[0] ?? [];
+      } catch (error) {
+        console.error(
+          `executeTurn: query embedding failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
   const startTime = performance.now();
   const {
     turn: assistantTurn,
@@ -235,6 +367,8 @@ export async function executeTurn(
     promptConfig ?? { modules: { turn: [] } },
     options?.signal,
     options?.globalRegexScripts,
+    queryEmbedding,
+    embeddingProvider?.model ?? null,
   );
   const durationMs = Math.round(performance.now() - startTime);
 
@@ -334,13 +468,21 @@ export async function executeTurn(
     event.turn = currentTurn;
   }
 
-  if (newMemoryEvents.length > 0 && !options?.signal?.aborted) {
+  if (
+    newMemoryEvents.length > 0 &&
+    embeddingProvider &&
+    !options?.signal?.aborted
+  ) {
     try {
       const summaries = newMemoryEvents.map((e) => e.summary);
-      const embeddings = await provider.embedTexts(summaries, options?.signal);
+      const embeddings = await embeddingProvider.embedTexts(
+        summaries,
+        options?.signal,
+      );
       for (let i = 0; i < newMemoryEvents.length; i++) {
         if (embeddings[i] && embeddings[i].length > 0) {
           newMemoryEvents[i].embedding = embeddings[i];
+          newMemoryEvents[i].embeddingModel = embeddingProvider.model;
         }
       }
     } catch (error) {
@@ -536,6 +678,7 @@ export async function retryAssistantTurn(
   imagesDir: string = defaultImagesDir(dataDir),
   characterProvider?: TurnProvider,
   globalRegexScripts?: RegexScript[],
+  embeddingProvider?: EmbeddingProvider | null,
 ): Promise<RetryOutcome> {
   const playthrough = getPlaythroughRecord(dataDir, playthroughId);
   if (!playthrough) {
@@ -584,6 +727,7 @@ export async function retryAssistantTurn(
     hideUserMessage: originalUser.hidden ?? false,
     characterProvider,
     globalRegexScripts,
+    embeddingProvider,
   };
 
   // The SAME delete-and-rewind `truncateChat` and `revertAction` use: inclusive from the plan's cut,
@@ -611,7 +755,7 @@ export async function retryAssistantTurn(
 
   // No snapshot pruning here any more: `deleteFrom` already dropped the snapshots of the messages it
   // deleted, and the regenerated turn brings its own.
-  mergeConcurrentCharacterPortraits(dataDir, result.state);
+  mergeConcurrentCharacterPortraits(dataDir, result.state, playthrough);
   updatePlaythroughRecord(dataDir, result.state);
 
   // Same ordering rule as truncateChat and revertAction: record first, images second — and only on

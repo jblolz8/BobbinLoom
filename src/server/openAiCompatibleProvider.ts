@@ -184,14 +184,9 @@ export class OpenAICompatibleProvider {
     promptConfig: PromptConfig,
     signal?: AbortSignal,
     globalRegexScripts?: import("../schemas").RegexScript[],
+    queryEmbedding: number[] = [],
+    activeEmbeddingModel?: string | null,
   ): Promise<ProviderTurn> {
-    const queryMessages = state.messages.filter((m) => !m.hidden).slice(-4);
-    const queryText = queryMessages.map((m) => m.content).join("\n");
-    const queryEmbeddings = queryText
-      ? await this.embedTexts([queryText], signal)
-      : [[]];
-    const queryEmbedding = queryEmbeddings[0] ?? [];
-
     const { messages, promptUsage, warnings: promptWarnings } =
       assembleTurnPrompt(
         input,
@@ -209,6 +204,7 @@ export class OpenAICompatibleProvider {
         {
           jsonMode: this.config.jsonMode,
           globalRegexScripts,
+          activeEmbeddingModel,
         },
       );
 
@@ -1481,6 +1477,7 @@ export class OpenAICompatibleProvider {
   async embedTexts(
     texts: string[],
     signal?: AbortSignal,
+    options?: { throwOnError?: boolean },
   ): Promise<number[][]> {
     if (texts.length === 0 || signal?.aborted) return [];
 
@@ -1501,7 +1498,30 @@ export class OpenAICompatibleProvider {
       };
 
       if (payload.data && Array.isArray(payload.data)) {
-        return payload.data.map((item) => item.embedding ?? []);
+        return payload.data.map((item) => {
+          if (!item || typeof item !== "object") {
+            throw new Error(
+              "Embeddings endpoint returned a malformed item in data array",
+            );
+          }
+          const raw = item.embedding;
+          const valid =
+            Array.isArray(raw) &&
+            raw.length > 0 &&
+            raw.every((n) => typeof n === "number" && Number.isFinite(n));
+          if (valid) return raw;
+          if (options?.throwOnError) {
+            throw new Error(
+              "Embeddings endpoint returned an invalid or non-numeric embedding vector",
+            );
+          }
+          return [];
+        });
+      }
+      if (options?.throwOnError) {
+        throw new Error(
+          "Embeddings endpoint returned an unexpected response (missing data array)",
+        );
       }
       return [];
     } catch (error) {
@@ -1509,6 +1529,9 @@ export class OpenAICompatibleProvider {
         console.error(
           `embedTexts failed: ${error instanceof Error ? error.message : String(error)}`,
         );
+      }
+      if (options?.throwOnError) {
+        throw error;
       }
       return [];
     }

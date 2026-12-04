@@ -363,7 +363,7 @@ opening `generateTurn` run on the Text Provider field's choice (see
 | `generateScenarioSeed` | Scenario generation (setup "Generate Scenario") |
 | `summarizeChapter` | Chapter summarization |
 | `compactStorySoFar` | Story-so-far compaction (rolling meta-summary) |
-| `embedTexts` | Memory event embeddings (semantic retrieval; falls back to keyword when empty) |
+| `embedTexts` | Memory event embeddings & Journal Backfill (opt-in via the **Memory Embeddings** override in Settings → Providers; defaults to **Disabled — Keyword Only**) |
 | `generateCharacterSheet` | NPC promotion / sheet drafting |
 | `refineCharacterSheet` | Targeted sheet edits from user feedback |
 | `suggestCharacterTags` | **AI tag suggestion** in the character library (`POST /api/characters/suggest-tags`) |

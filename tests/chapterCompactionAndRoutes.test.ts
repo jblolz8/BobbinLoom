@@ -1472,7 +1472,10 @@ describe("chapter compaction, lifecycle, routes, and provider boundaries", () =>
         EMPTY_PROMPT_CONFIG,
       );
 
-      expect(calledPaths.some((u) => u.endsWith("/embeddings"))).toBe(true);
+      // Phase 4B: `OpenAICompatibleProvider.generateTurn` never probes `/embeddings`
+      // directly; query embeddings are owned by `executeTurn` only when an explicit
+      // Embeddings override is configured.
+      expect(calledPaths.some((u) => u.endsWith("/embeddings"))).toBe(false);
       expect(calledPaths.some((u) => u.endsWith("/chat/completions"))).toBe(
         true,
       );
