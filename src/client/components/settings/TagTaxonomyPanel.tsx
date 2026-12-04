@@ -1,28 +1,41 @@
 import { useEffect, useMemo, useState } from "react";
-import type { TagTaxonomyConfig, CustomCategoryConfig } from "../../../schemas";
+import type { CustomCategoryConfig, TagTaxonomyConfig } from "../../../schemas";
 import {
   BUILT_IN_CATEGORIES,
+  cleanTag,
   deriveLightColor,
   discoverLibraryNamespaces,
+  type TaxonomyScope,
 } from "../../../engine/tagTaxonomy";
+export type { TaxonomyScope };
+import { PLAYTHROUGH_BUILT_IN_CATEGORIES } from "../../../engine/playthroughTagTaxonomy";
 import {
   Badge,
   Button,
   Card,
   Checkbox,
+  ColorSwatchPair,
+  ColorSwatchPicker,
   FormGrid,
   Header,
-  Modal,
   Separator,
+  SimpleSelect,
   Stack,
   StatusMessage,
+  SwatchBadge,
   Tabs,
   TagChip,
   Text,
   TextInput,
+  ThemePreviewSurface,
   type TabItem,
 } from "../base";
-import { getTagTaxonomy, updateTagTaxonomy } from "../../api";
+import {
+  getTagTaxonomy,
+  listCharacters,
+  listPlaythroughs,
+  updateTagTaxonomy,
+} from "../../api";
 
 const PRESET_COLOR_SWATCHES = [
   "#f87171", // Red / Crimson
@@ -58,6 +71,11 @@ const PRESET_LIGHT_COLOR_SWATCHES = [
   "#475569", // Slate
 ];
 
+const TAXONOMY_SCOPE_TABS: TabItem<TaxonomyScope>[] = [
+  { id: "character", label: "Characters", icon: "Users" },
+  { id: "playthrough", label: "Playthroughs", icon: "BookOpen" },
+];
+
 type PreviewThemeMode = "both" | "dark" | "light";
 
 const PREVIEW_THEME_TABS: TabItem<PreviewThemeMode>[] = [
@@ -66,24 +84,46 @@ const PREVIEW_THEME_TABS: TabItem<PreviewThemeMode>[] = [
   { id: "light", label: "Light Theme" },
 ];
 
+const CUSTOM_HEX_OPTION = "__custom_hex__";
+
 export type TagTaxonomyPanelProps = {
+  /** Which built-in taxonomy tab to focus initially ("character" or "playthrough"). */
+  initialScope?: TaxonomyScope;
+  /** Incrementing request nonce so repeat deep-links reset the kept-mounted panel scope. */
+  scopeNonce?: number;
+  /** Optional pre-supplied character tags; when omitted, fetched automatically on mount. */
   allLibraryTags?: string[];
   currentConfig?: TagTaxonomyConfig | null;
   onConfigUpdated?: (config: TagTaxonomyConfig) => void;
 };
 
 export function TagTaxonomyPanel({
-  allLibraryTags = [],
+  initialScope = "character",
+  scopeNonce,
+  allLibraryTags,
   currentConfig,
   onConfigUpdated,
 }: TagTaxonomyPanelProps) {
+  const [scope, setScope] = useState<TaxonomyScope>(initialScope);
   const [config, setConfig] = useState<TagTaxonomyConfig>(() => {
     return currentConfig ?? { customCategories: [], tagOverrides: {} };
   });
 
+  const [fetchedCharacterTags, setFetchedCharacterTags] = useState<string[]>(
+    [],
+  );
+  const [fetchedPlaythroughTags, setFetchedPlaythroughTags] = useState<
+    string[]
+  >([]);
+
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-  const [previewInput, setPreviewInput] = useState("species:cat-girl");
+  const [status, setStatus] = useState<{
+    text: string;
+    tone: "ok" | "err";
+  } | null>(null);
+  const [previewInput, setPreviewInput] = useState(
+    initialScope === "playthrough" ? "theme:dark_fantasy" : "species:cat-girl",
+  );
   const [previewTheme, setPreviewTheme] = useState<PreviewThemeMode>("both");
 
   // Form state for creating/editing a custom category
@@ -96,7 +136,21 @@ export function TagTaxonomyPanel({
 
   // Form state for custom tag override
   const [overrideTag, setOverrideTag] = useState("");
-  const [overrideTarget, setOverrideTarget] = useState("");
+  const [overrideSelectValue, setOverrideSelectValue] = useState("");
+  const [overrideHex, setOverrideHex] = useState("#2dd4bf");
+
+  useEffect(() => {
+    setScope(initialScope);
+    if (initialScope === "playthrough") {
+      setPreviewInput((prev) =>
+        prev === "species:cat-girl" || !prev.trim() ? "theme:dark_fantasy" : prev,
+      );
+    } else {
+      setPreviewInput((prev) =>
+        prev === "theme:dark_fantasy" || !prev.trim() ? "species:cat-girl" : prev,
+      );
+    }
+  }, [initialScope, scopeNonce]);
 
   useEffect(() => {
     if (currentConfig) {
@@ -108,15 +162,59 @@ export function TagTaxonomyPanel({
     }
   }, [currentConfig]);
 
-  // Discover prefixes present in the library
-  const discoveredNamespaces = useMemo(() => {
-    return discoverLibraryNamespaces(allLibraryTags);
+  // Self-fetch library tags so namespace discovery works when rendered inside SettingsModal.
+  useEffect(() => {
+    let cancelled = false;
+    if (!allLibraryTags) {
+      void listCharacters()
+        .then((chars) => {
+          if (cancelled) return;
+          const tags: string[] = [];
+          for (const c of chars) {
+            for (const t of c.tags ?? []) {
+              if (t) tags.push(t);
+            }
+          }
+          setFetchedCharacterTags(tags);
+        })
+        .catch(() => {});
+    }
+
+    void listPlaythroughs({ page: 1, pageSize: 1 })
+      .then((res) => {
+        if (cancelled) return;
+        const tags: string[] = [];
+        for (const item of res.tagCounts ?? []) {
+          for (let i = 0; i < Math.max(1, item.count); i++) {
+            tags.push(item.tag);
+          }
+        }
+        setFetchedPlaythroughTags(tags);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, [allLibraryTags]);
 
-  // Check which discovered prefixes are not yet mapped to any built-in or custom category
+  const activeBuiltIns =
+    scope === "playthrough"
+      ? PLAYTHROUGH_BUILT_IN_CATEGORIES
+      : BUILT_IN_CATEGORIES;
+
+  const activeScopeTags = useMemo(() => {
+    if (scope === "playthrough") return fetchedPlaythroughTags;
+    return allLibraryTags ?? fetchedCharacterTags;
+  }, [scope, allLibraryTags, fetchedCharacterTags, fetchedPlaythroughTags]);
+
+  const discoveredNamespaces = useMemo(() => {
+    return discoverLibraryNamespaces(activeScopeTags);
+  }, [activeScopeTags]);
+
   const unmappedNamespaces = useMemo(() => {
     const allKnownPrefixes = new Set<string>();
-    for (const b of BUILT_IN_CATEGORIES) {
+    for (const b of activeBuiltIns) {
       for (const p of b.prefixes) {
         allKnownPrefixes.add(p.toLowerCase().replace(/:.*$/, ""));
       }
@@ -129,13 +227,65 @@ export function TagTaxonomyPanel({
     return discoveredNamespaces.filter(
       (d) => !allKnownPrefixes.has(d.prefix.toLowerCase()),
     );
-  }, [discoveredNamespaces, config.customCategories]);
+  }, [activeBuiltIns, discoveredNamespaces, config.customCategories]);
 
   const effectiveLightColor = useMemo(() => {
     return useAutoLightColor
       ? deriveLightColor(newCatColor)
       : newCatColorLight || deriveLightColor(newCatColor);
   }, [useAutoLightColor, newCatColor, newCatColorLight]);
+
+  const overrideOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string; description?: string }> =
+      [];
+    for (const c of config.customCategories) {
+      opts.push({
+        value: c.id,
+        label: `${c.label} (Custom)`,
+        description: c.prefixes.map((p) => `${p}:`).join(", "),
+      });
+    }
+    for (const b of activeBuiltIns) {
+      opts.push({
+        value: b.id,
+        label: b.label,
+        description:
+          b.prefixes.length > 0
+            ? b.prefixes.map((p) => (p.endsWith(":") ? p : `${p}:`)).join(", ")
+            : "Built-in category",
+      });
+    }
+    opts.push({
+      value: CUSTOM_HEX_OPTION,
+      label: "Custom Hex Color…",
+      description: "Assign an arbitrary hex color directly",
+    });
+    return opts;
+  }, [activeBuiltIns, config.customCategories]);
+
+  const categoryLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of BUILT_IN_CATEGORIES) map.set(b.id, b.label);
+    for (const b of PLAYTHROUGH_BUILT_IN_CATEGORIES) map.set(b.id, b.label);
+    for (const c of config.customCategories) map.set(c.id, c.label);
+    return map;
+  }, [config.customCategories]);
+
+  function handleScopeChange(nextScope: TaxonomyScope) {
+    setScope(nextScope);
+    setOverrideSelectValue("");
+    if (
+      nextScope === "playthrough" &&
+      (previewInput === "species:cat-girl" || !previewInput.trim())
+    ) {
+      setPreviewInput("theme:dark_fantasy");
+    } else if (
+      nextScope === "character" &&
+      (previewInput === "theme:dark_fantasy" || !previewInput.trim())
+    ) {
+      setPreviewInput("species:cat-girl");
+    }
+  }
 
   function handleAddOrUpdateCategory() {
     const label = newCatLabel.trim();
@@ -222,9 +372,14 @@ export function TagTaxonomyPanel({
     setNewCatColorLight(deriveLightColor(color));
   }
 
+  const resolvedOverrideTarget =
+    overrideSelectValue === CUSTOM_HEX_OPTION
+      ? overrideHex.trim()
+      : overrideSelectValue.trim();
+
   function handleAddTagOverride() {
-    const tag = overrideTag.trim().toLowerCase();
-    const target = overrideTarget.trim();
+    const tag = cleanTag(overrideTag);
+    const target = resolvedOverrideTarget;
     if (!tag || !target) return;
 
     setConfig((prev) => ({
@@ -236,7 +391,7 @@ export function TagTaxonomyPanel({
     }));
 
     setOverrideTag("");
-    setOverrideTarget("");
+    setOverrideSelectValue("");
   }
 
   function handleRemoveTagOverride(tag: string) {
@@ -253,19 +408,65 @@ export function TagTaxonomyPanel({
     try {
       const res = await updateTagTaxonomy(config);
       onConfigUpdated?.(res.tagTaxonomy);
-      setStatus("Taxonomy configuration saved successfully!");
+      setStatus({
+        text: "Taxonomy configuration saved successfully!",
+        tone: "ok",
+      });
       setTimeout(() => {
         setStatus(null);
       }, 3000);
     } catch (e) {
-      setStatus(e instanceof Error ? e.message : String(e));
+      setStatus({
+        text: e instanceof Error ? e.message : String(e),
+        tone: "err",
+      });
     } finally {
       setSaving(false);
     }
   }
 
+  const sampleTags =
+    scope === "playthrough"
+      ? [
+          previewInput || "theme:dark_fantasy",
+          "setting:academy",
+          "trope:slow_burn",
+          "faction:solar",
+          "sandbox",
+        ]
+      : [
+          previewInput || "species:cat-girl",
+          "nsfw",
+          "rating:sfw",
+          "copyright:cyberpunk",
+          "adventurer",
+        ];
+
   return (
     <Stack direction="column" align="stretch" gap="md">
+      {/* Scope Switcher */}
+      <Stack
+        direction="row"
+        align="center"
+        justify="between"
+        gap="sm"
+        wrap
+        fullWidth
+      >
+        <Tabs<TaxonomyScope>
+          tabs={TAXONOMY_SCOPE_TABS}
+          activeTab={scope}
+          onChange={handleScopeChange}
+          variant="segmented"
+          size="sm"
+          ariaLabel="Taxonomy library scope"
+        />
+        <Text size="xs" tone="muted">
+          Custom categories &amp; overrides apply across both Character and
+          Playthrough tags.
+        </Text>
+      </Stack>
+
       {/* Live Preview Card */}
       <Card variant="elevated" padding="sm">
         <Stack direction="column" align="stretch" gap="xs">
@@ -277,7 +478,8 @@ export function TagTaxonomyPanel({
             wrap
           >
             <Text as="strong" size="xs" weight="semibold" tone="secondary">
-              Live Tag Preview:
+              Live {scope === "playthrough" ? "Playthrough" : "Character"} Tag
+              Preview:
             </Text>
             <Tabs<PreviewThemeMode>
               tabs={PREVIEW_THEME_TABS}
@@ -291,85 +493,46 @@ export function TagTaxonomyPanel({
 
           <FormGrid cols={previewTheme === "both" ? 2 : 1} gap="xs">
             {(previewTheme === "both" || previewTheme === "dark") && (
-              <Card
-                variant="panel"
-                padding="xs"
-                data-theme="dark"
-                style={{
-                  background: "#0b0f19",
-                  borderColor: "#1e293b",
-                }}
-              >
-                <Stack direction="column" align="stretch" gap="xs">
-                  <Text
-                    as="span"
-                    variant="overline"
-                    style={{ color: "#94a3b8" }}
-                  >
-                    Dark Mode
-                  </Text>
-                  <Stack direction="row" align="center" gap="xs" wrap>
+              <ThemePreviewSurface theme="dark" label="Dark Mode">
+                <Stack direction="row" align="center" gap="xs" wrap>
+                  {sampleTags.map((tag, idx) => (
                     <TagChip
-                      tag={previewInput || "species:cat-girl"}
+                      key={`dark_${idx}_${tag}`}
+                      tag={tag}
+                      taxonomy={scope}
                       userConfig={config}
                       size="md"
                     />
-                    <TagChip tag="nsfw" userConfig={config} size="md" />
-                    <TagChip tag="rating:sfw" userConfig={config} size="md" />
-                    <TagChip
-                      tag="copyright:cyberpunk"
-                      userConfig={config}
-                      size="md"
-                    />
-                    <TagChip tag="adventurer" userConfig={config} size="md" />
-                  </Stack>
+                  ))}
                 </Stack>
-              </Card>
+              </ThemePreviewSurface>
             )}
 
             {(previewTheme === "both" || previewTheme === "light") && (
-              <Card
-                variant="panel"
-                padding="xs"
-                data-theme="light"
-                data-theme-preview="light"
-                style={{
-                  background: "#f8fafc",
-                  borderColor: "#cbd5e1",
-                }}
-              >
-                <Stack direction="column" align="stretch" gap="xs">
-                  <Text
-                    as="span"
-                    variant="overline"
-                    style={{ color: "#475569" }}
-                  >
-                    Light Mode
-                  </Text>
-                  <Stack direction="row" align="center" gap="xs" wrap>
+              <ThemePreviewSurface theme="light" label="Light Mode">
+                <Stack direction="row" align="center" gap="xs" wrap>
+                  {sampleTags.map((tag, idx) => (
                     <TagChip
-                      tag={previewInput || "species:cat-girl"}
+                      key={`light_${idx}_${tag}`}
+                      tag={tag}
+                      taxonomy={scope}
                       userConfig={config}
                       size="md"
                     />
-                    <TagChip tag="nsfw" userConfig={config} size="md" />
-                    <TagChip tag="rating:sfw" userConfig={config} size="md" />
-                    <TagChip
-                      tag="copyright:cyberpunk"
-                      userConfig={config}
-                      size="md"
-                    />
-                    <TagChip tag="adventurer" userConfig={config} size="md" />
-                  </Stack>
+                  ))}
                 </Stack>
-              </Card>
+              </ThemePreviewSurface>
             )}
           </FormGrid>
 
           <TextInput
             size="sm"
             fullWidth
-            placeholder="Type any tag to test (e.g. species:dragon, faction:solar)..."
+            placeholder={
+              scope === "playthrough"
+                ? "Type any story tag to test (e.g. theme:horror, faction:solar)…"
+                : "Type any character tag to test (e.g. species:dragon, faction:solar)…"
+            }
             value={previewInput}
             onChange={(e) => setPreviewInput(e.target.value)}
             aria-label="Test tag input"
@@ -382,7 +545,8 @@ export function TagTaxonomyPanel({
         <StatusMessage variant="banner" tone="neutral" icon="Sparkles">
           <Stack direction="column" align="start" gap="xs">
             <Text as="strong" size="xs" weight="semibold">
-              Discovered prefixes in your library without a custom category:
+              Discovered {scope === "playthrough" ? "playthrough" : "character"}{" "}
+              prefixes without a custom category:
             </Text>
             <Stack direction="row" align="center" gap="xs" wrap>
               {unmappedNamespaces.map((d) => (
@@ -392,7 +556,7 @@ export function TagTaxonomyPanel({
                   variant="outline"
                   size="xs"
                   onClick={() => handleQuickAddNamespace(d.prefix)}
-                  title={`Create a category for "${d.prefix}:" (${d.count} characters use this)`}
+                  title={`Create a category for "${d.prefix}:" (${d.count} uses)`}
                 >
                   + {d.prefix}: ({d.count})
                 </Button>
@@ -408,45 +572,26 @@ export function TagTaxonomyPanel({
           <Header
             variant="section"
             icon="Layers"
-            title="Built-in Categories"
+            title={
+              scope === "playthrough"
+                ? "Built-in Playthrough Categories"
+                : "Built-in Character Categories"
+            }
           />
           <FormGrid cols={3} gap="xs">
-            {BUILT_IN_CATEGORIES.map((cat) => (
+            {activeBuiltIns.map((cat) => (
               <Card
                 key={cat.id}
                 variant="panel"
                 padding="xs"
-                style={{ borderLeft: "3px solid var(--text-muted)" }}
+                className="base-category-card--builtin"
               >
                 <Stack direction="column" align="stretch" gap="2xs">
                   <Stack direction="row" align="center" gap="xs">
-                    <Stack
-                      direction="row"
-                      align="center"
-                      gap="2xs"
-                      title={`Dark: ${cat.color} | Light: ${cat.colorLight || cat.color}`}
-                    >
-                      <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: "50%",
-                          backgroundColor: cat.color,
-                          border: "1px solid rgba(0, 0, 0, 0.25)",
-                          flexShrink: 0,
-                        }}
-                      />
-                      <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: "50%",
-                          backgroundColor: cat.colorLight || cat.color,
-                          border: "1px solid rgba(255, 255, 255, 0.35)",
-                          flexShrink: 0,
-                        }}
-                      />
-                    </Stack>
+                    <ColorSwatchPair
+                      darkColor={cat.color}
+                      lightColor={cat.colorLight}
+                    />
                     <Text
                       as="strong"
                       size="xs"
@@ -463,44 +608,19 @@ export function TagTaxonomyPanel({
 
                   <Stack direction="row" align="center" gap="2xs" wrap>
                     {cat.prefixes.map((p) => (
-                      <Badge
-                        key={p}
-                        variant="outline"
-                        size="xs"
-                        style={{
-                          borderColor: `${cat.color}66`,
-                          color: cat.color,
-                          fontFamily: "var(--font-mono, monospace)",
-                        }}
-                      >
+                      <SwatchBadge key={p} color={cat.color}>
                         {p.endsWith(":") ? p : `${p}:`}
-                      </Badge>
+                      </SwatchBadge>
                     ))}
                     {cat.id === "rating_nsfw" && (
-                      <Badge
-                        variant="outline"
-                        size="xs"
-                        style={{
-                          borderColor: `${cat.color}66`,
-                          color: cat.color,
-                          fontFamily: "var(--font-mono, monospace)",
-                        }}
-                      >
+                      <SwatchBadge color={cat.color}>
                         nsfw, explicit, lewd, 18+ (values)
-                      </Badge>
+                      </SwatchBadge>
                     )}
                     {cat.id === "rating_sfw" && (
-                      <Badge
-                        variant="outline"
-                        size="xs"
-                        style={{
-                          borderColor: `${cat.color}66`,
-                          color: cat.color,
-                          fontFamily: "var(--font-mono, monospace)",
-                        }}
-                      >
+                      <SwatchBadge color={cat.color}>
                         sfw, safe, general (values)
-                      </Badge>
+                      </SwatchBadge>
                     )}
                     {cat.prefixes.length === 0 ? (
                       <Badge variant="neutral" size="xs">
@@ -527,17 +647,13 @@ export function TagTaxonomyPanel({
           {config.customCategories.length > 0 ? (
             <FormGrid cols={3} gap="xs">
               {config.customCategories.map((cat) => {
-                const derivedLight = deriveLightColor(cat.color);
-                const lightColor = cat.colorLight || derivedLight;
+                const lightColor = cat.colorLight || deriveLightColor(cat.color);
                 return (
                   <Card
                     key={cat.id}
                     variant="panel"
                     padding="xs"
-                    style={{
-                      borderLeft:
-                        "3px solid var(--accent-highlight, var(--accent-base))",
-                    }}
+                    className="base-category-card--custom"
                   >
                     <Stack direction="column" align="stretch" gap="xs">
                       <Stack
@@ -547,33 +663,10 @@ export function TagTaxonomyPanel({
                         gap="xs"
                       >
                         <Stack direction="row" align="center" gap="xs">
-                          <Stack
-                            direction="row"
-                            align="center"
-                            gap="2xs"
-                            title={`Dark: ${cat.color} | Light: ${lightColor}`}
-                          >
-                            <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: "50%",
-                                backgroundColor: cat.color,
-                                border: "1px solid rgba(0, 0, 0, 0.25)",
-                                flexShrink: 0,
-                              }}
-                            />
-                            <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: "50%",
-                                backgroundColor: lightColor,
-                                border: "1px solid rgba(255, 255, 255, 0.35)",
-                                flexShrink: 0,
-                              }}
-                            />
-                          </Stack>
+                          <ColorSwatchPair
+                            darkColor={cat.color}
+                            lightColor={lightColor}
+                          />
                           <Text
                             as="strong"
                             size="xs"
@@ -609,18 +702,9 @@ export function TagTaxonomyPanel({
 
                       <Stack direction="row" align="center" gap="2xs" wrap>
                         {cat.prefixes.map((p) => (
-                          <Badge
-                            key={p}
-                            variant="outline"
-                            size="xs"
-                            style={{
-                              borderColor: `${cat.color}66`,
-                              color: cat.color,
-                              fontFamily: "var(--font-mono, monospace)",
-                            }}
-                          >
+                          <SwatchBadge key={p} color={cat.color}>
                             {p}:
-                          </Badge>
+                          </SwatchBadge>
                         ))}
                       </Stack>
                     </Stack>
@@ -670,58 +754,18 @@ export function TagTaxonomyPanel({
                   <Text as="span" size="xs" weight="medium" tone="secondary">
                     Dark Theme Color
                   </Text>
-                  <Stack direction="row" align="center" gap="xs" wrap>
-                    <input
-                      type="color"
-                      value={newCatColor}
-                      onChange={(e) => {
-                        setNewCatColor(e.target.value);
-                        if (useAutoLightColor) {
-                          setNewCatColorLight(deriveLightColor(e.target.value));
-                        }
-                      }}
-                      title="Dark theme base color"
-                      style={{
-                        width: 28,
-                        height: 28,
-                        padding: 0,
-                        border: "1px solid var(--border-light)",
-                        borderRadius: 6,
-                        cursor: "pointer",
-                        background: "transparent",
-                      }}
-                    />
-                    <Stack direction="row" align="center" gap="2xs" wrap>
-                      {PRESET_COLOR_SWATCHES.slice(0, 7).map((swatch) => (
-                        <button
-                          key={swatch}
-                          type="button"
-                          className="base-btn"
-                          style={{
-                            width: 18,
-                            height: 18,
-                            minHeight: 18,
-                            padding: 0,
-                            borderRadius: "50%",
-                            backgroundColor: swatch,
-                            border: "1px solid var(--border-light)",
-                            boxShadow:
-                              newCatColor === swatch
-                                ? "0 0 0 2px var(--text-primary)"
-                                : undefined,
-                          }}
-                          onClick={() => {
-                            setNewCatColor(swatch);
-                            if (useAutoLightColor) {
-                              setNewCatColorLight(deriveLightColor(swatch));
-                            }
-                          }}
-                          title={swatch}
-                          aria-label={`Select dark color ${swatch}`}
-                        />
-                      ))}
-                    </Stack>
-                  </Stack>
+                  <ColorSwatchPicker
+                    value={newCatColor}
+                    presets={PRESET_COLOR_SWATCHES.slice(0, 7)}
+                    inputTitle="Dark theme base color"
+                    presetAriaPrefix="Select dark color"
+                    onChange={(hex) => {
+                      setNewCatColor(hex);
+                      if (useAutoLightColor) {
+                        setNewCatColorLight(deriveLightColor(hex));
+                      }
+                    }}
+                  />
                 </Stack>
 
                 <Stack direction="column" align="stretch" gap="2xs">
@@ -747,58 +791,20 @@ export function TagTaxonomyPanel({
                       }}
                     />
                   </Stack>
-                  <Stack direction="row" align="center" gap="xs" wrap>
-                    <input
-                      type="color"
-                      value={effectiveLightColor}
-                      onChange={(e) => {
-                        setUseAutoLightColor(false);
-                        setNewCatColorLight(e.target.value);
-                      }}
-                      title={
-                        useAutoLightColor
-                          ? "Auto-derived from dark color"
-                          : "Custom light theme color"
-                      }
-                      style={{
-                        width: 28,
-                        height: 28,
-                        padding: 0,
-                        border: "1px solid var(--border-light)",
-                        borderRadius: 6,
-                        cursor: "pointer",
-                        background: "transparent",
-                      }}
-                    />
-                    <Stack direction="row" align="center" gap="2xs" wrap>
-                      {PRESET_LIGHT_COLOR_SWATCHES.slice(0, 7).map((swatch) => (
-                        <button
-                          key={swatch}
-                          type="button"
-                          className="base-btn"
-                          style={{
-                            width: 18,
-                            height: 18,
-                            minHeight: 18,
-                            padding: 0,
-                            borderRadius: "50%",
-                            backgroundColor: swatch,
-                            border: "1px solid var(--border-light)",
-                            boxShadow:
-                              effectiveLightColor === swatch
-                                ? "0 0 0 2px var(--text-primary)"
-                                : undefined,
-                          }}
-                          onClick={() => {
-                            setUseAutoLightColor(false);
-                            setNewCatColorLight(swatch);
-                          }}
-                          title={swatch}
-                          aria-label={`Select light color ${swatch}`}
-                        />
-                      ))}
-                    </Stack>
-                  </Stack>
+                  <ColorSwatchPicker
+                    value={effectiveLightColor}
+                    presets={PRESET_LIGHT_COLOR_SWATCHES.slice(0, 7)}
+                    inputTitle={
+                      useAutoLightColor
+                        ? "Auto-derived from dark color"
+                        : "Custom light theme color"
+                    }
+                    presetAriaPrefix="Select light color"
+                    onChange={(hex) => {
+                      setUseAutoLightColor(false);
+                      setNewCatColorLight(hex);
+                    }}
+                  />
                 </Stack>
               </FormGrid>
 
@@ -843,7 +849,7 @@ export function TagTaxonomyPanel({
             variant="section"
             icon="Bookmark"
             title="Specific Tag Overrides"
-            subtitle="Map individual standalone tags directly to a specific category ID or Hex color."
+            subtitle="Map individual standalone tags directly to a specific category or Hex color."
           />
 
           {Object.keys(config.tagOverrides).length > 0 ? (
@@ -857,9 +863,13 @@ export function TagTaxonomyPanel({
                     <Text as="span" size="xs" tone="muted">
                       →
                     </Text>
-                    <Text as="span" size="xs" tone="primary">
-                      {target}
-                    </Text>
+                    {target.startsWith("#") ? (
+                      <SwatchBadge color={target}>{target}</SwatchBadge>
+                    ) : (
+                      <Text as="span" size="xs" tone="primary">
+                        {categoryLabelById.get(target) ?? target}
+                      </Text>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -891,20 +901,30 @@ export function TagTaxonomyPanel({
               onChange={(e) => setOverrideTag(e.target.value)}
               aria-label="Override tag name"
             />
-            <TextInput
+            <SimpleSelect
               size="sm"
               fullWidth
-              placeholder="Category (e.g. rating_nsfw) or Hex (#ff0077)…"
-              value={overrideTarget}
-              onChange={(e) => setOverrideTarget(e.target.value)}
-              aria-label="Override target category or hex"
+              value={overrideSelectValue}
+              onChange={setOverrideSelectValue}
+              options={overrideOptions}
+              placeholder="Choose category or custom hex…"
+              aria-label="Override target category"
             />
+            {overrideSelectValue === CUSTOM_HEX_OPTION ? (
+              <TextInput
+                size="sm"
+                placeholder="#ff0077"
+                value={overrideHex}
+                onChange={(e) => setOverrideHex(e.target.value)}
+                aria-label="Custom override hex color"
+              />
+            ) : null}
             <Button
               type="button"
               variant="secondary"
               size="sm"
               onClick={handleAddTagOverride}
-              disabled={!overrideTag.trim() || !overrideTarget.trim()}
+              disabled={!overrideTag.trim() || !resolvedOverrideTarget}
             >
               Add Override
             </Button>
@@ -916,8 +936,8 @@ export function TagTaxonomyPanel({
 
       <Stack direction="row" align="center" justify="between" gap="sm" wrap>
         {status ? (
-          <StatusMessage variant="inline" tone="ok">
-            {status}
+          <StatusMessage variant="inline" tone={status.tone}>
+            {status.text}
           </StatusMessage>
         ) : (
           <span />
@@ -934,60 +954,5 @@ export function TagTaxonomyPanel({
         </Button>
       </Stack>
     </Stack>
-  );
-}
-
-export type TagTaxonomyModalProps = {
-  open: boolean;
-  onClose: () => void;
-  allLibraryTags: string[];
-  currentConfig: TagTaxonomyConfig | null;
-  onConfigUpdated: (config: TagTaxonomyConfig) => void;
-};
-
-export function TagTaxonomyModal({
-  open,
-  onClose,
-  allLibraryTags,
-  currentConfig,
-  onConfigUpdated,
-}: TagTaxonomyModalProps) {
-  return (
-    <Modal open={open} onClose={onClose} size="lg" fullScreenMobile>
-      <Header
-        variant="modal"
-        icon="Tag"
-        title="Tag Taxonomy & Color Settings"
-        subtitle="Customize category namespaces (e.g. species:, copyright:), colors, and tag rules."
-        bordered
-        actions={
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            iconOnly
-            leftIcon="X"
-            onClick={onClose}
-            title="Close"
-            aria-label="Close"
-          />
-        }
-      />
-
-      <Modal.Body>
-        <Modal.Content>
-          <TagTaxonomyPanel
-            allLibraryTags={allLibraryTags}
-            currentConfig={currentConfig}
-            onConfigUpdated={(cfg) => {
-              onConfigUpdated(cfg);
-              setTimeout(() => {
-                onClose();
-              }, 400);
-            }}
-          />
-        </Modal.Content>
-      </Modal.Body>
-    </Modal>
   );
 }

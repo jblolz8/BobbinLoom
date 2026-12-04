@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Playthrough } from "../../../schemas";
-import { getPlaythrough, type Persona } from "../../api";
+import type { TaxonomyScope } from "../../../engine/tagTaxonomy";
+import { getPlaythrough, type Persona, type SettingsTab } from "../../api";
 import { PageShell, StatusMessage } from "../base";
 import { PlaythroughLibrary } from "../library/PlaythroughLibrary";
 import { CharacterLibrary } from "../library/CharacterLibrary";
@@ -19,7 +20,10 @@ export type HomeViewProps = {
   activeTab: HomeTab;
   onOpenPlaythrough: (playthrough: Playthrough) => void;
   onNewPlaythrough: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (
+    tab?: SettingsTab,
+    options?: { taxonomyScope?: TaxonomyScope },
+  ) => void;
   onPersonasChanged: (personas: Persona[]) => void;
 };
 
@@ -27,6 +31,7 @@ export function HomeView({
   activeTab,
   onOpenPlaythrough,
   onNewPlaythrough,
+  onOpenSettings,
   onPersonasChanged,
 }: HomeViewProps) {
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +58,12 @@ export function HomeView({
 
       {activeTab === "characters" ? (
         <PageShell.Section>
-          <CharacterLibrary variant="page" />
+          <CharacterLibrary
+            variant="page"
+            onOpenTagSettings={() =>
+              onOpenSettings("tags", { taxonomyScope: "character" })
+            }
+          />
         </PageShell.Section>
       ) : activeTab === "lorebooks" ? (
         <PageShell.Section>
@@ -78,6 +88,9 @@ export function HomeView({
               void openPlaythrough(id);
             }}
             onNewPlaythrough={onNewPlaythrough}
+            onOpenTagSettings={() =>
+              onOpenSettings("tags", { taxonomyScope: "playthrough" })
+            }
             onError={setError}
           />
         </PageShell.Section>

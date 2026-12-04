@@ -19,7 +19,7 @@ An image is generated **per assistant message**. Two connections are involved an
 - a **text connection** writes the image prompt (this is the connection's own `/chat/completions` call, a *side call* — see below), and
 - an **image connection** renders the image (its `apiStyle` picks the dialect, see below).
 
-Only assistant messages can carry images (`images attach to assistant messages only`). Generated images are stored as content-addressed files under `data/images/` and referenced from the message, so the playthrough record only carries file names and metadata — never the bytes.
+Only assistant messages can carry images (`images attach to assistant messages only`). Generated images are stored as content-addressed files under `data/playthroughs/<id>/images/<sha256>.<ext>` (with read-through fallback to legacy `data/images/`) and referenced from the message, so the playthrough record only carries file names and metadata — never the bytes.
 
 Nothing about image generation runs during a turn. The prompt call is not part of the turn message array and does not touch the turn counter, snapshots, world state, or the token meter. See [`prompt-architecture.md`](prompt-architecture.md) → *Side calls*.
 
@@ -503,7 +503,7 @@ One seam remains worth knowing: the prompt-writing side call composes the model'
 
 ## Storage and the orphan sweep
 
-Bytes are **content-addressed** at `data/images/<sha256>.<png|jpg|webp>` — the SHA-256 of the bytes, with the extension derived from the sniffed MIME type (unknown → `png`). Identical bytes are one file on disk: a re-roll that reproduces the same image, or a branch that copies a message reference, shares the file instead of copying megabytes. `data/images/` is **gitignored** (`.gitignore`: `# Generated images — content-addressed, adult content, never commit.`).
+Bytes are **content-addressed** at `data/playthroughs/<id>/images/<sha256>.<png|jpg|webp>` (falling back to legacy `data/images/` when reading pre-migration playthroughs) — the SHA-256 of the bytes, with the extension derived from the sniffed MIME type (unknown → `png`). Identical bytes inside a playthrough are stored once on disk: a re-roll that reproduces the same image shares the file instead of duplicating megabytes, and bundling a playthrough into a `.blplay.zip` archive automatically packages its referenced images alongside it. Generated image directories are **gitignored** (`data/images/` and `data/playthroughs/`).
 
 A message reference is a `MessageImage`:
 
@@ -540,7 +540,7 @@ Because bytes are *shared*, never owned, deletion cannot be unlink-on-delete. In
 | One image ref removed (`DELETE …/images/:file`) | `src/server/routes/images.ts` | Runs unguarded inside the handler |
 | Manual (`POST /api/settings/images/sweep`) | `src/server/routes/images.ts` | **Reported** — answers `{ "removed": <count> }`, or 500 |
 
-The truncate sweep runs **after** the record is persisted, deliberately: the truncated messages took their image refs with them, so sweeping before the write would delete files the on-disk record still points at. The manual endpoint is the user asking for a sweep, so a failure is reported instead of swallowed; no UI control calls it today (it is an API/Debug-level endpoint).
+The truncate sweep runs **after** the record is persisted, deliberately: the truncated messages took their image refs with them, so sweeping before the write would delete files the on-disk record still points at. The manual endpoint (`POST /api/settings/images/sweep`) is surfaced in **Settings → Files & Storage** so users can reclaim orphaned image files on demand, and reports failures directly instead of swallowing them.
 
 `DELETE …/images/:file` is idempotent: removing a ref that is already gone still returns `{ "playthrough": … }`, and the sweep only runs when a ref actually matched.
 

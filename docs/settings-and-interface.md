@@ -15,11 +15,11 @@ first visit so switching tabs never discards an in-progress draft.
 | **Providers** | *Text Providers*, *Image Providers*, and *Provider Overrides* (per-workflow connection routing) |
 | **Prompts** | The Working Prompt Config's unified turn timeline (with SillyTavern preset import), character-sheet format, and image prompt block |
 | **Regex** | Global and Preset Regex Scripts (Prompt-Only & Display-Only), SillyTavern regex suite JSON import/export, and a live test sandbox |
-| **Tags & Taxonomy** | The tag categories and colours the character library uses |
+| **Tags & Taxonomy** | Shared custom tag categories, colors, and tag overrides with **Characters** and **Playthroughs** built-in reference tabs, live dual-theme previews, and automatic library namespace discovery (reachable directly from any `TagSidebar` gear button) |
 | **Chat** | The switches and auto-scroll behaviour that control what the chat displays and how turns run |
-| **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, and narrow-screen panel swipe |
+| **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, card display density, and narrow-screen panel swipe |
 | **Appearance** | Theme mode, 5 paired Dark ↔ Light Theme Presets, live theme & typography preview, and the active token showcase |
-| **Files & Storage** | Data directory overview and local storage management |
+| **Files & Storage** | Default card export format (WebP / PNG / JSON), data directory breakdown, and manual orphaned image sweep |
 
 ## Chat
 
@@ -162,5 +162,6 @@ A few patterns are consistent across every surface:
   in the save/load list; the same pager component drives every paginated list
 - **Compact controls are real controls** — inline remove buttons, tag chips and menu triggers
   keep their hitbox and support keyboard activation
-- **Tag and category colours** come from the taxonomy, so a tag looks the same in the library,
-  the picker and the filter row
+- **Tag and category colours** come from the shared taxonomy, so custom categories and overrides
+  apply live across the Character Library, Playthrough Shelf, Cast Picker, and Scene Overview
+  immediately after saving in **Settings → Tags & Taxonomy**

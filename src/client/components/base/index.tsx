@@ -7,6 +7,7 @@ export * from "./CharacterAvatar/CharacterAvatar";
 export * from "./Checkbox/Checkbox";
 export * from "./CheckboxRow/CheckboxRow";
 export * from "./CodeBlock/CodeBlock";
+export * from "./ColorSwatch/ColorSwatch";
 export * from "./CoverArt/CoverArt";
 export * from "./Dialog/Dialog";
 export * from "./DropdownMenu/DropdownMenu";

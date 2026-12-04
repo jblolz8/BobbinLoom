@@ -114,6 +114,10 @@ const SHELF_KEYS = {
   sortDir: "bobbinloom_playthrough_sort_dir",
 } as const;
 
+const PERSONA_KEYS = {
+  viewMode: "persona_library_view_mode",
+} as const;
+
 /** A page size stored as-is: a number, the `"all"` sentinel, or the legacy numeric sentinel (1000)
  *  that meant the same thing. Anything else is left on the device rather than written as junk. */
 const asPageSize = (raw: string) => {
@@ -312,6 +316,12 @@ export const ADOPTION_SOURCES: readonly LocalAdoptionSource[] = [
     group: "library",
     leaf: "playthroughSortDir",
     parse: oneOf(["asc", "desc"]),
+  },
+  {
+    key: PERSONA_KEYS.viewMode,
+    group: "library",
+    leaf: "personaViewMode",
+    parse: oneOf(["portrait", "list", "grid"]),
   },
   {
     key: PAGE_SIZE_KEYS.library,

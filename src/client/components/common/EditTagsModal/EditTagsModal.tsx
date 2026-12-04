@@ -137,7 +137,7 @@ export function EditTagsModal({
   const normalizeList = useCallback(
     (tags: string[]): string[] =>
       taxonomy === "playthrough"
-        ? sortPlaythroughTags(tags)
+        ? sortPlaythroughTags(tags, userConfig)
         : sortTags(tags, userConfig),
     [taxonomy, userConfig],
   );

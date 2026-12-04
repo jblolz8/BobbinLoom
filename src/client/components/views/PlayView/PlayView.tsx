@@ -121,6 +121,7 @@ export type PlayViewProps = {
   handleDismissFailedNotice?: () => void;
   openPersonaManager: () => void;
   openCharacterManager: (editingId?: string) => void;
+  onOpenTagSettings?: () => void;
   handlePersonasChanged: (refreshed: Persona[]) => void;
   handleStartNewWithSameScenario: (
     scenarioDescription: string,
@@ -242,6 +243,7 @@ export function PlayView(props: PlayViewProps) {
     handleDismissNotice,
     handleDismissFailedNotice,
     openCharacterManager,
+    onOpenTagSettings,
     handleStartNewWithSameScenario,
     isMobile,
     mobileTab,
@@ -543,6 +545,14 @@ export function PlayView(props: PlayViewProps) {
         onClose={() => setSaveLoadOpen(false)}
         onCurrentDeleted={handleCurrentDeleted}
         onCurrentRenamed={setPlaythrough}
+        onOpenTagSettings={
+          onOpenTagSettings
+            ? () => {
+                setSaveLoadOpen(false);
+                onOpenTagSettings();
+              }
+            : undefined
+        }
         onError={setError}
       />
 

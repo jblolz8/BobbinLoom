@@ -678,6 +678,10 @@ export const ViewPreferencesSchema = z.object({
       characterShowAllTags: z.boolean().optional(),
       characterConvertImmediately: z.boolean().optional(),
       characterConvertProviderId: z.string().optional(),
+      /** The persona library's layout and sort order. */
+      personaViewMode: z.enum(["portrait", "list", "grid"]).optional(),
+      personaSortBy: z.enum(["default", "name"]).optional(),
+      personaSortDir: z.enum(["asc", "desc"]).optional(),
     })
     .optional(),
   /** How many rows each list shows, one leaf per pager. Deliberately NOT inside `library`: three of the

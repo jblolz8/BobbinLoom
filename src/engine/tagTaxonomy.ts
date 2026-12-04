@@ -9,6 +9,8 @@ import { hexToHsl, hexToRgba, hslToHex } from "./colorContrast";
 
 export { hexToHsl, hexToRgba, hslToHex };
 
+export type TaxonomyScope = "character" | "playthrough";
+
 export interface TagColors {
   text: string;
   bg: string;
@@ -386,54 +388,13 @@ export function resolveTagStyle(
   }
 
   // 1. Check user tag overrides first
-  if (userConfig?.tagOverrides && userConfig.tagOverrides[norm]) {
-    const override = userConfig.tagOverrides[norm];
-    const colonIdx = norm.indexOf(":");
-    const namespace = colonIdx > 0 ? norm.slice(0, colonIdx) : undefined;
-    const value = colonIdx > 0 ? norm.slice(colonIdx + 1) : norm;
-
-    // Can be a categoryId or a hex color
-    if (override.startsWith("#")) {
-      const darkColors = deriveTagColors(override, false);
-      const lightHex = deriveLightColor(override);
-      const lightColors = deriveTagColors(lightHex, true);
-      return makeTagStyle(
-        value,
-        "custom_override",
-        "Custom",
-        darkColors,
-        lightColors,
-        namespace,
-      );
-    }
-
-    // Match an existing category
-    const cat =
-      userConfig.customCategories?.find((c) => c.id === override) ??
-      BUILT_IN_CATEGORIES.find((c) => c.id === override);
-    if (cat) {
-      let darkColors: TagColors;
-      let lightColors: TagColors;
-      if ("colorsLight" in cat && cat.colorsLight) {
-        darkColors = (cat as TagCategoryDefinition).colors;
-        lightColors = (cat as TagCategoryDefinition).colorsLight;
-      } else {
-        const customCat = cat as CustomCategoryConfig;
-        darkColors = deriveTagColors(customCat.color, false);
-        const lightHex =
-          customCat.colorLight || deriveLightColor(customCat.color);
-        lightColors = deriveTagColors(lightHex, true);
-      }
-      return makeTagStyle(
-        value,
-        cat.id,
-        cat.label,
-        darkColors,
-        lightColors,
-        namespace,
-      );
-    }
-  }
+  const overridden = resolveTaxonomyOverride(
+    norm,
+    userConfig,
+    BUILT_IN_CATEGORIES,
+    isLight,
+  );
+  if (overridden) return overridden;
 
   // 2. Rating tags (namespaced "rating:*" or standalone well-known ratings)
   if (norm.startsWith("rating:")) {
@@ -581,16 +542,143 @@ export interface GroupedTagCategory {
 }
 
 /**
- * Group a list of tag counts by category for the library sidebar or filter modals.
+ * Shared override lookup used by both character and playthrough tag resolvers.
  */
-export function groupTagsByCategory(
+export function resolveTaxonomyOverride(
+  norm: string,
+  userConfig: TagTaxonomyConfig | null | undefined,
+  builtIns: readonly TagCategoryDefinition[],
+  isLight: boolean,
+): TagStyle | null {
+  const overrides = userConfig?.tagOverrides;
+  if (!overrides || !Object.hasOwn(overrides, norm)) return null;
+  const override = overrides[norm];
+  if (typeof override !== "string" || !override) return null;
+
+  const colonIdx = norm.indexOf(":");
+  const namespace = colonIdx > 0 ? norm.slice(0, colonIdx) : undefined;
+  const value = colonIdx > 0 ? norm.slice(colonIdx + 1) : norm;
+
+  const makeStyle = (
+    categoryId: string,
+    categoryLabel: string,
+    colorsDark: TagColors,
+    colorsLight: TagColors,
+  ): TagStyle => ({
+    raw: norm,
+    namespace,
+    value,
+    displayLabel: norm,
+    categoryId,
+    categoryLabel,
+    colors: isLight ? colorsLight : colorsDark,
+    colorsLight,
+    colorsDark,
+  });
+
+  if (override.startsWith("#")) {
+    const darkColors = deriveTagColors(override, false);
+    const lightColors = deriveTagColors(deriveLightColor(override), true);
+    return makeStyle("custom_override", "Custom", darkColors, lightColors);
+  }
+
+  const customCat = userConfig?.customCategories?.find((c) => c.id === override);
+  if (customCat) {
+    const darkColors = deriveTagColors(customCat.color, false);
+    const lightHex = customCat.colorLight || deriveLightColor(customCat.color);
+    const lightColors = deriveTagColors(lightHex, true);
+    return makeStyle(customCat.id, customCat.label, darkColors, lightColors);
+  }
+
+  const builtInCat = builtIns.find((c) => c.id === override);
+  if (builtInCat) {
+    return makeStyle(
+      builtInCat.id,
+      builtInCat.label,
+      builtInCat.colors,
+      builtInCat.colorsLight,
+    );
+  }
+
+  return null;
+}
+
+/**
+ * Shared `prefix:value` resolver (custom categories -> built-ins -> stable dynamic namespace).
+ */
+export function resolveNamespacedCategory(
+  norm: string,
+  prefix: string,
+  value: string,
+  userConfig: TagTaxonomyConfig | null | undefined,
+  builtIns: readonly TagCategoryDefinition[],
+  isLight: boolean,
+): TagStyle {
+  const makeStyle = (
+    categoryId: string,
+    categoryLabel: string,
+    colorsDark: TagColors,
+    colorsLight: TagColors,
+  ): TagStyle => ({
+    raw: norm,
+    namespace: prefix,
+    value,
+    displayLabel: norm,
+    categoryId,
+    categoryLabel,
+    colors: isLight ? colorsLight : colorsDark,
+    colorsLight,
+    colorsDark,
+  });
+
+  if (userConfig?.customCategories) {
+    for (const custom of userConfig.customCategories) {
+      if (custom.prefixes.map((p) => p.toLowerCase()).includes(prefix)) {
+        const darkColors = deriveTagColors(custom.color, false);
+        const lightHex = custom.colorLight || deriveLightColor(custom.color);
+        const lightColors = deriveTagColors(lightHex, true);
+        return makeStyle(custom.id, custom.label, darkColors, lightColors);
+      }
+    }
+  }
+
+  for (const builtIn of builtIns) {
+    if (builtIn.prefixes.map((p) => p.toLowerCase()).includes(prefix)) {
+      return makeStyle(
+        builtIn.id,
+        builtIn.label,
+        builtIn.colors,
+        builtIn.colorsLight,
+      );
+    }
+  }
+
+  const darkHex = generateStableColor(prefix, false);
+  const lightHex = generateStableColor(prefix, true);
+  return makeStyle(
+    `ns_${prefix}`,
+    prefix.charAt(0).toUpperCase() + prefix.slice(1),
+    deriveTagColors(darkHex, false),
+    deriveTagColors(lightHex, true),
+  );
+}
+
+/**
+ * Shared grouping engine parameterized by built-in categories, resolver, and custom category base order.
+ */
+export function groupTagsWithCategories(
   tagCounts: Array<{ tag: string; count: number }>,
+  builtIns: readonly TagCategoryDefinition[],
+  resolveStyle: (
+    tag: string,
+    userConfig?: TagTaxonomyConfig | null,
+  ) => TagStyle,
   userConfig?: TagTaxonomyConfig | null,
+  customBaseOrder = 100,
 ): GroupedTagCategory[] {
   const map = new Map<string, GroupedTagCategory>();
 
-  // Initialize with built-in categories
-  for (const cat of BUILT_IN_CATEGORIES) {
+  for (const cat of builtIns) {
     map.set(cat.id, {
       id: cat.id,
       label: cat.label,
@@ -603,7 +691,6 @@ export function groupTagsByCategory(
     });
   }
 
-  // Initialize with user custom categories
   if (userConfig?.customCategories) {
     for (let i = 0; i < userConfig.customCategories.length; i++) {
       const custom = userConfig.customCategories[i];
@@ -615,15 +702,14 @@ export function groupTagsByCategory(
         colorLight: lightHex,
         colors: deriveTagColors(custom.color, false),
         colorsLight: deriveTagColors(lightHex, true),
-        order: 100 + i,
+        order: customBaseOrder + i,
         tags: [],
       });
     }
   }
 
-  // Group tags
   for (const item of tagCounts) {
-    const style = resolveTagStyle(item.tag, userConfig);
+    const style = resolveStyle(item.tag, userConfig);
     let group = map.get(style.categoryId);
     if (!group) {
       const darkColor = style.colorsDark?.text || style.colors.text;
@@ -647,15 +733,29 @@ export function groupTagsByCategory(
     });
   }
 
-  // Sort tags inside groups by count descending, then alphabetical
   for (const group of map.values()) {
     group.tags.sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
   }
 
-  // Return non-empty groups sorted by order
   return [...map.values()]
     .filter((g) => g.tags.length > 0)
     .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+}
+
+/**
+ * Group a list of tag counts by category for the library sidebar or filter modals.
+ */
+export function groupTagsByCategory(
+  tagCounts: Array<{ tag: string; count: number }>,
+  userConfig?: TagTaxonomyConfig | null,
+): GroupedTagCategory[] {
+  return groupTagsWithCategories(
+    tagCounts,
+    BUILT_IN_CATEGORIES,
+    resolveTagStyle,
+    userConfig,
+    100,
+  );
 }
 
 /**
@@ -686,6 +786,26 @@ export function discoverLibraryNamespaces(
     .sort((a, b) => b.count - a.count || a.prefix.localeCompare(b.prefix));
 }
 
+export function getCategoryOrderForBuiltIns(
+  categoryId: string,
+  builtIns: readonly TagCategoryDefinition[],
+  userConfig?: TagTaxonomyConfig | null,
+  customBaseOrder = 100,
+): number {
+  if (categoryId === "custom_override") return 250;
+  const builtIn = builtIns.find((c) => c.id === categoryId);
+  if (builtIn) return builtIn.order;
+  if (userConfig?.customCategories) {
+    const idx = userConfig.customCategories.findIndex(
+      (c) => c.id === categoryId,
+    );
+    if (idx >= 0) return customBaseOrder + idx;
+  }
+  if (categoryId.startsWith("ns_")) return 200;
+  if (categoryId === "general") return 999;
+  return 500;
+}
+
 /**
  * Return numerical ordering weight for a given categoryId.
  */
@@ -693,18 +813,12 @@ export function getCategoryOrder(
   categoryId: string,
   userConfig?: TagTaxonomyConfig | null,
 ): number {
-  if (categoryId === "custom_override") return 250;
-  const builtIn = BUILT_IN_CATEGORIES.find((c) => c.id === categoryId);
-  if (builtIn) return builtIn.order;
-  if (userConfig?.customCategories) {
-    const idx = userConfig.customCategories.findIndex(
-      (c) => c.id === categoryId,
-    );
-    if (idx >= 0) return 100 + idx;
-  }
-  if (categoryId.startsWith("ns_")) return 200;
-  if (categoryId === "general") return 999;
-  return 500;
+  return getCategoryOrderForBuiltIns(
+    categoryId,
+    BUILT_IN_CATEGORIES,
+    userConfig,
+    100,
+  );
 }
 
 /**

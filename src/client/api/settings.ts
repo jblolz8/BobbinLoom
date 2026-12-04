@@ -139,6 +139,10 @@ export const LIBRARY_PREFERENCE_DEFAULTS = {
   characterShowAllTags: true,
   characterConvertImmediately: false,
   characterConvertProviderId: "",
+  /** The persona library. */
+  personaViewMode: "list",
+  personaSortBy: "default",
+  personaSortDir: "asc",
 } satisfies ResolvedLibraryPreferences;
 
 export type ResolvedLibraryPreferences = {
@@ -160,6 +164,9 @@ export type ResolvedLibraryPreferences = {
   characterShowAllTags: boolean;
   characterConvertImmediately: boolean;
   characterConvertProviderId: string;
+  personaViewMode: "portrait" | "list" | "grid";
+  personaSortBy: "default" | "name";
+  personaSortDir: "asc" | "desc";
 };
 
 /** The library group, defaults filled. Absent means "never chosen", so the defaults are applied HERE
@@ -418,22 +425,32 @@ export interface AppearanceSettings {
   paneSwipeEnabled: boolean;
 }
 
+export const TAG_TAXONOMY_UPDATED_EVENT = "bobbinloom:tag-taxonomy-updated";
+
 export function getTagTaxonomy(): Promise<{ tagTaxonomy: TagTaxonomyConfig }> {
   return request<{ tagTaxonomy: TagTaxonomyConfig }>(
     "/api/settings/tag-taxonomy",
   );
 }
 
-export function updateTagTaxonomy(
+export async function updateTagTaxonomy(
   config: TagTaxonomyConfig,
 ): Promise<{ tagTaxonomy: TagTaxonomyConfig }> {
-  return request<{ tagTaxonomy: TagTaxonomyConfig }>(
+  const res = await request<{ tagTaxonomy: TagTaxonomyConfig }>(
     "/api/settings/tag-taxonomy",
     {
       method: "PUT",
       body: JSON.stringify(config),
     },
   );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<TagTaxonomyConfig>(TAG_TAXONOMY_UPDATED_EVENT, {
+        detail: res.tagTaxonomy,
+      }),
+    );
+  }
+  return res;
 }
 
 /** The brainstorm assistant's preferences: the original-card context, and its chosen connection. */

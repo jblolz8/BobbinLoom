@@ -21,7 +21,8 @@ import {
 } from "../settings/RegexScriptsPanel";
 import { ProviderConnectionsPanel } from "../settings/ProviderConnectionsPanel";
 import { ProviderOverridesPanel } from "../settings/ProviderOverridesPanel";
-import { TagTaxonomyPanel } from "../library/TagTaxonomyModal";
+import type { TaxonomyScope } from "../../../engine/tagTaxonomy";
+import { TagTaxonomyPanel } from "../settings/TagTaxonomyPanel";
 import { AppearanceSettingsPanel } from "../settings/AppearanceSettingsPanel";
 import { InterfaceSettingsPanel } from "../settings/InterfaceSettingsPanel";
 import { FilesStorageSettingsPanel } from "../settings/FilesStorageSettingsPanel";
@@ -69,6 +70,12 @@ const PROVIDER_KIND_TABS: TabItem<ProviderSubTab>[] = [
 export type SettingsModalProps = {
   open: boolean;
   onClose: () => void;
+  /** Optional deep-link tab request (e.g. from TagSidebar gear button -> "tags"). */
+  requestedTab?: {
+    tab: SettingsTab;
+    taxonomyScope?: TaxonomyScope;
+    nonce: number;
+  };
   choicesEnabled: boolean;
   setChoicesEnabled: (enabled: boolean) => void;
   showDebug: boolean;
@@ -106,6 +113,7 @@ export function SettingsModal(props: SettingsModalProps) {
   const {
     open,
     onClose,
+    requestedTab,
     choicesEnabled,
     setChoicesEnabled,
     showDebug,
@@ -217,6 +225,16 @@ export function SettingsModal(props: SettingsModalProps) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!open || !requestedTab) return;
+    if (!SETTINGS_TABS.some((t) => t.id === requestedTab.tab)) return;
+    settingsTabTouchedRef.current = true;
+    setSettingsTabState(requestedTab.tab);
+    setVisitedTabs((prev) =>
+      prev.has(requestedTab.tab) ? prev : new Set(prev).add(requestedTab.tab),
+    );
+  }, [open, requestedTab]);
 
   useEffect(() => {
     setVisitedTabs((prev) =>
@@ -410,7 +428,12 @@ export function SettingsModal(props: SettingsModalProps) {
           </Tabs.Panel>
 
           <Tabs.Panel active={settingsTab === "tags"}>
-            {visitedTabs.has("tags") && <TagTaxonomyPanel />}
+            {visitedTabs.has("tags") && (
+              <TagTaxonomyPanel
+                initialScope={requestedTab?.taxonomyScope ?? "character"}
+                scopeNonce={requestedTab?.nonce}
+              />
+            )}
           </Tabs.Panel>
 
           <Tabs.Panel active={settingsTab === "chat"}>

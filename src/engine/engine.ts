@@ -80,3 +80,10 @@ export type {
 } from "./timelineLineage";
 
 export { repairMemoryEventTurns } from "./memoryEventRepairs";
+
+export {
+  remapPlaythroughIdentity,
+  remapPlaythroughImageRefs,
+} from "./playthroughIdentity";
+
+export type { RemapPlaythroughIdentityOptions } from "./playthroughIdentity";

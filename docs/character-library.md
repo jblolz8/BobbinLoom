@@ -32,12 +32,12 @@ data/characters/mira/
   mira.v2.json     # older versions kept under the same lineageId (Save to Library → newVersion)
 ```
 
-- **`<slug>.json`** — the canonical BL record (see `character-format.md` schema).
+- **`<slug>.json`** — the canonical BL record (see `character-format.md` schema). Cards also support an optional **Variant Title** (`title`, e.g. `"Alice (Winter AU)"`) distinct from the in-story **Character Name** (`name`, `"Alice"`) that the AI sees, plus **Card Family** lineage (`parentId` / `lineageId`) so alternate versions and variants stay grouped as a family tree.
 - **`<slug>.bl.json`** — a *sidecar* written transiently when a **CCv2 card is
   imported** but not yet converted. On successful **apply**, the converted record
   becomes `<slug>.json` and the stale `.bl.json` sidecar is removed, so the
   library reads exactly **one** record per card.
-- **`<slug>.png`** — avatar image for imported PNG cards / uploads.
+- **`<slug>.webp` / `<slug>.png`** — portrait and profile avatar images (automatically transcoded to compact WebP on upload/import when supported, with PNG fallback).
 - **`.bak` folders** — corrupt files are quarantined (renamed with a `.bak`
   suffix) rather than failing the whole load; deleted entities are quarantined
   to `<slug>.bak/` so nothing is silently lost.
@@ -107,11 +107,9 @@ type TagTaxonomyConfig = {
 
 ---
 
-## 4. CCv2 card import & conversion
+## 4. Card import, export & CCv2 conversion
 
-Import accepts a **PNG with embedded `chara` JSON** (tEXt/iTXt chunk) or a
-**standalone JSON** card (V1 flat or V2 structured). The route allows multi-MB
-uploads (`bodyLimit: 10MB`) because card PNGs exceed the default 1MB.
+Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 PNG cards** (`chara` tEXt/iTXt chunk), or **standalone JSON** cards (V1 flat, V2 structured, or BL JSON). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export supports `.webp` (default), `.png`, `.json`, optional CCv2 compatibility embedding, and `.charapack` family tree bundles.
 
 - **Dedup:** importing a card whose name+creator already exists as a converted
   BL record is a no-op (`already_converted` notice).
@@ -264,8 +262,9 @@ applied flags reach disk until the character is saved.
 |---|---|
 | `GET /api/characters` | list templates |
 | `GET/POST /api/characters`, `PUT/DELETE /api/characters/:id` | CRUD |
-| `POST /api/characters/import` | import CCv2 PNG/JSON card (10MB bodyLimit) |
-| `GET /api/characters/:id/avatar` | serve card avatar PNG |
+| `POST /api/characters/import` | import BL `.webp`/`.png`, `.charapack`, or CCv2 PNG/JSON card (25MB bodyLimit) |
+| `GET /api/characters/:id/export` | export card as `.webp`, `.png`, `.json`, or `.charapack` family bundle |
+| `GET /api/characters/:id/avatar` | serve card avatar (`.webp` / `.png`) |
 | `POST /api/characters/:id/convert` | CCv2→BL `generate` / `apply` |
 | `POST /api/characters/:id/reformat` | BL sheet → target format `generate` / `apply` |
 | `POST /api/characters/suggest-tags` | AI tag suggestion |

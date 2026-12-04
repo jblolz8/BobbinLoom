@@ -23,6 +23,7 @@ import {
   TextInput,
 } from "../../base";
 import { ConfirmModal, EditTagsModal } from "../../common";
+import { useTagTaxonomy } from "../../../hooks/useTagTaxonomy";
 
 export type ScenePanelProps = {
   playthrough: Playthrough;
@@ -69,6 +70,7 @@ export function ScenePanel({
   const [tagsSaving, setTagsSaving] = useState(false);
   const [tagsError, setTagsError] = useState<string | null>(null);
   const [libraryTags, setLibraryTags] = useState<string[]>([]);
+  const taxonomyConfig = useTagTaxonomy();
 
   function handleDelete() {
     if (!deleting) return;
@@ -108,7 +110,10 @@ export function ScenePanel({
     setTagsError(null);
     try {
       const updated = await updatePlaythroughTags(playthrough.id, nextTags);
-      const normalized = sortPlaythroughTags(updated.tags ?? nextTags);
+      const normalized = sortPlaythroughTags(
+        updated.tags ?? nextTags,
+        taxonomyConfig,
+      );
       onPlaythroughChange?.({ ...updated, tags: normalized });
       setTagsModalOpen(false);
     } catch (e) {
@@ -119,8 +124,8 @@ export function ScenePanel({
   }
 
   const tags = useMemo(
-    () => sortPlaythroughTags(playthrough.tags ?? []),
-    [playthrough.tags],
+    () => sortPlaythroughTags(playthrough.tags ?? [], taxonomyConfig),
+    [playthrough.tags, taxonomyConfig],
   );
   const effectiveLibraryTags = useMemo(() => {
     const merged = new Set<string>([...libraryTags, ...tags]);
@@ -310,6 +315,7 @@ export function ScenePanel({
                     key={tag}
                     tag={tag}
                     taxonomy="playthrough"
+                    userConfig={taxonomyConfig}
                     size="sm"
                   />
                 ))}
@@ -452,6 +458,7 @@ export function ScenePanel({
         <EditTagsModal
           entityName={playthrough.name}
           taxonomy="playthrough"
+          userConfig={taxonomyConfig}
           initialTags={tags}
           libraryTags={effectiveLibraryTags}
           busy={tagsSaving}

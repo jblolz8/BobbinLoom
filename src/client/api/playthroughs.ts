@@ -10,7 +10,7 @@ import type {
   PlaythroughListResponse,
 } from "../../schemas";
 import type { RevertRequestAnchor } from "../../engine/chapterRevert";
-import { request } from "./client";
+import { parseApiErrorMessage, request } from "./client";
 
 export type TokenBreakdown = {
   modules: number;
@@ -686,4 +686,101 @@ export function backfillMemoryEvents(
       signal: options?.signal,
     },
   );
+}
+
+export type ImportPlaythroughArchiveResponse = {
+  playthrough: Playthrough;
+  importedCount: number;
+  imageCount: number;
+  warnings: string[];
+};
+
+export type ExportPlaythroughArchiveOptions = {
+  includeTimelines?: boolean;
+};
+
+/**
+ * Download a portable `.blplay.zip` playthrough archive (or entire Timeline
+ * Tree when `includeTimelines` is true).
+ */
+export async function downloadPlaythroughExport(
+  id: string,
+  name: string,
+  options?: ExportPlaythroughArchiveOptions,
+): Promise<void> {
+  const query = new URLSearchParams();
+  if (options?.includeTimelines) {
+    query.set("includeTimelines", "true");
+  }
+  const q = query.toString();
+  const res = await fetch(
+    `/api/playthroughs/${encodeURIComponent(id)}/export${q ? `?${q}` : ""}`,
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      parseApiErrorMessage(
+        text,
+        res.status,
+        "Failed to export playthrough archive.",
+      ),
+    );
+  }
+
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const filenameMatch = disposition.match(/filename="([^"]+)"/);
+  const fallbackSlug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "playthrough";
+  const filename =
+    filenameMatch?.[1] ??
+    (options?.includeTimelines
+      ? `${fallbackSlug}.timelines.blplay.zip`
+      : `${fallbackSlug}.blplay.zip`);
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Upload a `.blplay.zip` playthrough archive (or bare `.json` playthrough backup)
+ * as raw binary bytes so multi-MB archives avoid base64 JSON bloat.
+ */
+export async function importPlaythroughArchive(
+  file: File,
+): Promise<ImportPlaythroughArchiveResponse> {
+  const lower = file.name.toLowerCase();
+  const contentType = lower.endsWith(".json")
+    ? "application/json"
+    : "application/zip";
+
+  const res = await fetch("/api/playthroughs/import", {
+    method: "POST",
+    headers: {
+      "Content-Type": contentType,
+      "X-File-Name": encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(
+      parseApiErrorMessage(
+        text,
+        res.status,
+        "Failed to import playthrough archive.",
+      ),
+    );
+  }
+  return JSON.parse(text) as ImportPlaythroughArchiveResponse;
 }

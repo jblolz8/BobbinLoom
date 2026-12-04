@@ -42,6 +42,7 @@ import {
   createPlaythroughFromSeed,
   ensureMessageTurns,
   reconcileChaptersAfterTruncation,
+  remapPlaythroughIdentity,
   repairMemoryEventTurns,
   resolveTimelineLineage,
   restoreSnapshotState,
@@ -1895,35 +1896,14 @@ export function duplicatePlaythroughRecord(
   const original = getPlaythroughRecord(dir, id);
   if (!original) return null;
 
-  const clone = structuredClone(original);
-  const newPlaythroughId = `play_${randomUUID()}`;
-  const newBranchId = `branch_${randomUUID()}`;
-  clone.id = newPlaythroughId;
-  clone.branchId = newBranchId;
-  delete clone.parentBranchId;
-  delete clone.rootPlaythroughId;
-  delete clone.isTimelineBranch;
-  delete clone.createdFromTurn;
-  clone.name = `${original.name} (copy)`;
-  for (const char of clone.characters) {
-    char.playthroughId = newPlaythroughId;
-    char.branchId = newBranchId;
-  }
-  for (const event of clone.memoryEvents) {
-    event.playthroughId = newPlaythroughId;
-    event.branchId = newBranchId;
-  }
-  for (const layer of clone.memoryLayers?.recent ?? []) {
-    layer.playthroughId = newPlaythroughId;
-    layer.branchId = newBranchId;
-  }
-  for (const layer of clone.memoryLayers?.compressed ?? []) {
-    layer.playthroughId = newPlaythroughId;
-    layer.branchId = newBranchId;
-  }
   const now = new Date().toISOString();
-  clone.createdAt = now;
-  clone.updatedAt = now;
+  const clone = remapPlaythroughIdentity(original, {
+    newId: `play_${randomUUID()}`,
+    newBranchId: `branch_${randomUUID()}`,
+    newName: `${original.name} (copy)`,
+    timestamp: now,
+    preserveLineage: false,
+  });
 
   updatePlaythroughRecord(dir, clone);
   copyPlaythroughImages(dir, original.id, clone);

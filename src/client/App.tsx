@@ -357,7 +357,7 @@ export default function App() {
         onOpenModal={handleOpenModal}
         onGoHome={() => setView("home")}
         onNewPlaythrough={openSetup}
-        onOpenSettings={modalHook.openSettings}
+        onOpenSettings={() => modalHook.openSettings()}
         onOpenDocs={() => setDocsOpen(true)}
         isMobile={responsiveHook.isMobile}
       />
@@ -481,6 +481,9 @@ export default function App() {
           }
           openPersonaManager={modalHook.openPersona}
           openCharacterManager={modalHook.openCharacter}
+          onOpenTagSettings={() =>
+            modalHook.openSettings("tags", { taxonomyScope: "playthrough" })
+          }
           handlePersonasChanged={handlePersonasChanged}
           handleStartNewWithSameScenario={handleStartNewWithSameScenario}
           isMobile={responsiveHook.isMobile}
@@ -525,11 +528,15 @@ export default function App() {
         onBack={modalHook.closeModal}
         onOpenPersonaManager={modalHook.openPersona}
         onOpenLorebookManager={modalHook.openLorebook}
+        onOpenTagSettings={() =>
+          modalHook.openSettings("tags", { taxonomyScope: "character" })
+        }
       />
 
       <SettingsModal
         open={modalHook.settingsOpen}
         onClose={modalHook.closeModal}
+        requestedTab={modalHook.requestedSettingsTab}
         choicesEnabled={playthroughHook.choicesEnabled}
         setChoicesEnabled={playthroughHook.setChoicesEnabled}
         showDebug={playthroughHook.showDebug}
@@ -568,6 +575,9 @@ export default function App() {
         open={modalHook.characterManagerOpen}
         initialEditingId={modalHook.characterEditingId}
         onClose={modalHook.closeModal}
+        onOpenTagSettings={() =>
+          modalHook.openSettings("tags", { taxonomyScope: "character" })
+        }
       />
 
       <LorebookLibrary

@@ -191,7 +191,7 @@ export function AppHeader({
           collapseBelow={isCompact ? "always" : "sm"}
           tooltip="Settings"
           tooltipSide="bottom"
-          onClick={onOpenSettings}
+          onClick={() => onOpenSettings()}
         >
           Settings
         </Button>

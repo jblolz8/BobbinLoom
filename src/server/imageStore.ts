@@ -10,7 +10,11 @@ import { dirname, join } from "node:path";
 import type { Playthrough } from "../schemas";
 import { MIME_BY_EXT } from "./imageProvider/shared";
 import { atomicWriteFile } from "./persistence";
-import { listPlaythroughRecords, playthroughImagesDir } from "./store";
+import {
+  collectPlaythroughImageRefs,
+  listPlaythroughRecords,
+  playthroughImagesDir,
+} from "./store";
 
 /** Default fallback image store directory (`data/images`); primary storage is now
  *  per-playthrough (`data/playthroughs/<play_id>/images/<sha256>.<ext>`). */
@@ -19,6 +23,11 @@ export const IMAGES_DIR = join(process.cwd(), "data", "images");
 /** Traversal guard: 64 lowercase hex chars and one known extension. Nothing
  *  else is ever joined onto an images directory. */
 const FILE_RE = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
+
+/** Validate that a filename matches the strict content-addressed `<sha256>.<ext>` pattern. */
+export function isValidImageFileName(file: string): boolean {
+  return FILE_RE.test(file);
+}
 
 const EXT_BY_MIME: Record<string, string> = {
   "image/png": "png",
@@ -103,29 +112,9 @@ export function collectReferencedImages(
 ): Set<string> {
   const refs = new Set<string>();
   for (const playthrough of playthroughs) {
-    for (const message of playthrough.messages ?? []) {
-      for (const image of message.images ?? []) {
-        if (image?.file) refs.add(image.file);
-      }
+    for (const file of collectPlaythroughImageRefs(playthrough)) {
+      refs.add(file);
     }
-    for (const galleryImg of playthrough.galleryImages ?? []) {
-      if (galleryImg?.file) refs.add(galleryImg.file);
-    }
-    for (const char of playthrough.characters ?? []) {
-      if (char.avatarFile) refs.add(char.avatarFile);
-      for (const p of char.avatars ?? []) {
-        if (p?.file) refs.add(p.file);
-      }
-    }
-    for (const snap of Object.values(playthrough.snapshots ?? {})) {
-      for (const char of snap?.characters ?? []) {
-        if (char.avatarFile) refs.add(char.avatarFile);
-        for (const p of char.avatars ?? []) {
-          if (p?.file) refs.add(p.file);
-        }
-      }
-    }
-    if (playthrough.cover?.file) refs.add(playthrough.cover.file);
   }
   return refs;
 }

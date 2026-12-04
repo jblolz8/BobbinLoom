@@ -83,10 +83,9 @@ import {
   EditTagsModal,
   type EditTagsAiContextOption,
 } from "../common";
-import { TagTaxonomyModal } from "./TagTaxonomyModal";
 import { CharacterEditor, ConvertToBLModal } from "./editor";
-import { getTagTaxonomy } from "../../api";
-import { sortTags, type TagTaxonomyConfig } from "../../../engine/tagTaxonomy";
+import { useTagTaxonomy } from "../../hooks/useTagTaxonomy";
+import { sortTags } from "../../../engine/tagTaxonomy";
 
 export type CharacterLibraryProps = {
   variant?: "page" | "dialog";
@@ -94,6 +93,7 @@ export type CharacterLibraryProps = {
   open?: boolean;
   onClose?: () => void;
   initialEditingId?: string;
+  onOpenTagSettings?: () => void;
 };
 
 export type ViewMode = "portrait" | "list" | "grid";
@@ -123,6 +123,7 @@ function CharacterLibraryInner({
   variant = "page",
   onClose,
   initialEditingId,
+  onOpenTagSettings,
 }: CharacterLibraryProps) {
   const resolvedVariant: "page" | "dialog" = variant;
   const [templates, setTemplates] = useState<CharacterTemplate[]>([]);
@@ -264,9 +265,7 @@ function CharacterLibraryInner({
   const [libraryError, setLibraryError] = useState<string | null>(null);
 
   // ── Tag Taxonomy & Categorization State ──
-  const [taxonomyConfig, setTaxonomyConfig] =
-    useState<TagTaxonomyConfig | null>(null);
-  const [taxonomyModalOpen, setTaxonomyModalOpen] = useState(false);
+  const taxonomyConfig = useTagTaxonomy();
   const [familyTargetId, setFamilyTargetId] = useState<string | null>(null);
   const [familyBusy, setFamilyBusy] = useState(false);
   const [familyError, setFamilyError] = useState<string | null>(null);
@@ -475,16 +474,8 @@ function CharacterLibraryInner({
 
   async function loadData() {
     try {
-      const [chars, taxRes] = await Promise.all([
-        listCharacters(),
-        getTagTaxonomy().catch(() => ({
-          tagTaxonomy: { customCategories: [], tagOverrides: {} },
-        })),
-      ]);
+      const chars = await listCharacters();
       setTemplates(chars);
-      if (taxRes?.tagTaxonomy) {
-        setTaxonomyConfig(taxRes.tagTaxonomy);
-      }
     } catch {
       setTemplates([]);
     }
@@ -1408,6 +1399,7 @@ function CharacterLibraryInner({
             onModeChange={setSidebarViewMode}
             collapsedCategories={collapsedCategories}
             onToggleCategory={toggleCategoryCollapse}
+            onOpenSettings={onOpenTagSettings}
           />
 
           {/* ── Main Gallery Area ── */}
@@ -2077,15 +2069,6 @@ function CharacterLibraryInner({
           </Stack>
         </Dialog>
       ) : null}
-
-      {/* Tag Taxonomy & Color Settings Modal */}
-      <TagTaxonomyModal
-        open={taxonomyModalOpen}
-        onClose={() => setTaxonomyModalOpen(false)}
-        allLibraryTags={allTagCounts.map((t) => t.tag)}
-        currentConfig={taxonomyConfig}
-        onConfigUpdated={(newCfg) => setTaxonomyConfig(newCfg)}
-      />
 
       {/* Card Family Hierarchy & CCv2 Detachment Modal */}
       {familyTargetId ? (

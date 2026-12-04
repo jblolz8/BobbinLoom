@@ -66,13 +66,31 @@ describe("resolveLibraryPreferences", () => {
     expect(overridden.characterShowFullComments).toBe(true);
     expect(overridden.characterShowAllTags).toBe(false);
   });
+
+  it("defaults persona library layout/sort preferences and respects stored overrides", () => {
+    const defaults = resolveLibraryPreferences(undefined);
+    expect(defaults.personaViewMode).toBe("list");
+    expect(defaults.personaSortBy).toBe("default");
+    expect(defaults.personaSortDir).toBe("asc");
+
+    const overridden = resolveLibraryPreferences({
+      library: {
+        personaViewMode: "portrait",
+        personaSortBy: "name",
+        personaSortDir: "desc",
+      },
+    });
+    expect(overridden.personaViewMode).toBe("portrait");
+    expect(overridden.personaSortBy).toBe("name");
+    expect(overridden.personaSortDir).toBe("desc");
+  });
 });
 
 describe("adopting the library and shelf keys", () => {
   it("registers every migrated leaf", () => {
     expect(
       ADOPTION_SOURCES.filter((source) => source.group === "library"),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
   });
 
   it("takes every leaf the device holds, and schedules each key once", () => {
@@ -91,6 +109,7 @@ describe("adopting the library and shelf keys", () => {
         bobbinloom_playthrough_view_mode: "list",
         bobbinloom_playthrough_sort_by: "turn",
         bobbinloom_playthrough_sort_dir: "asc",
+        persona_library_view_mode: "grid",
       }),
     );
 
@@ -104,10 +123,11 @@ describe("adopting the library and shelf keys", () => {
       playthroughViewMode: "list",
       playthroughSortBy: "turn",
       playthroughSortDir: "asc",
+      personaViewMode: "grid",
     });
-    // Nine keys, each named once — one key per leaf here, so the dedupe has nothing to do.
-    expect(plan.removeKeys).toHaveLength(9);
-    expect(new Set(plan.removeKeys).size).toBe(9);
+    // Ten keys, each named once — one key per leaf here, so the dedupe has nothing to do.
+    expect(plan.removeKeys).toHaveLength(10);
+    expect(new Set(plan.removeKeys).size).toBe(10);
   });
 
   it("leaves a view mode the UI has no branch for where it is", () => {

@@ -13,6 +13,11 @@ import {
   type TagTaxonomyConfig,
 } from "../src/engine/tagTaxonomy";
 import {
+  groupPlaythroughTagsByCategory,
+  resolvePlaythroughTagStyle,
+  sortPlaythroughTags,
+} from "../src/engine/playthroughTagTaxonomy";
+import {
   loadAppSettings,
   saveAppSettings,
 } from "../src/server/appSettingsStore";
@@ -388,6 +393,90 @@ describe("tagTaxonomy engine", () => {
         " SOLO ",
       ];
       expect(sortTags(tags)).toEqual(["rating:sfw", "species:elf", "solo"]);
+    });
+  });
+
+  describe("playthroughTagTaxonomy custom categories & overrides", () => {
+    const customConfig: TagTaxonomyConfig = {
+      customCategories: [
+        {
+          id: "custom_faction",
+          label: "Faction",
+          prefixes: ["faction", "clan"],
+          color: "#2dd4bf",
+          colorLight: "#0d9488",
+        },
+        {
+          id: "custom_override_theme",
+          label: "Custom Theme Override",
+          prefixes: ["theme"],
+          color: "#fb923c",
+        },
+      ],
+      tagOverrides: {
+        sandbox: "custom_faction",
+        "trope:secret": "#ff0077",
+      },
+    };
+
+    it("resolves custom categories ahead of built-in playthrough categories and supports tagOverrides by custom ID", () => {
+      const faction = resolvePlaythroughTagStyle("faction:solar", customConfig);
+      expect(faction.categoryId).toBe("custom_faction");
+      expect(faction.categoryLabel).toBe("Faction");
+      expect(faction.colors.text).toBe("#2dd4bf");
+      expect(faction.colorsLight.text).toBe("#0d9488");
+
+      // Custom category prefix beats built-in `theme:` prefix
+      const overriddenTheme = resolvePlaythroughTagStyle(
+        "theme:noir",
+        customConfig,
+      );
+      expect(overriddenTheme.categoryId).toBe("custom_override_theme");
+      expect(overriddenTheme.colors.text).toBe("#fb923c");
+
+      // Override pointing at a custom category ID
+      const sandbox = resolvePlaythroughTagStyle("sandbox", customConfig);
+      expect(sandbox.categoryId).toBe("custom_faction");
+      expect(sandbox.categoryLabel).toBe("Faction");
+      expect(sandbox.colors.text).toBe("#2dd4bf");
+
+      // Direct hex override
+      const secret = resolvePlaythroughTagStyle("trope:secret", customConfig);
+      expect(secret.colors.text).toBe("#ff0077");
+    });
+
+    it("groups and sorts playthrough tags with custom categories before dynamic namespaces and general tags", () => {
+      const grouped = groupPlaythroughTagsByCategory(
+        [
+          { tag: "sandbox", count: 2 },
+          { tag: "faction:solar", count: 5 },
+          { tag: "setting:academy", count: 3 },
+          { tag: "misc_tag", count: 1 },
+        ],
+        customConfig,
+      );
+
+      expect(grouped.map((g) => g.id)).toEqual([
+        "setting",
+        "custom_faction",
+        "general",
+      ]);
+      const factionGroup = grouped.find((g) => g.id === "custom_faction");
+      expect(factionGroup?.tags.map((t) => t.tag)).toEqual([
+        "faction:solar",
+        "sandbox",
+      ]);
+
+      const sorted = sortPlaythroughTags(
+        ["misc_tag", "other_ns:x", "faction:solar", "setting:academy"],
+        customConfig,
+      );
+      expect(sorted).toEqual([
+        "setting:academy",
+        "faction:solar",
+        "other_ns:x",
+        "misc_tag",
+      ]);
     });
   });
 });

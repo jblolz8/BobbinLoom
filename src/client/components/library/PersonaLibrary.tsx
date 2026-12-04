@@ -3,18 +3,22 @@ import type {
   CharacterFormat,
   ClothingItem,
   ExportFormat,
+  ViewPreferences,
 } from "../../../schemas";
 import {
+  LIBRARY_PREFERENCE_DEFAULTS,
   STORAGE_PREFERENCE_DEFAULTS,
+  adoptLocalPreferences,
   deletePersona,
   downloadPersonaExport,
   getPersona,
   getPromptConfig,
-  getViewPreferences,
   importPersonaData,
   listPersonas,
+  resolveLibraryPreferences,
   resolveStoragePreferences,
   setDefaultPersona,
+  updateViewPreferences,
   type Persona,
 } from "../../api";
 import {
@@ -109,27 +113,36 @@ function PersonaLibraryInner({
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortBy, setSortBy] = useState<PersonaSortBy>("default");
-  const [sortDir, setSortDir] = useState<PersonaSortDir>("asc");
-  const [viewMode, setViewMode] = useState<PersonaViewMode>(() => {
-    try {
-      const saved = localStorage.getItem("persona_library_view_mode");
-      if (saved === "portrait" || saved === "list" || saved === "grid") {
-        return saved;
-      }
-    } catch {
-      /* ignore */
-    }
-    return "list";
-  });
+  const [sortBy, setSortByState] = useState<PersonaSortBy>(
+    LIBRARY_PREFERENCE_DEFAULTS.personaSortBy,
+  );
+  const [sortDir, setSortDirState] = useState<PersonaSortDir>(
+    LIBRARY_PREFERENCE_DEFAULTS.personaSortDir,
+  );
+  const [viewMode, setViewModeState] = useState<PersonaViewMode>(
+    LIBRARY_PREFERENCE_DEFAULTS.personaViewMode,
+  );
+
+  const prefsTouchedRef = useRef(false);
+
+  function writePersonaPreference(patch: ViewPreferences["library"]) {
+    prefsTouchedRef.current = true;
+    void updateViewPreferences({ library: patch }).catch(() => {});
+  }
 
   function handleChangeViewMode(mode: PersonaViewMode) {
-    setViewMode(mode);
-    try {
-      localStorage.setItem("persona_library_view_mode", mode);
-    } catch {
-      /* ignore */
-    }
+    setViewModeState(mode);
+    writePersonaPreference({ personaViewMode: mode });
+  }
+
+  function handleChangeSortBy(next: PersonaSortBy) {
+    setSortByState(next);
+    writePersonaPreference({ personaSortBy: next });
+  }
+
+  function handleChangeSortDir(next: PersonaSortDir) {
+    setSortDirState(next);
+    writePersonaPreference({ personaSortDir: next });
   }
 
   const filteredAndSortedPersonas = useMemo(() => {
@@ -175,33 +188,45 @@ function PersonaLibraryInner({
   );
 
   useEffect(() => {
+    let cancelled = false;
     setPersonaStatus(null);
     setPersonaEditorOpen(false);
     setEditingPersona(null);
     listPersonas()
-      .then(setPersonas)
-      .catch((e) =>
-        setPersonaStatus({
-          text: e instanceof Error ? e.message : String(e),
-          isError: true,
-        }),
-      );
+      .then((list) => {
+        if (!cancelled) setPersonas(list);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setPersonaStatus({
+            text: e instanceof Error ? e.message : String(e),
+            isError: true,
+          });
+        }
+      });
     getPromptConfig()
       .then((state) => {
-        if (state.promptConfig?.characterFormat) {
+        if (!cancelled && state.promptConfig?.characterFormat) {
           setCharacterFormat(state.promptConfig.characterFormat);
         }
       })
       .catch(() => {
         /* falls back to DEFAULT_CHARACTER_FORMAT inside GuidedTextArea */
       });
-    getViewPreferences()
-      .then((prefs) => {
-        const resolved = resolveStoragePreferences(prefs);
-        setExportFormat(resolved.exportFormat);
+    adoptLocalPreferences()
+      .then(({ preferences }) => {
+        if (cancelled) return;
+        const resolvedStorage = resolveStoragePreferences(preferences);
+        setExportFormat(resolvedStorage.exportFormat);
+        if (!prefsTouchedRef.current) {
+          const resolvedLib = resolveLibraryPreferences(preferences);
+          setViewModeState(resolvedLib.personaViewMode);
+          setSortByState(resolvedLib.personaSortBy);
+          setSortDirState(resolvedLib.personaSortDir);
+        }
       })
       .catch(() => {
-        /* falls back to default export format */
+        /* falls back to default preferences */
       });
 
     const onStoragePrefsUpdated = (e: Event) => {
@@ -215,6 +240,7 @@ function PersonaLibraryInner({
       onStoragePrefsUpdated,
     );
     return () => {
+      cancelled = true;
       window.removeEventListener(
         "bobbinloom:storage-prefs-updated",
         onStoragePrefsUpdated,
@@ -452,9 +478,9 @@ function PersonaLibraryInner({
 
               <SortSelect<PersonaSortBy>
                 value={sortBy}
-                onChange={setSortBy}
+                onChange={handleChangeSortBy}
                 direction={sortDir}
-                onDirectionChange={setSortDir}
+                onDirectionChange={handleChangeSortDir}
                 options={PERSONA_SORT_OPTIONS}
                 size="sm"
                 groupAriaLabel="Sort personas"

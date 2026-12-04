@@ -55,7 +55,7 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 - [Glossary](GLOSSARY.md) — canonical terms for prompting, regex scripts, cast tiers, chapters, memory, and timelines
 
 **Playing**
-- [Playthroughs](playthroughs.md) — creating, scenario generation, blank starts, drafts, duplication
+- [Playthroughs](playthroughs.md) — creating, scenario generation, blank starts, drafts, duplication, `.blplay.zip` export/import
 - [Turns & the chat surface](turns-and-chat.md) — the turn loop, message actions, choices, images, debug
 - [Chapters & memory](chapters-and-memory.md) — chapter save points, the memory event pipeline, Story So Far
 - [Timelines](timelines.md) — branching from any message, family grouping, timeline tree graph

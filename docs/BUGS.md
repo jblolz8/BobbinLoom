@@ -1,10 +1,14 @@
 # Known Bugs
 
-**Next ID:** BUG-033
+**Next ID:** BUG-034
 
-All tracked bugs (`BUG-001` through `BUG-032`) are resolved.
+All tracked bugs (`BUG-001` through `BUG-033`) are resolved.
 
 ## Resolved
+
+### BUG-033 — Prototype Property Tag Names (`constructor`, `__proto__`, `toString`) Crashed Tag Taxonomy Resolvers on `tagOverrides` (Resolved in Phase 5)
+- **Location:** `src/engine/tagTaxonomy.ts` (`resolveTagStyle`, `resolveTaxonomyOverride`)
+- **Resolution:** Guarded `userConfig.tagOverrides` lookup with `Object.hasOwn(overrides, norm)` and `typeof override === "string"` inside `resolveTaxonomyOverride`, and routed `resolveTagStyle` through the same helper so prototype-key tags resolve cleanly as `general`.
 
 ### BUG-032 — `tokenizeQueryText` ASCII-Only Regex Dropped Unicode/Diacritic Words During Keyword Recall (Resolved in Phase 4B)
 - **Location:** `src/engine/contextBudgeting.ts`

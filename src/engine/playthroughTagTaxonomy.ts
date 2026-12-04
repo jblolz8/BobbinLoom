@@ -1,8 +1,9 @@
 import {
   cleanTag,
-  deriveLightColor,
-  deriveTagColors,
-  generateStableColor,
+  getCategoryOrderForBuiltIns,
+  groupTagsWithCategories,
+  resolveNamespacedCategory,
+  resolveTaxonomyOverride,
   type GroupedTagCategory,
   type TagCategoryDefinition,
   type TagColors,
@@ -332,67 +333,26 @@ export function resolvePlaythroughTagStyle(
   }
 
   // 1. Check user overrides if provided
-  if (userConfig?.tagOverrides && userConfig.tagOverrides[norm]) {
-    const override = userConfig.tagOverrides[norm];
-    const colonIdx = norm.indexOf(":");
-    const namespace = colonIdx > 0 ? norm.slice(0, colonIdx) : undefined;
-    const value = colonIdx > 0 ? norm.slice(colonIdx + 1) : norm;
-
-    if (override.startsWith("#")) {
-      const darkColors = deriveTagColors(override, false);
-      const lightHex = deriveLightColor(override);
-      const lightColors = deriveTagColors(lightHex, true);
-      return makeTagStyle(
-        value,
-        "custom_override",
-        "Custom",
-        darkColors,
-        lightColors,
-        namespace,
-      );
-    }
-
-    const cat = PLAYTHROUGH_BUILT_IN_CATEGORIES.find((c) => c.id === override);
-    if (cat) {
-      return makeTagStyle(
-        value,
-        cat.id,
-        cat.label,
-        cat.colors,
-        cat.colorsLight,
-        namespace,
-      );
-    }
-  }
+  const overridden = resolveTaxonomyOverride(
+    norm,
+    userConfig,
+    PLAYTHROUGH_BUILT_IN_CATEGORIES,
+    isLight,
+  );
+  if (overridden) return overridden;
 
   // 2. Prefix extraction (e.g. theme:lovecraftian_horror, setting:workplace, trope:femdom)
   const colonIdx = norm.indexOf(":");
   if (colonIdx > 0) {
     const prefix = norm.slice(0, colonIdx);
     const value = norm.slice(colonIdx + 1);
-
-    for (const builtIn of PLAYTHROUGH_BUILT_IN_CATEGORIES) {
-      if (builtIn.prefixes.map((p) => p.toLowerCase()).includes(prefix)) {
-        return makeTagStyle(
-          value,
-          builtIn.id,
-          builtIn.label,
-          builtIn.colors,
-          builtIn.colorsLight,
-          prefix,
-        );
-      }
-    }
-
-    const darkHex = generateStableColor(prefix, false);
-    const lightHex = generateStableColor(prefix, true);
-    return makeTagStyle(
-      value,
-      `ns_${prefix}`,
-      prefix.charAt(0).toUpperCase() + prefix.slice(1),
-      deriveTagColors(darkHex, false),
-      deriveTagColors(lightHex, true),
+    return resolveNamespacedCategory(
+      norm,
       prefix,
+      value,
+      userConfig,
+      PLAYTHROUGH_BUILT_IN_CATEGORIES,
+      isLight,
     );
   }
 
@@ -452,59 +412,19 @@ export function groupPlaythroughTagsByCategory(
   tagCounts: Array<{ tag: string; count: number }>,
   userConfig?: TagTaxonomyConfig | null,
 ): GroupedTagCategory[] {
-  const map = new Map<string, GroupedTagCategory>();
-
-  for (const cat of PLAYTHROUGH_BUILT_IN_CATEGORIES) {
-    map.set(cat.id, {
-      id: cat.id,
-      label: cat.label,
-      color: cat.color,
-      colorLight: cat.colorLight,
-      colors: cat.colors,
-      colorsLight: cat.colorsLight,
-      order: cat.order,
-      tags: [],
-    });
-  }
-
-  for (const item of tagCounts) {
-    const style = resolvePlaythroughTagStyle(item.tag, userConfig);
-    let group = map.get(style.categoryId);
-    if (!group) {
-      const darkColor = style.colorsDark?.text || style.colors.text;
-      const lightColor = style.colorsLight?.text || deriveLightColor(darkColor);
-      group = {
-        id: style.categoryId,
-        label: style.categoryLabel,
-        color: darkColor,
-        colorLight: lightColor,
-        colors: style.colorsDark || style.colors,
-        colorsLight: style.colorsLight,
-        order: 200,
-        tags: [],
-      };
-      map.set(style.categoryId, group);
-    }
-    group.tags.push({
-      tag: item.tag,
-      count: item.count,
-      style,
-    });
-  }
-
-  for (const group of map.values()) {
-    group.tags.sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-  }
-
-  return [...map.values()]
-    .filter((g) => g.tags.length > 0)
-    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  return groupTagsWithCategories(
+    tagCounts,
+    PLAYTHROUGH_BUILT_IN_CATEGORIES,
+    resolvePlaythroughTagStyle,
+    userConfig,
+    50,
+  );
 }
 
 /**
  * Canonical sorting for playthrough tags:
  * 1. Lowercase, trim, replace spaces with underscores, deduplicate.
- * 2. Primary sort by category order (theme -> setting -> trope -> custom -> general).
+ * 2. Primary sort by category order (theme -> setting -> trope -> custom -> ns_ -> custom_override -> general).
  * 3. Secondary sort alphabetically.
  */
 export function sortPlaythroughTags(
@@ -522,21 +442,24 @@ export function sortPlaythroughTags(
     }
   }
 
-  const getOrder = (catId: string): number => {
-    const builtIn = PLAYTHROUGH_BUILT_IN_CATEGORIES.find((c) => c.id === catId);
-    if (builtIn) return builtIn.order;
-    if (catId.startsWith("ns_")) return 200;
-    return 500;
-  };
-
   const resolved = normalized.map((tag) => ({
     tag,
     style: resolvePlaythroughTagStyle(tag, userConfig),
   }));
 
   resolved.sort((a, b) => {
-    const orderA = getOrder(a.style.categoryId);
-    const orderB = getOrder(b.style.categoryId);
+    const orderA = getCategoryOrderForBuiltIns(
+      a.style.categoryId,
+      PLAYTHROUGH_BUILT_IN_CATEGORIES,
+      userConfig,
+      50,
+    );
+    const orderB = getCategoryOrderForBuiltIns(
+      b.style.categoryId,
+      PLAYTHROUGH_BUILT_IN_CATEGORIES,
+      userConfig,
+      50,
+    );
     if (orderA !== orderB) return orderA - orderB;
     return a.tag.localeCompare(b.tag);
   });

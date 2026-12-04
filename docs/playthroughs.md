@@ -12,8 +12,11 @@ opens on the home screen, which lists every playthrough you have.
 ## The playthrough shelf
 
 Each item shows a cover image, the playthrough's name, turn count, cast size, when it was last
-touched, and a two-line preview of the most recent message. The **⋮** menu offers **Timelines**,
-**Rename**, **Edit Tags**, **Duplicate** and **Delete**.
+touched, story tags, and a two-line preview of the most recent message. The **⋮** menu offers
+**Timelines**, **Rename**, **Edit Tags** (with AI story tag suggestion), **Export Archive** (plus
+**Export Timeline Tree** when branches exist), **Duplicate**, and **Delete**. The shelf header
+also includes **Import** beside **New Playthrough** to restore a `.blplay.zip` archive or a bare
+`.json` playthrough backup.
 
 **Rename** opens a small dialog with the current name selected, so typing replaces it: Enter saves,
 Escape or Cancel leaves it alone, and a failure is reported in the dialog that asked. The name on a
@@ -134,11 +137,34 @@ switch, or moving between playthroughs. Sending the message clears it.
 under a new id and a fresh branch identity, and appends `(copy)` to the name. The clone is an
 exact standalone checkpoint you can take in a different direction without touching the original.
 
+## Exporting & importing playthrough archives
+
+Every playthrough can be exported as a portable **`.blplay.zip`** archive via the card's **⋮** menu:
+
+- **Export Archive** (`GET /api/playthroughs/:id/export`) — bundles the single playthrough record
+  (`playthrough.json`), a `manifest.json`, and every image referenced by its messages, cover, or
+  snapshots (`images/<sha256>.<ext>`, stored uncompressed to avoid wasted CPU on already-compressed
+  WebP/PNG/JPG bytes).
+- **Export Timeline Tree** (`GET /api/playthroughs/:id/export?includeTimelines=true`) — shown
+  whenever the playthrough belongs to a multi-branch timeline family; bundles the root story and
+  every branch together with all referenced images so an entire branching story transfers intact.
+
+**Import** (`POST /api/playthroughs/import`, button beside **New Playthrough** on both the Home
+shelf and the Play View Save/Load dialog) accepts either a `.blplay.zip` archive or a bare
+`<id>.json` playthrough backup uploaded as raw bytes (no base64 JSON inflation):
+
+- Always mints fresh `play_` and `branch_` IDs across the root record, characters, memory events,
+  memory layers, and snapshots so importing never overwrites an existing local story.
+- For multi-branch Timeline Tree archives, remaps parent/root lineage links across the imported
+  tree while isolating it cleanly from any existing copy.
+- Extracts bundled images directly into each imported playthrough's `images/` folder and runs the
+  standard schema migration + turn-repair pipeline on load.
+
 ## Where it is stored
 
 ```
-data/playthroughs/<id>/<id>.json   one folder per playthrough — a timeline branch is its own
-                                   playthrough record, linked to the root by branchId / parentBranchId
+data/playthroughs/<id>/<id>.json       one folder per playthrough — a timeline branch is its own
+data/playthroughs/<id>/images/         per-playthrough content-addressed images (<sha256>.<ext>)
 ```
 
 Records are validated on load, and newer fields are filled in with defaults rather than

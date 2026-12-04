@@ -8,10 +8,10 @@ import type { Persona, ResolvedSetupPreferences } from "../../../api";
 import {
   SETUP_PREFERENCE_DEFAULTS,
   adoptLocalPreferences,
-  getTagTaxonomy,
   resolveSetupPreferences,
   updateViewPreferences,
 } from "../../../api";
+import { useTagTaxonomy } from "../../../hooks/useTagTaxonomy";
 import {
   listProviderConnections,
   setCharacterTextProvider,
@@ -27,7 +27,6 @@ import {
   type CharacterSortOption,
   type SortDirection,
 } from "../../../../engine/characterCards";
-import type { TagTaxonomyConfig } from "../../../../engine/tagTaxonomy";
 import { PersonaStepPanel } from "./PersonaStepPanel";
 import { CastStepPanel } from "./CastStepPanel";
 import { SettingStepPanel } from "./SettingStepPanel";
@@ -82,6 +81,7 @@ export type CreateNewPlaythroughViewProps = {
   onBack: () => void;
   onOpenPersonaManager: () => void;
   onOpenLorebookManager: () => void;
+  onOpenTagSettings?: () => void;
 };
 
 export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
@@ -109,6 +109,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     onStartBlank,
     onOpenPersonaManager,
     onOpenLorebookManager,
+    onOpenTagSettings,
   } = props;
 
   const titleId = useId();
@@ -267,8 +268,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     writeSetupPreference({ castSortDir: nextDir });
   };
 
-  const [taxonomyConfig, setTaxonomyConfig] =
-    useState<TagTaxonomyConfig | null>(null);
+  const taxonomyConfig = useTagTaxonomy(open);
 
   const [viewMode, setViewModeState] = useState<ViewMode>(
     SETUP_PREFERENCE_DEFAULTS.castViewMode,
@@ -309,14 +309,6 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    if (open) {
-      void getTagTaxonomy()
-        .then((res) => setTaxonomyConfig(res.tagTaxonomy))
-        .catch(() => setTaxonomyConfig(null));
-    }
-  }, [open]);
 
   const returningFromSubModalRef = useRef(false);
 
@@ -593,6 +585,14 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                     onPageChange={castPager.setPage}
                     onPageSizeChange={castPager.setPageSize}
                     onCommitCustomPageSize={castPager.commitCustomPageSize}
+                    onOpenTagSettings={
+                      onOpenTagSettings
+                        ? () => {
+                            returningFromSubModalRef.current = true;
+                            onOpenTagSettings();
+                          }
+                        : undefined
+                    }
                   />
                 ) : null}
               </Tabs.Panel>

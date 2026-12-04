@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
 } from "react";
 import type {
   LoadFailure,
@@ -17,7 +18,9 @@ import {
   adoptLocalPreferences,
   applyLandscapeCardWidth,
   deletePlaythrough,
+  downloadPlaythroughExport,
   duplicatePlaythrough,
+  importPlaythroughArchive,
   listPlaythroughs,
   renamePlaythrough,
   resolveLibraryPreferences,
@@ -28,10 +31,11 @@ import {
   type PlaythroughSummary,
   type ResolvedLibraryPreferences,
 } from "../../api";
-import { cleanTag } from "../../../engine/tagTaxonomy";
+import { cleanTag, type TagTaxonomyConfig } from "../../../engine/tagTaxonomy";
 import { sortPlaythroughTags } from "../../../engine/playthroughTagTaxonomy";
 import { totalPagesFor, type PageSize } from "../../engine/pagination";
 import { useServerPagination } from "../../hooks/useServerPagination";
+import { useTagTaxonomy } from "../../hooks/useTagTaxonomy";
 import {
   ActionsMenu,
   Badge,
@@ -56,6 +60,7 @@ import {
   TagSidebar,
   Text,
   Tooltip,
+  type ActionsMenuItem,
 } from "../base";
 import { ConfirmModal, EditTagsModal, RenameModal } from "../common";
 import { TimelineModal } from "../modals/TimelineModal";
@@ -81,6 +86,7 @@ export type PlaythroughLibraryProps = {
    *  Ids and not documents: this list is a projection, not full playthroughs. */
   onCurrentDeleted?: (remainingIds: string[]) => void;
   onCurrentRenamed?: (updated: Playthrough) => void;
+  onOpenTagSettings?: () => void;
   /** MUST be a stable reference (a `setError`), because it is a dependency of the initial read. */
   onError: (message: string) => void;
 };
@@ -146,8 +152,11 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
     onClose,
     onCurrentDeleted,
     onCurrentRenamed,
+    onOpenTagSettings,
     onError,
   } = props;
+
+  const taxonomyConfig = useTagTaxonomy();
 
   const [playthroughs, setPlaythroughs] = useState<PlaythroughSummary[]>([]);
   const [globalTagCounts, setGlobalTagCounts] = useState<
@@ -180,6 +189,15 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
   const [timelineTarget, setTimelineTarget] = useState<{
     id: string;
     name: string;
+  } | null>(null);
+
+  // Archive import state
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<{
+    tone: "ok" | "warn";
+    message: string;
+    detail?: string;
   } | null>(null);
 
   const [search, setSearch] = useState("");
@@ -477,7 +495,10 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
     setTagsError(null);
     try {
       const updated = await updatePlaythroughTags(tagsTarget.id, nextTags);
-      const normalized = sortPlaythroughTags(updated.tags ?? nextTags);
+      const normalized = sortPlaythroughTags(
+        updated.tags ?? nextTags,
+        taxonomyConfig,
+      );
       setPlaythroughs((prev) =>
         prev.map((p) => (p.id === updated.id ? { ...p, tags: normalized } : p)),
       );
@@ -524,6 +545,48 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
     onClose?.();
   }
 
+  function triggerImportPicker() {
+    if (importing) return;
+    importInputRef.current?.click();
+  }
+
+  async function handleImportFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setImporting(true);
+    setImportNotice(null);
+    try {
+      const res = await importPlaythroughArchive(file);
+      pageCacheRef.current.clear();
+      await refresh({ force: true });
+
+      const storyLabel =
+        res.importedCount > 1
+          ? `${res.importedCount} timelines for "${res.playthrough.name}"`
+          : `"${res.playthrough.name}"`;
+      const imageLabel =
+        res.imageCount > 0
+          ? ` (${res.imageCount} ${res.imageCount === 1 ? "image" : "images"})`
+          : "";
+      const warningLabel =
+        res.warnings.length > 0
+          ? ` — ${res.warnings.length} ${res.warnings.length === 1 ? "warning" : "warnings"}`
+          : "";
+
+      setImportNotice({
+        tone: res.warnings.length > 0 ? "warn" : "ok",
+        message: `Imported ${storyLabel}${imageLabel}${warningLabel}.`,
+        detail: res.warnings.length > 0 ? res.warnings.join("\n") : undefined,
+      });
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  }
+
   const effectiveTagCounts = useMemo(() => {
     if (globalTagCounts.length > 0) return globalTagCounts;
     const map = new Map<string, number>();
@@ -561,6 +624,7 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
     <EditTagsModal
       entityName={tagsTarget.name}
       taxonomy="playthrough"
+      userConfig={taxonomyConfig}
       initialTags={tagsTarget.tags}
       libraryTags={effectiveTagCounts.map((t) => t.tag)}
       busy={tagsSaving}
@@ -650,8 +714,31 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
     />
   ) : null;
 
+  const importInput = (
+    <input
+      ref={importInputRef}
+      type="file"
+      hidden
+      accept=".zip,.blplay.zip,.json,application/zip,application/json"
+      onChange={(e) => void handleImportFileChange(e)}
+    />
+  );
+
   const body = (
     <Stack direction="column" align="stretch" gap="md" fullWidth>
+      {importInput}
+
+      {importNotice ? (
+        <StatusMessage
+          variant="banner"
+          tone={importNotice.tone}
+          detail={importNotice.detail}
+          onDismiss={() => setImportNotice(null)}
+        >
+          {importNotice.message}
+        </StatusMessage>
+      ) : null}
+
       {loadFailures.length > 0 && !failuresDismissed ? (
         <LoadFailuresBanner
           failures={loadFailures}
@@ -663,10 +750,12 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
         <TagSidebar
           title="Tags"
           taxonomy="playthrough"
+          userConfig={taxonomyConfig}
           tagCounts={effectiveTagCounts}
           activeTags={selectedTags}
           onToggleTag={toggleTagFilter}
           onClearTags={() => setSelectedTags([])}
+          onOpenSettings={onOpenTagSettings}
           emptyMessage="No tagged playthroughs yet. Use 'Edit Tags' on any card to categorize stories."
         />
 
@@ -759,6 +848,7 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
             lineageFilter={lineageFilter}
             showFullTitle={showFullTitle}
             showAllTags={showAllTags}
+            taxonomyConfig={taxonomyConfig}
             currentPlaythroughId={currentPlaythroughId}
             page={pager.page}
             pageSize={pager.pageSize}
@@ -768,6 +858,8 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
             onClearSearch={handleClearSearch}
             onToggleTag={toggleTagFilter}
             onNew={onNewPlaythrough ? handleNew : undefined}
+            onImport={triggerImportPicker}
+            importing={importing}
             onSelect={openCard}
             onRenameRequest={handleRenameRequest}
             onEditTagsRequest={handleEditTagsRequest}
@@ -797,6 +889,15 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
           subtitle="Open another story, filter by theme or setting tags, or manage this shelf."
           actions={
             <Stack direction="row" align="center" gap="sm">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={triggerImportPicker}
+                leftIcon="Upload"
+                disabled={importing}
+              >
+                {importing ? "Importing…" : "Import"}
+              </Button>
               {onNewPlaythrough ? (
                 <Button
                   variant="primary"
@@ -830,16 +931,27 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
         title="Playthrough Library"
         subtitle="Resume an existing story, filter by theme or setting tags, or start a new adventure."
         actions={
-          onNewPlaythrough ? (
+          <Stack direction="row" align="center" gap="sm">
             <Button
-              variant="primary"
+              variant="secondary"
               size="md"
-              onClick={handleNew}
-              leftIcon="Plus"
+              onClick={triggerImportPicker}
+              leftIcon="Upload"
+              disabled={importing}
             >
-              New Playthrough
+              {importing ? "Importing…" : "Import"}
             </Button>
-          ) : undefined
+            {onNewPlaythrough ? (
+              <Button
+                variant="primary"
+                size="md"
+                onClick={handleNew}
+                leftIcon="Plus"
+              >
+                New Playthrough
+              </Button>
+            ) : null}
+          </Stack>
         }
       />
 
@@ -862,6 +974,7 @@ export type PlaythroughShelfContentProps = {
   lineageFilter?: PlaythroughLineageFilter;
   showFullTitle?: boolean;
   showAllTags?: boolean;
+  taxonomyConfig?: TagTaxonomyConfig | null;
   currentPlaythroughId?: string;
   page: number;
   pageSize: PageSize;
@@ -871,6 +984,8 @@ export type PlaythroughShelfContentProps = {
   onClearSearch: () => void;
   onToggleTag: (tag: string) => void;
   onNew?: () => void;
+  onImport?: () => void;
+  importing?: boolean;
   onSelect: (id: string) => void;
   onRenameRequest: (id: string, currentName: string) => void;
   onEditTagsRequest: (id: string, currentName: string) => void;
@@ -892,6 +1007,7 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
     lineageFilter = "parents",
     showFullTitle = false,
     showAllTags = false,
+    taxonomyConfig = null,
     currentPlaythroughId,
     page,
     pageSize,
@@ -901,6 +1017,8 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
     onClearSearch,
     onToggleTag,
     onNew,
+    onImport,
+    importing = false,
     onSelect,
     onRenameRequest,
     onEditTagsRequest,
@@ -914,6 +1032,7 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
   const totalPages = totalPagesFor(total, pageSize);
 
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
     name: string;
@@ -921,6 +1040,21 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
   } | null>(null);
   const [deleteAllBranches, setDeleteAllBranches] = useState(false);
   const [deleteSaving, setDeleteSaving] = useState(false);
+
+  async function handleExport(
+    p: PlaythroughSummary,
+    includeTimelines: boolean,
+  ) {
+    if (exportingId) return;
+    setExportingId(p.id);
+    try {
+      await downloadPlaythroughExport(p.id, p.name, { includeTimelines });
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExportingId(null);
+    }
+  }
 
   async function handleDuplicate(id: string) {
     if (duplicatingId) return;
@@ -997,11 +1131,24 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
           <Text size="sm" tone="secondary" align="center">
             Start a new playthrough to generate a world and begin your story.
           </Text>
-          {onNew ? (
-            <Button variant="primary" size="md" onClick={onNew} leftIcon="Plus">
-              New Playthrough
-            </Button>
-          ) : null}
+          <Stack direction="row" align="center" gap="sm" wrap justify="center">
+            {onImport ? (
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={onImport}
+                leftIcon="Upload"
+                disabled={importing}
+              >
+                {importing ? "Importing…" : "Import Archive"}
+              </Button>
+            ) : null}
+            {onNew ? (
+              <Button variant="primary" size="md" onClick={onNew} leftIcon="Plus">
+                New Playthrough
+              </Button>
+            ) : null}
+          </Stack>
         </Stack>
       </Card>
     );
@@ -1034,14 +1181,19 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
         isCurrent={p.id === currentPlaythroughId}
         currentPlaythroughId={currentPlaythroughId}
         isDuplicating={duplicatingId === p.id}
+        isExporting={exportingId === p.id}
         selectedTags={selectedTags}
         showFullTitle={showFullTitle}
         showAllTags={showAllTags}
+        taxonomyConfig={taxonomyConfig}
         onSelect={onSelect}
         onToggleTag={onToggleTag}
         onRenameRequest={onRenameRequest}
         onEditTagsRequest={onEditTagsRequest}
         onOpenTimelines={onOpenTimelines}
+        onExportRequest={(includeTimelines) =>
+          void handleExport(p, includeTimelines)
+        }
         onDuplicateRequest={() => void handleDuplicate(p.id)}
         onDeleteRequest={() => requestDelete(p)}
       />
@@ -1052,14 +1204,19 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
         isCurrent={p.id === currentPlaythroughId}
         currentPlaythroughId={currentPlaythroughId}
         isDuplicating={duplicatingId === p.id}
+        isExporting={exportingId === p.id}
         selectedTags={selectedTags}
         showFullTitle={showFullTitle}
         showAllTags={showAllTags}
+        taxonomyConfig={taxonomyConfig}
         onSelect={onSelect}
         onToggleTag={onToggleTag}
         onRenameRequest={onRenameRequest}
         onEditTagsRequest={onEditTagsRequest}
         onOpenTimelines={onOpenTimelines}
+        onExportRequest={(includeTimelines) =>
+          void handleExport(p, includeTimelines)
+        }
         onDuplicateRequest={() => void handleDuplicate(p.id)}
         onDeleteRequest={() => requestDelete(p)}
       />
@@ -1217,14 +1374,17 @@ type ItemProps = {
   isCurrent: boolean;
   currentPlaythroughId?: string;
   isDuplicating: boolean;
+  isExporting: boolean;
   selectedTags: string[];
   showFullTitle: boolean;
   showAllTags: boolean;
+  taxonomyConfig: TagTaxonomyConfig | null;
   onSelect: (id: string) => void;
   onToggleTag: (tag: string) => void;
   onRenameRequest: (id: string, currentName: string) => void;
   onEditTagsRequest: (id: string, currentName: string) => void;
   onOpenTimelines?: (id: string, currentName: string) => void;
+  onExportRequest: (includeTimelines: boolean) => void;
   onDuplicateRequest: () => void;
   onDeleteRequest: () => void;
 };
@@ -1606,20 +1766,98 @@ function PlaythroughInfoRow({
   );
 }
 
+function buildPlaythroughMenuItems(params: {
+  playthrough: PlaythroughSummary;
+  hasTimelines: boolean;
+  isExporting: boolean;
+  isDuplicating: boolean;
+  onOpenTimelines?: (id: string, currentName: string) => void;
+  onRenameRequest: (id: string, currentName: string) => void;
+  onEditTagsRequest: (id: string, currentName: string) => void;
+  onExportRequest: (includeTimelines: boolean) => void;
+  onDuplicateRequest: () => void;
+  onDeleteRequest: () => void;
+}): ActionsMenuItem[] {
+  const {
+    playthrough: p,
+    hasTimelines,
+    isExporting,
+    isDuplicating,
+    onOpenTimelines,
+    onRenameRequest,
+    onEditTagsRequest,
+    onExportRequest,
+    onDuplicateRequest,
+    onDeleteRequest,
+  } = params;
+  return [
+    ...(onOpenTimelines
+      ? [
+          {
+            label: "Timelines",
+            icon: "GitFork" as const,
+            onClick: () => onOpenTimelines(p.id, p.name),
+          },
+        ]
+      : []),
+    {
+      label: "Rename",
+      icon: "Pencil",
+      onClick: () => onRenameRequest(p.id, p.name),
+    },
+    {
+      label: "Edit Tags",
+      icon: "Tag",
+      onClick: () => onEditTagsRequest(p.id, p.name),
+    },
+    {
+      label: isExporting ? "Exporting…" : "Export Archive",
+      icon: "Download",
+      disabled: isExporting,
+      onClick: () => onExportRequest(false),
+    },
+    ...(hasTimelines
+      ? [
+          {
+            label: isExporting ? "Exporting…" : "Export Timeline Tree",
+            icon: "GitFork" as const,
+            disabled: isExporting,
+            onClick: () => onExportRequest(true),
+          },
+        ]
+      : []),
+    {
+      label: isDuplicating ? "Duplicating…" : "Duplicate",
+      icon: "Copy",
+      disabled: isDuplicating,
+      onClick: onDuplicateRequest,
+    },
+    {
+      label: "Delete",
+      icon: "Trash2",
+      danger: true,
+      onClick: onDeleteRequest,
+    },
+  ];
+}
+
 function PlaythroughCard(props: ItemProps) {
   const {
     playthrough: p,
     isCurrent,
     currentPlaythroughId,
     isDuplicating,
+    isExporting,
     selectedTags,
     showFullTitle,
     showAllTags,
+    taxonomyConfig,
     onSelect,
     onToggleTag,
     onRenameRequest,
     onEditTagsRequest,
     onOpenTimelines,
+    onExportRequest,
     onDuplicateRequest,
     onDeleteRequest,
   } = props;
@@ -1688,39 +1926,18 @@ function PlaythroughCard(props: ItemProps) {
               ) : null}
               <ActionsMenu
                 label="More options"
-                items={[
-                  ...(onOpenTimelines
-                    ? [
-                        {
-                          label: "Timelines",
-                          icon: "GitFork" as const,
-                          onClick: () => onOpenTimelines(p.id, p.name),
-                        },
-                      ]
-                    : []),
-                  {
-                    label: "Rename",
-                    icon: "Pencil",
-                    onClick: () => onRenameRequest(p.id, p.name),
-                  },
-                  {
-                    label: "Edit Tags",
-                    icon: "Tag",
-                    onClick: () => onEditTagsRequest(p.id, p.name),
-                  },
-                  {
-                    label: isDuplicating ? "Duplicating…" : "Duplicate",
-                    icon: "Copy",
-                    disabled: isDuplicating,
-                    onClick: onDuplicateRequest,
-                  },
-                  {
-                    label: "Delete",
-                    icon: "Trash2",
-                    danger: true,
-                    onClick: onDeleteRequest,
-                  },
-                ]}
+                items={buildPlaythroughMenuItems({
+                  playthrough: p,
+                  hasTimelines,
+                  isExporting,
+                  isDuplicating,
+                  onOpenTimelines,
+                  onRenameRequest,
+                  onEditTagsRequest,
+                  onExportRequest,
+                  onDuplicateRequest,
+                  onDeleteRequest,
+                })}
               />
             </Stack>
           </Card.Interactive>
@@ -1745,6 +1962,7 @@ function PlaythroughCard(props: ItemProps) {
           tags={tags}
           activeTags={selectedTags}
           taxonomy="playthrough"
+          userConfig={taxonomyConfig}
           wrapAll={showAllTags}
           onToggleTag={onToggleTag}
           onEditTags={() => onEditTagsRequest(p.id, p.name)}
@@ -1772,14 +1990,17 @@ function PlaythroughRow(props: ItemProps) {
     isCurrent,
     currentPlaythroughId,
     isDuplicating,
+    isExporting,
     selectedTags,
     showFullTitle,
     showAllTags,
+    taxonomyConfig,
     onSelect,
     onToggleTag,
     onRenameRequest,
     onEditTagsRequest,
     onOpenTimelines,
+    onExportRequest,
     onDuplicateRequest,
     onDeleteRequest,
   } = props;
@@ -1848,39 +2069,18 @@ function PlaythroughRow(props: ItemProps) {
               ) : null}
               <ActionsMenu
                 label="More options"
-                items={[
-                  ...(onOpenTimelines
-                    ? [
-                        {
-                          label: "Timelines",
-                          icon: "GitFork" as const,
-                          onClick: () => onOpenTimelines(p.id, p.name),
-                        },
-                      ]
-                    : []),
-                  {
-                    label: "Rename",
-                    icon: "Pencil",
-                    onClick: () => onRenameRequest(p.id, p.name),
-                  },
-                  {
-                    label: "Edit Tags",
-                    icon: "Tag",
-                    onClick: () => onEditTagsRequest(p.id, p.name),
-                  },
-                  {
-                    label: isDuplicating ? "Duplicating…" : "Duplicate",
-                    icon: "Copy",
-                    disabled: isDuplicating,
-                    onClick: onDuplicateRequest,
-                  },
-                  {
-                    label: "Delete",
-                    icon: "Trash2",
-                    danger: true,
-                    onClick: onDeleteRequest,
-                  },
-                ]}
+                items={buildPlaythroughMenuItems({
+                  playthrough: p,
+                  hasTimelines,
+                  isExporting,
+                  isDuplicating,
+                  onOpenTimelines,
+                  onRenameRequest,
+                  onEditTagsRequest,
+                  onExportRequest,
+                  onDuplicateRequest,
+                  onDeleteRequest,
+                })}
               />
             </Stack>
           </Card.Interactive>
@@ -1905,6 +2105,7 @@ function PlaythroughRow(props: ItemProps) {
           tags={tags}
           activeTags={selectedTags}
           taxonomy="playthrough"
+          userConfig={taxonomyConfig}
           initialMaxVisible={6}
           wrapAll={showAllTags}
           onToggleTag={onToggleTag}

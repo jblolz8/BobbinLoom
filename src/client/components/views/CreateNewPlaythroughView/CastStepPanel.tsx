@@ -86,6 +86,7 @@ export type CastStepPanelProps = {
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: PageSize) => void;
   onCommitCustomPageSize: (raw: string) => boolean;
+  onOpenTagSettings?: () => void;
 };
 
 export function CastStepPanel({
@@ -121,6 +122,7 @@ export function CastStepPanel({
   onPageChange,
   onPageSizeChange,
   onCommitCustomPageSize,
+  onOpenTagSettings,
 }: CastStepPanelProps) {
   const selectedCastCount = selectedCastIds.length;
 
@@ -290,6 +292,7 @@ export function CastStepPanel({
           onModeChange={onChangeSidebarViewMode}
           collapsedCategories={collapsedCategories}
           onToggleCategory={onToggleCategoryCollapse}
+          onOpenSettings={onOpenTagSettings}
         />
 
         <Stack direction="column" align="stretch" gap="sm" flex1 fullWidth>
