@@ -505,13 +505,31 @@ export function usePlaythrough() {
   const [viewingChapterId, setViewingChapterId] = useState<string | null>(null);
 
   const activePlaythroughId = playthrough?.id ?? null;
+  const activePlaythroughIdRef = useRef<string | null>(activePlaythroughId);
+  activePlaythroughIdRef.current = activePlaythroughId;
+  const contextUsageSeqRef = useRef(0);
+
   useEffect(() => {
     if (!activePlaythroughId) return;
+    let cancelled = false;
+    const seq = ++contextUsageSeqRef.current;
     getContextUsage(activePlaythroughId, choicesEnabled)
-      .then(setTokenUsage)
+      .then((usage) => {
+        if (
+          cancelled ||
+          activePlaythroughIdRef.current !== activePlaythroughId ||
+          contextUsageSeqRef.current !== seq
+        ) {
+          return;
+        }
+        setTokenUsage(usage);
+      })
       .catch(() => {
         /* meter keeps last known value on failure */
       });
+    return () => {
+      cancelled = true;
+    };
   }, [activePlaythroughId, choicesEnabled]);
 
   // ── Per-playthrough input draft ──
@@ -538,12 +556,49 @@ export function usePlaythrough() {
     return false;
   })();
 
+  function refreshContextUsage(playthroughId: string) {
+    const seq = ++contextUsageSeqRef.current;
+    getContextUsage(playthroughId, choicesEnabled)
+      .then((usage) => {
+        if (
+          activePlaythroughIdRef.current !== playthroughId ||
+          contextUsageSeqRef.current !== seq
+        ) {
+          return;
+        }
+        setTokenUsage(usage);
+      })
+      .catch(() => {
+        /* the meter keeps its last value on failure */
+      });
+  }
+
+  function clearTransientViewState(options?: { clearTokenUsage?: boolean }) {
+    setViewingChapterId(null);
+    cancelEdit();
+    setRetryTarget(null);
+    setTruncateTarget(null);
+    setRevertTarget(null);
+    setBranchTarget(null);
+    setResummarizingChapterId(null);
+    setImagePromptRequest(null);
+    setCancelledNotice(null);
+    setFailedNotice(null);
+    setRawInput(null);
+    setRawOutput(null);
+    if (options?.clearTokenUsage) {
+      contextUsageSeqRef.current += 1;
+      setTokenUsage(null);
+    }
+  }
+
   async function loadPlaythrough(id: string) {
     try {
       const found = await getPlaythrough(id);
       if (found) {
         const oldId = playthrough?.id ?? null;
         if (oldId && oldId !== found.id) void persistDraft(oldId, input);
+        activePlaythroughIdRef.current = found.id;
         setPlaythrough(found);
         setChoices([]);
         // Patch feedback is never re-injected into the prompt (stateless by design),
@@ -556,12 +611,7 @@ export function usePlaythrough() {
         setLastPatchInfo(
           lastPatched?.patchInfo ?? { applied: [], rejected: [], warnings: [] },
         );
-        setRawInput(null);
-        setRawOutput(null);
-        setCancelledNotice(null);
-        setFailedNotice(null);
-        // A prompt modal belongs to the playthrough it was opened from.
-        setImagePromptRequest(null);
+        clearTransientViewState({ clearTokenUsage: oldId !== found.id });
         const { text, localWins } = resolveDraft(found);
         setInput(text);
         if (localWins && text && text !== found.draft)
@@ -1293,6 +1343,7 @@ export function usePlaythrough() {
       );
       setPlaythrough(updated);
       cancelEdit();
+      refreshContextUsage(updated.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1396,18 +1447,11 @@ export function usePlaythrough() {
         truncateTarget.id,
       );
       setPlaythrough(updated);
-      setTruncateTarget(null);
-      cancelEdit();
+      clearTransientViewState();
       setChoices([]);
       setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
-      setRawInput(null);
-      setRawOutput(null);
       // The story is shorter now; refresh the meter just like confirmRevert does (BUG-003).
-      getContextUsage(updated.id, choicesEnabled)
-        .then(setTokenUsage)
-        .catch(() => {
-          /* the meter keeps its last value on failure */
-        });
+      refreshContextUsage(updated.id);
     } catch (e) {
       const rawErr = toRawError(e);
       setTruncateTarget(null);
@@ -1440,21 +1484,11 @@ export function usePlaythrough() {
         toRevertRequestAnchor(revertTarget),
       );
       setPlaythrough(updated);
-      setRevertTarget(null);
-      setRetryTarget(null);
-      setTruncateTarget(null);
-      setViewingChapterId(null);
-      cancelEdit();
+      clearTransientViewState();
       setChoices([]);
       setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
-      setRawInput(null);
-      setRawOutput(null);
       // The story is shorter now; the meter must not keep measuring the old one.
-      getContextUsage(updated.id, choicesEnabled)
-        .then(setTokenUsage)
-        .catch(() => {
-          /* the meter keeps its last value on failure */
-        });
+      refreshContextUsage(updated.id);
     } catch (e) {
       const rawErr = toRawError(e);
       setRevertTarget(null);
@@ -1467,7 +1501,7 @@ export function usePlaythrough() {
     }
   }
 
-  async function confirmBranch(branchName?: string, asStandalone?: boolean) {
+  async function confirmBranch(branchName?: string) {
     if (!playthrough || !branchTarget || actionLoading) return;
     setActionLoading(true);
     setError(null);
@@ -1476,7 +1510,6 @@ export function usePlaythrough() {
         playthrough.id,
         branchTarget.id,
         branchName,
-        asStandalone,
       );
       setBranchTarget(null);
       resetTurnState(branched);
@@ -1494,13 +1527,17 @@ export function usePlaythrough() {
 
   async function handleResummarizeChapter(chapterId: string) {
     if (!playthrough || actionLoading) return;
+    const targetPlaythroughId = playthrough.id;
     setActionLoading(true);
     setError(null);
     setResummarizingChapterId(chapterId);
     try {
-      const updated = await resummarizeChapter(playthrough.id, chapterId);
+      const updated = await resummarizeChapter(targetPlaythroughId, chapterId);
+      if (activePlaythroughIdRef.current !== targetPlaythroughId) return;
       setPlaythrough(updated);
+      refreshContextUsage(updated.id);
     } catch (e) {
+      if (activePlaythroughIdRef.current !== targetPlaythroughId) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setActionLoading(false);
@@ -1540,15 +1577,13 @@ export function usePlaythrough() {
   ) {
     // Flush the current playthrough's draft before switching away.
     const oldId = playthrough?.id ?? null;
-    if (oldId && oldId !== newPlaythrough?.id) void persistDraft(oldId, input);
+    const nextId = newPlaythrough?.id ?? null;
+    if (oldId && oldId !== nextId) void persistDraft(oldId, input);
+    activePlaythroughIdRef.current = nextId;
     setPlaythrough(newPlaythrough);
     setChoices(initialChoices);
     setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
-    setRawInput(null);
-    setRawOutput(null);
-    setCancelledNotice(null);
-    setFailedNotice(null);
-    setImagePromptRequest(null);
+    clearTransientViewState({ clearTokenUsage: oldId !== nextId });
     if (newPlaythrough) {
       const { text, localWins } = resolveDraft(newPlaythrough);
       setInput(text);
@@ -1564,6 +1599,7 @@ export function usePlaythrough() {
     playthrough,
     setPlaythrough,
     resetTurnState,
+    refreshContextUsage,
     input,
     setInput,
     canContinue,

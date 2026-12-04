@@ -409,6 +409,7 @@ export default function App() {
           failedNotice={playthroughHook.failedNotice}
           tokenUsage={playthroughHook.tokenUsage}
           setTokenUsage={playthroughHook.setTokenUsage}
+          refreshContextUsage={playthroughHook.refreshContextUsage}
           rawInput={playthroughHook.rawInput}
           rawOutput={playthroughHook.rawOutput}
           editingMessageId={playthroughHook.editingMessageId}

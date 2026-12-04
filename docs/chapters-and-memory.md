@@ -84,10 +84,14 @@ Either way the chapter's summary is discarded (closing it again writes a new one
 state returns to how it was when the story reached that point. Nothing is regenerated, so a revert
 is instant.
 
-What a revert does **not** undo: closing a chapter has side effects of its own, and they stay —
-background characters the story had dropped remain dropped, and folded meta-summary text keeps its
-words. There is no undo, so the confirmation offers **Duplicate as backup**, which copies the
-playthrough and leaves the revert as a separate, deliberate click.
+What a revert does **not** undo: closing a chapter runs compaction and stale background-character
+pruning right before the next chapter's opening turn captures its snapshot. Reverting to an
+*earlier* chapter or archived response restores that earlier snapshot (bringing back characters
+dropped by *later* closes and rewinding *later* meta-summaries), while side effects baked into the
+snapshot right at your revert boundary—such as background characters pruned when that anchor chapter
+closed, or prose already folded into a surviving meta-summary whose dropped chapter IDs are
+stripped—remain. There is no undo, so the confirmation offers **Duplicate as backup**, which copies
+the playthrough and leaves the revert as a separate, deliberate click.
 
 Images generated in the discarded turns are removed with them (they become unreferenced). A
 **manual cover** pointing at one survives: the choice is yours, and it is kept.
@@ -105,32 +109,34 @@ matter how long the story runs, chapters roll up:
 - later folds ask the model to consolidate the existing meta-summary together with the new
   chapters, with high-importance memory events included verbatim
 
-Folding never deletes a chapter: it only changes which form the story takes in the prompt. If
-a consolidation call fails, the chapter ids still move into the meta-summary and the previous
-summary text is kept, so the state stays coherent and the next fold recovers.
+Folding never deletes a chapter: it only changes which form the story takes in the prompt. If a
+consolidation call fails, overflow chapters should stay out of the meta-summary's folded list so
+they remain in `RECENT CHAPTERS` and genuinely retry on the next fold (tracked in `BUG-019`). When
+an already-folded chapter is edited or re-summarized, re-compacting the rolling meta-summary is an
+explicit user action—nothing regenerates behind your back.
 
 ## Memory events
 
-The model chronicles the story as it unfolds by recording **1–2 timeline events per turn**: a short summary, a type (`action`, `dialogue`, `discovery`, `combat`, `milestone`), an importance rating (1–5), and relevant tags. These form the chronological Event Timeline displayed in the Journal tab and fuel semantic memory retrieval.
+The model chronicles the story as it unfolds by recording **1–2 Event Log entries per turn**: a short summary, a type (`action`, `dialogue`, `discovery`, `combat`, `milestone`), an importance rating (1–5), and relevant tags. These form the chronological **Event Log** displayed in the Journal tab and fuel memory retrieval.
 
 In the Journal tab, each event displays a turn badge (`T1`, `T4`, `T11`...) marking the narrative turn on which it occurred. Newly added events are stamped with the executed turn number as they are generated, preserving each event's historical turn as the story advances. Existing playthrough saves are also self-healed on load by cross-referencing event summaries with immutable assistant message turn logs.
 
-Tags are what make retrieval work — they carry the character names, location ids and quest ids the event belongs to, and the model is instructed to always include them. When a model specifies a character name in `characterInstanceId`, the engine automatically resolves it to the correct character ID, and newly added events are stamped with the executed turn number so the Journal timeline stays synchronized with the narrative.
+Tags are what make retrieval work — they carry the character names, location ids and quest ids the event belongs to, and the model is instructed to always include them. When a model specifies a character name in `characterInstanceId`, the engine automatically resolves it to the correct character ID, and newly added events are stamped with the executed turn number so the Journal Event Log stays synchronized with the narrative.
 
-Events are stored in three places, and older ones rotate down:
+Events are stored in two active layers (plus a deprecated read-only legacy slot), and older ones rotate down:
 
 | Layer | Holds |
 |---|---|
-| `memoryEvents` | The live event set — everything recent |
-| `memoryLayers.recent` | The hand-off set, drained on rotation |
-| `memoryLayers.compressed` | Older events, kept as a bounded archive |
+| `memoryEvents` | **Live Memory Events** — everything recent before rotation |
+| `memoryLayers.compressed` | **Compressed Memory** — older events kept as a bounded archive |
+| `memoryLayers.recent` | *(Deprecated / read-only)* — legacy bucket drained on rotation and retained for older saves |
 
 Rotation is driven by event count, not by turns or messages: once the live set reaches **60
-events**, those events and everything already in the hand-off set rotate into the compressed
-layer, which keeps the newest **50** and drops what falls out the back. Rotation is the only
+events**, events rotate into the compressed layer (currently capped at **50**; preserving
+high-importance/pinned milestones is tracked in `BUG-020` / Phase 4A–4B). Rotation is the only
 thing that retires an event — messages are never hidden to make room for memory.
 
-Chapters tag the events inside their turn range, and the Journal's event timeline groups them
+Chapters tag the events inside their turn range, and the Journal's Event Log groups them
 by chapter.
 
 ## How memory reaches the prompt

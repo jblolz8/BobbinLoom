@@ -19,21 +19,61 @@ const MEMORY_RETRIEVAL_BUDGET = 800;
  *  layer. Counted in events, never in chat messages — message count is not a
  *  proxy for memory pressure. */
 export const MEMORY_ROTATION_THRESHOLD = 60;
-/** Compressed-layer retention ceiling; older events are dropped. */
-const COMPRESSED_EVENT_CAP = 50;
+/** Compressed-layer retention ceiling; older low-importance events are dropped first. */
+export const COMPRESSED_EVENT_CAP = 50;
+/** Minimum importance rating treated as a milestone preserved ahead of routine events on rotation. */
+export const MILESTONE_IMPORTANCE_FLOOR = 4;
+
+/**
+ * Collect all memory events across active and archived layers, deduplicated by id.
+ * Later layers win on id collisions: compressed -> recent (legacy) -> live memoryEvents.
+ */
+export function getAllMemoryEvents(
+  state: Pick<Playthrough, "memoryEvents" | "memoryLayers">,
+): MemoryEvent[] {
+  const eventMap = new Map<string, MemoryEvent>();
+  for (const layer of [
+    state.memoryLayers?.compressed ?? [],
+    state.memoryLayers?.recent ?? [],
+    state.memoryEvents ?? [],
+  ]) {
+    for (const e of layer) {
+      eventMap.set(e.id, e);
+    }
+  }
+  return [...eventMap.values()];
+}
 
 export function cosineSimilarity(a: number[], b: number[]): number {
   if (a.length === 0 || b.length === 0 || a.length !== b.length) return 0;
+  let maxA = 0;
+  let maxB = 0;
+  for (let i = 0; i < a.length; i++) {
+    const va = a[i];
+    const vb = b[i];
+    if (!Number.isFinite(va) || !Number.isFinite(vb)) return 0;
+    const absA = Math.abs(va);
+    const absB = Math.abs(vb);
+    if (absA > maxA) maxA = absA;
+    if (absB > maxB) maxB = absB;
+  }
+  if (maxA === 0 || maxB === 0) return 0;
   let dot = 0;
   let normA = 0;
   let normB = 0;
   for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
+    const sa = a[i] / maxA;
+    const sb = b[i] / maxB;
+    dot += sa * sb;
+    normA += sa * sa;
+    normB += sb * sb;
   }
   const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom === 0 ? 0 : dot / denom;
+  if (!Number.isFinite(dot) || !Number.isFinite(denom) || denom === 0) {
+    return 0;
+  }
+  const sim = dot / denom;
+  return Number.isFinite(sim) ? sim : 0;
 }
 
 interface ScoredEvent {
@@ -41,30 +81,43 @@ interface ScoredEvent {
   score: number;
 }
 
-function scoreEventKeyword(event: MemoryEvent, state: Playthrough): number {
-  const characterIds = new Set(state.characters.map((c) => c.id));
-  const characterNames = new Set(
-    state.characters.map((c) => c.name.toLowerCase()),
-  );
-  const activeIds = new Set(state.activeCharacters ?? []);
-  const questIds = new Set((state.worldState ?? []).map((q) => q.id));
-  const flagSet = new Set(
-    (state.worldState ?? []).map((q) => q.name.toLowerCase()),
-  );
+interface KeywordScoringIndex {
+  characterIds: Set<string>;
+  characterNames: Set<string>;
+  activeIds: Set<string>;
+  questIds: Set<string>;
+  flagSet: Set<string>;
+}
 
+function buildKeywordScoringIndex(state: Playthrough): KeywordScoringIndex {
+  const worldState = state.worldState ?? [];
+  return {
+    characterIds: new Set(state.characters.map((c) => c.id)),
+    characterNames: new Set(state.characters.map((c) => c.name.toLowerCase())),
+    activeIds: new Set(state.activeCharacters ?? []),
+    questIds: new Set(worldState.map((q) => q.id)),
+    flagSet: new Set(worldState.map((q) => q.name.toLowerCase())),
+  };
+}
+
+function scoreEventKeyword(
+  event: MemoryEvent,
+  index: KeywordScoringIndex,
+): number {
   let score = event.importance * 3;
 
   if (
     event.characterInstanceId &&
-    characterIds.has(event.characterInstanceId)
+    index.characterIds.has(event.characterInstanceId)
   ) {
     score += 8;
-    if (activeIds.has(event.characterInstanceId)) score += 3;
+    if (index.activeIds.has(event.characterInstanceId)) score += 3;
   }
   for (const tag of event.tags) {
-    if (characterNames.has(tag.toLowerCase())) score += 6;
-    if (questIds.has(tag)) score += 4;
-    if (flagSet.has(tag)) score += 4;
+    const lowerTag = tag.toLowerCase();
+    if (index.characterNames.has(lowerTag)) score += 6;
+    if (index.questIds.has(tag)) score += 4;
+    if (index.flagSet.has(lowerTag)) score += 4;
   }
 
   score += Math.min(event.turn / 5, 5);
@@ -76,24 +129,14 @@ export function retrieveMemoriesVector(
   state: Playthrough,
   queryEmbedding: number[],
 ): string {
-  const eventMap = new Map<string, MemoryEvent>();
-  for (const layer of [
-    state.memoryEvents,
-    state.memoryLayers?.recent ?? [],
-    state.memoryLayers?.compressed ?? [],
-  ]) {
-    for (const e of layer) {
-      eventMap.set(e.id, e);
-    }
-  }
-
-  const allEvents = [...eventMap.values()];
+  const allEvents = getAllMemoryEvents(state);
   if (allEvents.length === 0) return "";
 
+  const scoringIndex = buildKeywordScoringIndex(state);
   const scored: ScoredEvent[] = [];
 
   for (const event of allEvents) {
-    let score = scoreEventKeyword(event, state);
+    let score = scoreEventKeyword(event, scoringIndex);
 
     if (
       event.embedding &&
@@ -147,19 +190,35 @@ export function rotateMemoryEvents(
   threshold: number = MEMORY_ROTATION_THRESHOLD,
 ): Playthrough {
   if (playthrough.memoryEvents.length < threshold) return playthrough;
-  const next = clone(playthrough);
-  if (!next.memoryLayers) {
-    next.memoryLayers = { recent: [], compressed: [] };
+  const combined = getAllMemoryEvents(playthrough);
+  let compressed: MemoryEvent[];
+  if (combined.length <= COMPRESSED_EVENT_CAP) {
+    compressed = combined;
+  } else {
+    const milestones = combined.filter(
+      (e) => e.importance >= MILESTONE_IMPORTANCE_FLOOR,
+    );
+    const routine = combined.filter(
+      (e) => e.importance < MILESTONE_IMPORTANCE_FLOOR,
+    );
+    const keptMilestones = milestones.slice(-COMPRESSED_EVENT_CAP);
+    const remainingSlots = COMPRESSED_EVENT_CAP - keptMilestones.length;
+    const keptRoutine =
+      remainingSlots > 0 ? routine.slice(-remainingSlots) : [];
+    const keptIds = new Set<string>();
+    for (const e of keptMilestones) keptIds.add(e.id);
+    for (const e of keptRoutine) keptIds.add(e.id);
+    compressed = combined.filter((e) => keptIds.has(e.id));
   }
-  next.memoryLayers.compressed = [
-    ...next.memoryLayers.compressed,
-    ...next.memoryLayers.recent,
-    ...next.memoryEvents,
-  ].slice(-COMPRESSED_EVENT_CAP);
-  next.memoryLayers.recent = [];
-  next.memoryEvents = [];
-  next.updatedAt = nowIso();
-  return next;
+  return {
+    ...playthrough,
+    memoryLayers: {
+      recent: [],
+      compressed: compressed.map((e) => clone(e)),
+    },
+    memoryEvents: [],
+    updatedAt: nowIso(),
+  };
 }
 
 export interface ActivatedEntry {

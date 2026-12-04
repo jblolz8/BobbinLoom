@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { applyStatePatch } from "../engine/engine";
+import {
+  applyStatePatch,
+  getAllMemoryEvents,
+  pendingCompactionChapters,
+} from "../engine/engine";
 import {
   seedMemorySummary,
   summaryFromContent,
@@ -196,7 +200,7 @@ export function buildFleshOutStoryContext(
   const scope = options?.scope ?? "chapter";
   if (scope === "timeline") {
     const charNameLower = character.name.toLowerCase();
-    const events = (loaded.memoryEvents ?? [])
+    const events = getAllMemoryEvents(loaded)
       .filter(
         (e) =>
           e.importance >= 3 ||
@@ -814,6 +818,41 @@ export type ResummarizeChapterResult =
   | { ok: true; state: Playthrough }
   | ActionFailure;
 
+function collectImportantEventsForChapters(
+  playthrough: Playthrough,
+  chapterIds: ReadonlySet<string>,
+) {
+  return getAllMemoryEvents(playthrough)
+    .filter(
+      (e) =>
+        e.chapterId &&
+        chapterIds.has(e.chapterId) &&
+        e.importance >= IMPORTANCE_FLOOR,
+    )
+    .map((e) => ({
+      type: e.type,
+      summary: e.summary,
+      importance: e.importance,
+      turn: e.turn,
+    }));
+}
+
+function mergeChapterTurnRange(
+  chapters: readonly Chapter[],
+  fallback?: { start: number; end: number },
+): { start: number; end: number } {
+  const starts = chapters.map((ch) => ch.turnRange.start);
+  const ends = chapters.map((ch) => ch.turnRange.end);
+  if (fallback) {
+    starts.push(fallback.start);
+    ends.push(fallback.end);
+  }
+  return {
+    start: Math.min(...starts),
+    end: Math.max(...ends),
+  };
+}
+
 /**
  * Roll older chapters into the single rolling meta-summary so the injected
  * `STORY SO FAR` section stays bounded. Mutates `loaded` in place.
@@ -826,8 +865,8 @@ export type ResummarizeChapterResult =
  * - Later folds = delta: the provider compacts against the existing meta-summary,
  *   with high-importance memory events passed in verbatim (deterministic floor).
  * - Non-destructive: chapters are never deleted; only which ones are injected
- *   changes. On provider failure we still fold the ids (chapterIds + turnRange)
- *   but keep the prior summary text — still a coherent state; next fold recovers.
+ *   changes. On provider failure, overflow chapters are NOT marked folded so they
+ *   remain in `RECENT CHAPTERS` and retry on the next fold or explicit Re-compact.
  */
 async function foldOldestChaptersIntoMetaSummaries(
   loaded: Playthrough,
@@ -835,17 +874,12 @@ async function foldOldestChaptersIntoMetaSummaries(
   signal?: AbortSignal,
 ): Promise<void> {
   loaded.storyMetaSummaries = loaded.storyMetaSummaries ?? [];
-  const foldedIds = new Set(
-    loaded.storyMetaSummaries.flatMap((m) => m.chapterIds),
+  const oldestOverflow = pendingCompactionChapters(
+    loaded.chapters ?? [],
+    loaded.storyMetaSummaries,
+    VERBATIM_CHAPTER_LIMIT,
   );
-  const uncompacted = (loaded.chapters ?? [])
-    .filter((ch) => !foldedIds.has(ch.id))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)); // oldest first
-
-  if (uncompacted.length <= VERBATIM_CHAPTER_LIMIT) return;
-
-  const overflowCount = uncompacted.length - VERBATIM_CHAPTER_LIMIT;
-  const oldestOverflow = uncompacted.slice(0, overflowCount);
+  if (oldestOverflow.length === 0) return;
 
   let target: ChapterMetaSummary;
   let remainingToFold: Chapter[];
@@ -875,28 +909,10 @@ async function foldOldestChaptersIntoMetaSummaries(
 
   // Collect high-importance memory events across all layers for the folded chapters.
   const targetChapterIds = new Set(remainingToFold.map((ch) => ch.id));
-  const eventMap = new Map<string, Playthrough["memoryEvents"][number]>();
-  for (const layer of [
-    loaded.memoryEvents,
-    loaded.memoryLayers?.recent ?? [],
-    loaded.memoryLayers?.compressed ?? [],
-  ]) {
-    for (const e of layer) {
-      if (
-        e.chapterId &&
-        targetChapterIds.has(e.chapterId) &&
-        e.importance >= IMPORTANCE_FLOOR
-      ) {
-        eventMap.set(e.id, e);
-      }
-    }
-  }
-  const importantEvents = [...eventMap.values()].map((e) => ({
-    type: e.type,
-    summary: e.summary,
-    importance: e.importance,
-    turn: e.turn,
-  }));
+  const importantEvents = collectImportantEventsForChapters(
+    loaded,
+    targetChapterIds,
+  );
 
   try {
     const result = await provider.compactStorySoFar(
@@ -911,38 +927,24 @@ async function foldOldestChaptersIntoMetaSummaries(
       signal,
     );
     target.summary = result.summary;
+
+    // Only mark overflow chapters as folded once compaction succeeds (BUG-019);
+    // on failure, leave remainingToFold out of `target.chapterIds` so they stay
+    // pending and retry on the next fold or explicit Re-compact.
+    for (const ch of remainingToFold) {
+      if (target.chapterIds.includes(ch.id)) continue;
+      target.chapterIds.push(ch.id);
+    }
+    const allFolded = (loaded.chapters ?? []).filter((ch) =>
+      target.chapterIds.includes(ch.id),
+    );
+    target.turnRange = mergeChapterTurnRange(allFolded, target.turnRange);
+    target.updatedAt = new Date().toISOString();
   } catch (error) {
-    // Degrade-and-warn: still fold the ids so the verbatim window shrinks, but
-    // keep the prior summary text. The folded chapters are still whole in the
-    // Journal; the next successful fold merges their content in.
     console.error(
       `foldOldestChaptersIntoMetaSummaries: compaction failed for ${loaded.id}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-
-  // Fold ids into the target meta and extend its turn range, regardless of
-  // whether the summary call succeeded. oldestOverflow covers everything to fold
-  // in this pass (in the seed case the seed chapter is already in target).
-  for (const ch of oldestOverflow) {
-    if (target.chapterIds.includes(ch.id)) continue;
-    target.chapterIds.push(ch.id);
-  }
-  const allFolded = (loaded.chapters ?? []).filter((ch) =>
-    target.chapterIds.includes(ch.id),
-  );
-  const starts = allFolded.map((ch) => ch.turnRange.start);
-  const ends = allFolded.map((ch) => ch.turnRange.end);
-  // Merge the target's EXISTING span: it may cover chapters archived in earlier
-  // passes (e.g. a seeded meta whose chapters are no longer in loaded.chapters).
-  // Without this, a subsequent fold collapses the range to only the newly folded
-  // chapters (e.g. {2,2} instead of {1,2}).
-  starts.push(target.turnRange.start);
-  ends.push(target.turnRange.end);
-  if (starts.length > 0) {
-    target.turnRange.start = Math.min(...starts);
-    target.turnRange.end = Math.max(...ends);
-  }
-  target.updatedAt = new Date().toISOString();
 }
 
 /**
@@ -1003,19 +1005,9 @@ export async function closeChapterAction(
   }
 
   // Collect memory events across all layers in the chapter's turn range.
-  // Dedup by id — an event might appear in multiple layers (memoryEvents +
-  // a memory layer that hasn't been fully synced).
-  const eventsMap = new Map<string, (typeof loaded.memoryEvents)[number]>();
-  for (const layer of [
-    loaded.memoryEvents,
-    loaded.memoryLayers?.recent ?? [],
-    loaded.memoryLayers?.compressed ?? [],
-  ]) {
-    for (const e of layer) {
-      if (e.turn >= chapterStartTurn) eventsMap.set(e.id, e);
-    }
-  }
-  const eventsToTag = [...eventsMap.values()];
+  const eventsToTag = getAllMemoryEvents(loaded).filter(
+    (e) => e.turn >= chapterStartTurn,
+  );
 
   // Create the chapter
   const chapter: Chapter = {
@@ -1222,14 +1214,251 @@ export async function resummarizeChapterAction(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
+  // Re-read fresh record after the awaited LLM call so concurrent turns/edits/reverts are never clobbered.
+  const fresh = load(dataDir, playthroughId);
+  if (isFailure(fresh)) return fresh;
+  const freshChapter = (fresh.chapters ?? []).find((ch) => ch.id === chapterId);
+  if (!freshChapter) {
+    return { ok: false, status: 404, error: "Chapter not found" };
+  }
+
   const now = new Date().toISOString();
-  chapter.name = summary.name;
-  chapter.shortDescription = summary.shortDescription;
-  chapter.fullSummary = summary.fullSummary;
+  freshChapter.name = summary.name;
+  freshChapter.shortDescription = summary.shortDescription;
+  freshChapter.fullSummary = summary.fullSummary;
+  freshChapter.updatedAt = now;
+  freshChapter.summaryDurationMs = summaryDurationMs;
+  fresh.updatedAt = now;
+  updatePlaythroughRecord(dataDir, fresh);
+
+  return { ok: true, state: fresh };
+}
+
+/**
+ * Directly edits an archived chapter's name, shortDescription, and/or fullSummary
+ * without invoking an LLM. Stamps `chapter.updatedAt` so stale-summary banners
+ * clear (and any compacted meta-summary containing this chapter is derived as stale).
+ */
+export function updateChapterAction(
+  dataDir: string,
+  playthroughId: string,
+  chapterId: string,
+  updates: {
+    name?: string;
+    shortDescription?: string;
+    fullSummary?: string;
+  },
+): ResummarizeChapterResult {
+  const loaded = load(dataDir, playthroughId);
+  if (isFailure(loaded)) return loaded;
+
+  const chapter = (loaded.chapters ?? []).find((ch) => ch.id === chapterId);
+  if (!chapter) {
+    return { ok: false, status: 404, error: "Chapter not found" };
+  }
+
+  const nextName = updates.name !== undefined ? updates.name.trim() : chapter.name;
+  const nextShort =
+    updates.shortDescription !== undefined
+      ? updates.shortDescription.trim()
+      : chapter.shortDescription;
+  const nextFull =
+    updates.fullSummary !== undefined
+      ? updates.fullSummary.trim()
+      : chapter.fullSummary;
+
+  if (!nextName) {
+    return { ok: false, status: 400, error: "Chapter name cannot be empty" };
+  }
+  if (!nextFull) {
+    return { ok: false, status: 400, error: "Chapter summary cannot be empty" };
+  }
+
+  const now = new Date().toISOString();
+  chapter.name = nextName;
+  chapter.shortDescription = nextShort;
+  chapter.fullSummary = nextFull;
   chapter.updatedAt = now;
-  chapter.summaryDurationMs = summaryDurationMs;
   loaded.updatedAt = now;
   updatePlaythroughRecord(dataDir, loaded);
 
   return { ok: true, state: loaded };
+}
+
+/**
+ * Directly edits the active rolling `Earlier Story` meta-summary prose without
+ * invoking an LLM. Stamps `meta.updatedAt`, clearing derived staleness.
+ */
+export function updateMetaSummaryAction(
+  dataDir: string,
+  playthroughId: string,
+  summary: string,
+): ResummarizeChapterResult {
+  const loaded = load(dataDir, playthroughId);
+  if (isFailure(loaded)) return loaded;
+
+  const trimmed = summary.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Earlier Story summary cannot be empty",
+    };
+  }
+
+  const metas = loaded.storyMetaSummaries ?? [];
+  if (metas.length === 0) {
+    return { ok: false, status: 404, error: "No Earlier Story meta-summary exists" };
+  }
+
+  const now = new Date().toISOString();
+  const latest = metas[metas.length - 1];
+  latest.summary = trimmed;
+  latest.updatedAt = now;
+  loaded.updatedAt = now;
+  updatePlaythroughRecord(dataDir, loaded);
+
+  return { ok: true, state: loaded };
+}
+
+/**
+ * Explicitly rebuilds/re-compacts the rolling `Earlier Story` meta-summary from
+ * all folded chapters plus any pending overflow chapters (e.g. after a folded chapter
+ * was edited/re-summarized or after an earlier compaction failed).
+ *
+ * Uses Option A clean rebuild (`priorSummary: null`, or direct copy if only 1 chapter)
+ * whenever all folded chapter IDs still resolve in `loaded.chapters`; falls back to
+ * passing `priorSummary: latest.summary` only if legacy unbacked chapter IDs exist.
+ */
+export async function recompactMetaSummaryAction(
+  dataDir: string,
+  playthroughId: string,
+  provider: TurnProvider,
+  signal?: AbortSignal,
+): Promise<ResummarizeChapterResult> {
+  const loaded = load(dataDir, playthroughId);
+  if (isFailure(loaded)) return loaded;
+
+  loaded.storyMetaSummaries = loaded.storyMetaSummaries ?? [];
+  const chapters = loaded.chapters ?? [];
+  const latest =
+    loaded.storyMetaSummaries.length > 0
+      ? loaded.storyMetaSummaries[loaded.storyMetaSummaries.length - 1]
+      : undefined;
+
+  const pending = pendingCompactionChapters(
+    chapters,
+    loaded.storyMetaSummaries,
+    VERBATIM_CHAPTER_LIMIT,
+  );
+
+  const chapterById = new Map(chapters.map((ch) => [ch.id, ch]));
+  const existingFoldedIds = latest ? [...latest.chapterIds] : [];
+  const targetIdSet = new Set<string>(existingFoldedIds);
+  for (const ch of pending) targetIdSet.add(ch.id);
+
+  const resolvedChapters = [...targetIdSet]
+    .map((id) => chapterById.get(id))
+    .filter((ch): ch is Chapter => Boolean(ch))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+  if (resolvedChapters.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: "No folded or overflow chapters are available to compact",
+    };
+  }
+
+  const hasUnbackedLegacyIds = existingFoldedIds.some(
+    (id) => !chapterById.has(id),
+  );
+  const now = new Date().toISOString();
+
+  let newSummary: string;
+  if (resolvedChapters.length === 1 && !hasUnbackedLegacyIds) {
+    // Single chapter clean seed — no LLM call needed.
+    newSummary = resolvedChapters[0].fullSummary;
+  } else {
+    const resolvedIdSet = new Set(resolvedChapters.map((ch) => ch.id));
+    const importantEvents = collectImportantEventsForChapters(
+      loaded,
+      resolvedIdSet,
+    );
+
+    try {
+      const result = await provider.compactStorySoFar(
+        {
+          priorSummary: hasUnbackedLegacyIds && latest ? latest.summary : null,
+          chapterTranscriptions: resolvedChapters.map((ch) => ({
+            name: ch.name,
+            fullSummary: ch.fullSummary,
+          })),
+          importantEvents,
+        },
+        signal,
+      );
+      newSummary = result.summary;
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Earlier Story compaction failed";
+      return { ok: false, status: 502, error: message };
+    }
+  }
+
+  if (signal?.aborted) {
+    return { ok: false, status: 499, error: "Request aborted by the client" };
+  }
+
+  // Re-read fresh record after the awaited LLM call so concurrent turns/edits/reverts are never clobbered.
+  const fresh = load(dataDir, playthroughId);
+  if (isFailure(fresh)) return fresh;
+  fresh.storyMetaSummaries = fresh.storyMetaSummaries ?? [];
+
+  // Guard against a concurrent revert/truncation dropping any chapter we just compacted (BUG-023).
+  const freshChapterIds = new Set((fresh.chapters ?? []).map((ch) => ch.id));
+  if (resolvedChapters.some((ch) => !freshChapterIds.has(ch.id))) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Chapters changed while Earlier Story was compacting; please retry",
+    };
+  }
+
+  const freshLatest =
+    fresh.storyMetaSummaries.length > 0
+      ? fresh.storyMetaSummaries[fresh.storyMetaSummaries.length - 1]
+      : undefined;
+
+  const mergedRange = mergeChapterTurnRange(
+    resolvedChapters,
+    hasUnbackedLegacyIds && latest ? latest.turnRange : undefined,
+  );
+  const completedAt = new Date().toISOString();
+
+  if (freshLatest) {
+    const mergedIds = hasUnbackedLegacyIds
+      ? [...targetIdSet]
+      : resolvedChapters.map((ch) => ch.id);
+    freshLatest.chapterIds = mergedIds;
+    freshLatest.turnRange = mergedRange;
+    freshLatest.summary = newSummary;
+    freshLatest.updatedAt = completedAt;
+  } else {
+    fresh.storyMetaSummaries.push({
+      id: `mch_${randomUUID()}`,
+      chapterIds: resolvedChapters.map((ch) => ch.id),
+      turnRange: mergedRange,
+      summary: newSummary,
+      createdAt: completedAt,
+      updatedAt: completedAt,
+    });
+  }
+
+  fresh.updatedAt = completedAt;
+  updatePlaythroughRecord(dataDir, fresh);
+
+  return { ok: true, state: fresh };
 }

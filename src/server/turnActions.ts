@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import {
   applyStatePatch,
   parseUserInput,
+  reconcileChaptersAfterTruncation,
   rotateMemoryEvents,
   scanLorebooks,
   takeTurnSnapshot,
@@ -25,9 +26,12 @@ import type {
   ScenarioSeed,
   TurnSnapshot,
 } from "../schemas";
-import type { TurnProvider } from "./provider";
-import type { PromptUsageBreakdown } from "./provider";
-import type { MeasuredUsage } from "./provider";
+import type {
+  MeasuredUsage,
+  PromptUsage,
+  PromptUsageBreakdown,
+  TurnProvider,
+} from "./provider";
 import {
   getLorebook,
   getPlaythroughRecord,
@@ -55,7 +59,39 @@ export type TokenUsage = {
   /** How many cast members are present vs absent in the current scene
    *  when this usage was measured — makes presence gating observable. */
   castPresence?: { present: number; absent: number };
+  /** Characters of visible current-chapter history excluded by the token budget. */
+  droppedHistoryChars?: number;
+  /** Count of visible current-chapter messages excluded by the token budget. */
+  droppedHistoryMessages?: number;
 };
+
+/** Single server builder for `TokenUsage`, used by `executeTurn`, `GET /context-usage`,
+ *  and `POST /close-chapter` so overflow counts and cast presence stay uniform. */
+export function buildTokenUsage(
+  promptUsage: PromptUsage,
+  contextWindow: number,
+  playthrough: Pick<Playthrough, "characters" | "activeCharacters">,
+  measuredUsage?: MeasuredUsage,
+): TokenUsage {
+  const present = playthrough.characters.filter((c) =>
+    playthrough.activeCharacters.includes(c.id),
+  ).length;
+  const absent = playthrough.characters.length - present;
+  return {
+    estimated: promptUsage.estimated,
+    contextWindow,
+    breakdown: promptUsage.breakdown,
+    castPresence: { present, absent },
+    ...(measuredUsage ? { measured: measuredUsage } : {}),
+    ...(promptUsage.droppedHistoryChars && promptUsage.droppedHistoryChars > 0
+      ? { droppedHistoryChars: promptUsage.droppedHistoryChars }
+      : {}),
+    ...(promptUsage.droppedHistoryMessages &&
+    promptUsage.droppedHistoryMessages > 0
+      ? { droppedHistoryMessages: promptUsage.droppedHistoryMessages }
+      : {}),
+  };
+}
 
 export type TurnExecution = {
   state: Playthrough;
@@ -298,10 +334,10 @@ export async function executeTurn(
     event.turn = currentTurn;
   }
 
-  if (newMemoryEvents.length > 0) {
+  if (newMemoryEvents.length > 0 && !options?.signal?.aborted) {
     try {
       const summaries = newMemoryEvents.map((e) => e.summary);
-      const embeddings = await provider.embedTexts(summaries);
+      const embeddings = await provider.embedTexts(summaries, options?.signal);
       for (let i = 0; i < newMemoryEvents.length; i++) {
         if (embeddings[i] && embeddings[i].length > 0) {
           newMemoryEvents[i].embedding = embeddings[i];
@@ -424,12 +460,6 @@ export async function executeTurn(
   });
 
   // ── Token usage: real measurement from the provider, or fixed fallback estimate ──
-  const castPresence = {
-    present: next.characters.filter((c) => next.activeCharacters.includes(c.id))
-      .length,
-    absent: next.characters.filter((c) => !next.activeCharacters.includes(c.id))
-      .length,
-  };
   const fallbackUsage = promptUsage
     ? null
     : assembleTurnPrompt(
@@ -449,13 +479,12 @@ export async function executeTurn(
         },
       ).promptUsage;
   const resolvedPromptUsage = promptUsage ?? fallbackUsage!;
-  const tokenUsage: TokenUsage = {
-    estimated: resolvedPromptUsage.estimated,
+  const tokenUsage = buildTokenUsage(
+    resolvedPromptUsage,
     contextWindow,
-    breakdown: resolvedPromptUsage.breakdown,
-    castPresence,
-    ...(measuredUsage ? { measured: measuredUsage } : {}),
-  };
+    next,
+    measuredUsage,
+  );
 
   // Self-calibrate: remember this turn's measured/estimated ratio so the NEXT
   // turn's budget maths self-corrects. Only a real measurement updates it —
@@ -693,6 +722,7 @@ export function truncateChat(
   }
 
   const next = deleteFrom(playthrough, index);
+  reconcileChaptersAfterTruncation(next);
   updatePlaythroughRecord(dataDir, next);
 
   // Persist FIRST, then collect. The truncated messages took their image refs
@@ -743,31 +773,15 @@ export function revertAction(
   // number.
   next.turn = Math.max(next.turn, plan.keptTailTurn);
 
-  // ── Un-archive the chapter the story resumes in ──
-  // The tag IS the archive marker: a message still carrying a dropped chapter's id
-  // becomes live again, while a hidden message WITHOUT one is a synthetic
-  // instruction ("Continue", a chapter opening) and stays hidden.
-  const dropped = new Set(plan.droppedChapterIds);
-  for (const message of next.messages) {
-    if (!message.chapterId || !dropped.has(message.chapterId)) continue;
-    delete message.chapterId;
-    message.hidden = false;
-  }
-
-  // ── Chapter records and the rolling meta-summary ──
+  // ── Chapter records, archived messages, meta-summaries & memory event tags ──
   // Runs AFTER the restore on purpose: a chapter-level revert restores the state as
   // the chapter ENDED, which still contains the chapter record this revert is
-  // un-closing — so the record has to be filtered out here, not assumed absent.
-  next.chapters = (next.chapters ?? []).filter(
-    (chapter) => !dropped.has(chapter.id),
-  );
-  next.storyMetaSummaries = (next.storyMetaSummaries ?? [])
-    .map((meta) => ({
-      ...meta,
-      chapterIds: meta.chapterIds.filter((id) => !dropped.has(id)),
-    }))
-    // A meta left with nothing folded into it is only dead weight in the prompt.
-    .filter((meta) => meta.chapterIds.length > 0);
+  // un-closing. `reconcileChaptersAfterTruncation` drops `plan.droppedChapterIds`,
+  // un-archives surviving messages (keeping synthetic hidden messages untouched),
+  // prunes/updates `storyMetaSummaries`, and untags all 3 memory layers in one pass.
+  reconcileChaptersAfterTruncation(next, {
+    dropChapterIds: plan.droppedChapterIds,
+  });
   next.currentChapterStartedAtTurn = plan.currentChapterStartedAtTurn;
 
   // ── The approximate path: no snapshot, so the restore rewound nothing ──
@@ -787,16 +801,6 @@ export function revertAction(
       };
     }
   }
-
-  // A surviving event tagged with a dropped chapter belongs to the running chapter
-  // now. A no-op on the restored path, where those tags were never set yet.
-  const untag = <T extends { chapterId?: string }>(event: T) => {
-    if (event.chapterId && dropped.has(event.chapterId)) delete event.chapterId;
-    return event;
-  };
-  next.memoryEvents.forEach(untag);
-  next.memoryLayers?.recent.forEach(untag);
-  next.memoryLayers?.compressed.forEach(untag);
 
   updatePlaythroughRecord(dataDir, next);
 

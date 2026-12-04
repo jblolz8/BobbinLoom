@@ -108,8 +108,9 @@ export type PlayViewProps = {
   confirmRevert: () => Promise<void>;
   branchTarget: ChatMessage | null;
   setBranchTarget: (msg: ChatMessage | null) => void;
-  confirmBranch: (branchName?: string, asStandalone?: boolean) => Promise<void>;
+  confirmBranch: (branchName?: string) => Promise<void>;
   handleResummarizeChapter: (chapterId: string) => Promise<void>;
+  refreshContextUsage?: (playthroughId: string) => void;
   handleWorldStateAction: (
     worldStateId: string,
     action: WorldStateAction,
@@ -493,10 +494,14 @@ export function PlayView(props: PlayViewProps) {
       renderInfoPane={(paneProps) => (
         <InfoPanel
           playthrough={playthrough}
+          tokenUsage={tokenUsage}
           onPlaythroughChange={(updater) => {
             setPlaythrough((prev) => {
               if (!prev) return typeof updater === "function" ? null : updater;
-              return typeof updater === "function" ? updater(prev) : updater;
+              if (typeof updater === "function") return updater(prev);
+              // Guard against late async responses from a previous playthrough overwriting the active one.
+              if (prev.id !== updater.id) return prev;
+              return updater;
             });
           }}
           onViewChapter={(chapterId) => {
@@ -516,6 +521,7 @@ export function PlayView(props: PlayViewProps) {
           }
           onOpenLibrary={(templateId) => openCharacterManager(templateId)}
           onOpenTimelines={() => setTimelinesOpen(true)}
+          onRefreshContextUsage={props.refreshContextUsage}
           actionLoading={actionLoading}
           imagePromptPreview={props.imagePromptPreview}
           {...paneProps}

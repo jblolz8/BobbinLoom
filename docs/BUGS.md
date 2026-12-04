@@ -1,10 +1,50 @@
 # Known Bugs
 
-**Next ID:** BUG-017
+**Next ID:** BUG-027
 
-All tracked bugs (`BUG-001` through `BUG-016`) are resolved.
+All tracked bugs (`BUG-001` through `BUG-026`) are resolved.
 
 ## Resolved
+
+### BUG-026 — `PUT /chapters/:chapterId` and `PUT /meta-summary` Returned HTTP `500` on Invalid JSON Field Types (Resolved in Phase 4A)
+- **Location:** `src/server/routes/playthroughs.ts`
+- **Resolution:** Switched both route body parsers from `.parse()` to `.safeParse()`, returning HTTP `400` with formatted validation details on malformed types.
+
+### BUG-025 — `OpenAICompatibleProvider.summarizeChapter` Leaked Raw JSON into `fullSummary` When JSON `name` Was Whitespace-Only (Resolved in Phase 4A)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Defaulted empty/whitespace-only trimmed `obj.name` to `"Untitled Chapter"` and gated JSON acceptance on `if (fullSummary)` so raw JSON envelopes never leak into `fullSummary`.
+
+### BUG-024 — `cosineSimilarity` Overflowed Extreme Magnitudes to `NaN` and Propagated `NaN` Components (Resolved in Phase 4A)
+- **Location:** `src/engine/contextBudgeting.ts`
+- **Resolution:** Added non-finite guards and max-absolute component rescaling per vector before accumulating dot product and norms so extreme magnitudes stay finite and `NaN`/non-finite inputs return `0`.
+
+### BUG-023 — `recompactMetaSummaryAction` Could Resurrect a Concurrently Reverted Chapter & Overwrite Narrowed Meta-Summary (Resolved in Phase 4A)
+- **Location:** `src/server/stateActions.ts`
+- **Resolution:** After re-reading fresh disk state post-`compactStorySoFar`, verified all compacted `resolvedChapters` still exist in `fresh.chapters` and returned HTTP `409` if a concurrent revert/truncation dropped any of them.
+
+### BUG-022 — `createPlaythroughFromSeed` Omitted `memoryLayers`, Leaking Future Rotated Compressed Events on Branch or Revert (Resolved in Phase 4A)
+- **Location:** `src/engine/playthroughFactory.ts`
+- **Resolution:** Initialized `memoryLayers: { recent: [], compressed: [] }` in `createPlaythroughFromSeed` and reset `target.memoryLayers` to empty arrays in `restoreSnapshotState` when restoring pre-rotation snapshots with `memoryLayers: undefined`.
+
+### BUG-021 — `scoreEventKeyword` Case-Sensitivity Bug Breaks World-State Tag Matching (Resolved in Phase 4A)
+- **Location:** `src/engine/contextBudgeting.ts`
+- **Resolution:** Lowercased `tag` before checking `flagSet.has(lowerTag)` so capitalized world-state tags receive the `+4` retrieval bonus consistently.
+
+### BUG-020 — 60-Event Rotation Drops High-Importance Milestones & Blinds Flesh-Out / Tag-Suggestion Readers (Resolved in Phase 4A)
+- **Location:** `src/engine/contextBudgeting.ts`, `src/server/stateActions.ts`, `src/server/routes/playthroughs.ts`
+- **Resolution:** Exported shared `getAllMemoryEvents` (deduplicated across compressed/recent/live layers with live winning) for `buildFleshOutStoryContext(scope: "timeline")`, `POST /suggest-tags`, compaction, and retrieval; updated `rotateMemoryEvents` to preserve `importance >= 4` milestones ahead of routine events while staying within the 50-event compressed cap and preserving chronological order.
+
+### BUG-019 — Chapter Re-Summarize Targets Wrong Chapter in Archive View, Ignores Compacted Meta-Summaries, & Failed Compaction Drops Chapters (Resolved in Phase 4A)
+- **Location:** `src/engine/chapterLifecycle.ts`, `src/server/stateActions.ts`, `src/server/routes/playthroughs.ts`, `src/client/components/views/PlayView/ChatPanel.tsx`, `src/client/components/views/PlayView/InfoPanel/JournalChaptersCard.tsx`
+- **Resolution:** Resolved `previousChapter` relative to `viewingChapterId` via `findPreviousChapterForOpening`; moved `target.chapterIds` updates inside the `try` block of `foldOldestChaptersIntoMetaSummaries` so failed folds stay pending; added derived `metaSummaryIsStale` / `pendingCompactionChapters` and an explicit **Re-compact Earlier Story** (`POST /meta-summary/recompact`) + inline edit flow in `JournalChaptersCard`.
+
+### BUG-018 — `Edit → Delete up to here` Inside an Archived Chapter Transcript Corrupts History (Resolved in Phase 4A)
+- **Location:** `src/client/components/common/ChatMessageCard/ChatMessageCard.tsx`, `src/client/hooks/usePlaythrough.ts`, `src/server/turnActions.ts`, `src/engine/chapterLifecycle.ts`
+- **Resolution:** Hidden `Delete up to here` when `isViewingArchive` is true, invoked `reconcileChaptersAfterTruncation` inside `truncateChat`, and cleared `viewingChapterId` plus transient edit/modal targets via shared `clearTransientViewState()`.
+
+### BUG-017 — Branching from an Archived Chapter Leaves Kept Messages Permanently Hidden & Opens Blank/Locked (Resolved in Phase 4A)
+- **Location:** `src/server/store.ts`, `src/engine/chapterLifecycle.ts`, `src/client/hooks/usePlaythrough.ts`
+- **Resolution:** Invoked `reconcileChaptersAfterTruncation(clone, { unarchiveTrailingChapter: true })` inside `branchPlaythroughRecord` so branching mid-chapter or at the end of a closed chapter un-archives surviving messages (`hidden = false`, clears orphaned `chapterId` tags) and cleared `viewingChapterId` inside `resetTurnState` and `loadPlaythrough`.
 
 ### BUG-016 — `injectThemeFirstPaint` Expanded `$'`/`$&`/`` $` `` in `customThemeColors` (Resolved in Phase 3A)
 - **Location:** `src/server/themeFirstPaint.ts`

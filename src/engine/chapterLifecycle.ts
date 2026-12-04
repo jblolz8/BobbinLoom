@@ -7,7 +7,22 @@
  *  promises something the prompt does not ask for, is a compile error rather than a runtime
  *  surprise.
  */
-import type { Chapter, ChapterOpeningMode, ChatMessage } from "../schemas";
+import type {
+  Chapter,
+  ChapterMetaSummary,
+  ChapterOpeningMode,
+  ChatMessage,
+  Playthrough,
+} from "../schemas";
+
+/** Most-recent chapters injected verbatim into STORY SO FAR; older ones fold into
+ *  the single rolling meta-summary (see ChapterMetaSummary). */
+export const VERBATIM_CHAPTER_LIMIT = 3;
+/** Auto-compact once verbatim chapters would exceed this count. */
+export const COMPACT_TRIGGER_COUNT = 4;
+/** Memory events at or above this importance pass verbatim into the compaction
+ *  prompt — a deterministic floor so high-importance beats are never lost. */
+export const IMPORTANCE_FLOOR = 3;
 
 export type ChapterOpeningModeInfo = {
   id: ChapterOpeningMode;
@@ -145,4 +160,173 @@ export function chapterStaleSignature(
     if (message.editedAt > latest) latest = message.editedAt;
   }
   return `${chapter.id}:${latest}`;
+}
+
+/**
+ * Reconciles chapter records, meta-summaries, archived messages, and memory-event chapter tags
+ * after a truncation or branch cut.
+ *
+ * - Drops any chapter whose messages are no longer completely present in `playthrough.messages`.
+ * - When `unarchiveTrailingChapter` is true (used when branching from a message inside or at the
+ *   end of a closed chapter), also un-archives the chapter owning the final surviving message so
+ *   the newly created branch resumes live rather than opening empty.
+ * - Un-archives surviving messages whose `chapterId` is no longer in `playthrough.chapters`
+ *   (`delete msg.chapterId; msg.hidden = false`), while preserving synthetic hidden messages
+ *   without a `chapterId`.
+ * - Clears orphaned `chapterId` tags from all three memory layers and strips dropped chapter IDs
+ *   from `storyMetaSummaries`.
+ */
+export function reconcileChaptersAfterTruncation(
+  playthrough: Playthrough,
+  options?: {
+    unarchiveTrailingChapter?: boolean;
+    dropChapterIds?: readonly string[];
+  },
+): void {
+  const liveMessageIds = new Set(playthrough.messages.map((m) => m.id));
+  const originalChapters = playthrough.chapters ?? [];
+  const explicitDropIds = options?.dropChapterIds?.length
+    ? new Set(options.dropChapterIds)
+    : null;
+
+  const droppedTrailingChapterId = options?.unarchiveTrailingChapter
+    ? playthrough.messages[playthrough.messages.length - 1]?.chapterId
+    : undefined;
+
+  const survivingChapters = originalChapters.filter((ch) => {
+    if (explicitDropIds?.has(ch.id)) return false;
+    if (droppedTrailingChapterId && ch.id === droppedTrailingChapterId) {
+      return false;
+    }
+    if (ch.messageIds.length > 0) {
+      return ch.messageIds.every((id) => liveMessageIds.has(id));
+    }
+    return playthrough.messages.some((m) => m.chapterId === ch.id);
+  });
+
+  const validChapterIds = new Set(survivingChapters.map((c) => c.id));
+  const survivingById = new Map(survivingChapters.map((c) => [c.id, c]));
+  const chaptersChanged = survivingChapters.length !== originalChapters.length;
+
+  if (chaptersChanged) {
+    playthrough.chapters = survivingChapters;
+  }
+
+  if (playthrough.storyMetaSummaries?.length) {
+    playthrough.storyMetaSummaries = playthrough.storyMetaSummaries
+      .map((meta) => {
+        const filteredIds = meta.chapterIds.filter((id) =>
+          validChapterIds.has(id),
+        );
+        if (filteredIds.length === 0) {
+          return { ...meta, chapterIds: filteredIds };
+        }
+        if (filteredIds.length === meta.chapterIds.length) {
+          return meta;
+        }
+        const survivingMetaChapters = filteredIds
+          .map((id) => survivingById.get(id))
+          .filter((ch): ch is Chapter => Boolean(ch));
+        const turnRange =
+          survivingMetaChapters.length > 0
+            ? {
+                start: Math.min(
+                  ...survivingMetaChapters.map((ch) => ch.turnRange.start),
+                ),
+                end: Math.max(
+                  ...survivingMetaChapters.map((ch) => ch.turnRange.end),
+                ),
+              }
+            : meta.turnRange;
+        if (survivingMetaChapters.length === 1) {
+          const sole = survivingMetaChapters[0];
+          return {
+            ...meta,
+            chapterIds: filteredIds,
+            turnRange,
+            summary: sole.fullSummary,
+            updatedAt: chapterSummaryStamp(sole),
+          };
+        }
+        // Multiple chapters survive after dropping folded chapters: reset updatedAt
+        // so `metaSummaryIsStale` surfaces the Stale badge immediately.
+        return {
+          ...meta,
+          chapterIds: filteredIds,
+          turnRange,
+          updatedAt: "",
+        };
+      })
+      .filter((meta) => meta.chapterIds.length > 0);
+  }
+
+  for (const msg of playthrough.messages) {
+    if (msg.chapterId && !validChapterIds.has(msg.chapterId)) {
+      delete msg.chapterId;
+      msg.hidden = false;
+    }
+  }
+
+  const untagOrphan = <T extends { chapterId?: string }>(event: T) => {
+    if (event.chapterId && !validChapterIds.has(event.chapterId)) {
+      delete event.chapterId;
+    }
+  };
+  playthrough.memoryEvents.forEach(untagOrphan);
+  playthrough.memoryLayers?.recent.forEach(untagOrphan);
+  playthrough.memoryLayers?.compressed.forEach(untagOrphan);
+
+  if (chaptersChanged) {
+    const lastRemaining = survivingChapters[survivingChapters.length - 1];
+    playthrough.currentChapterStartedAtTurn = lastRemaining
+      ? lastRemaining.turnRange.end + 1
+      : 1;
+  }
+}
+
+/**
+ * Resolves which archived chapter precedes a chapter-opening message.
+ * - In the live chat (`viewingChapterId === null`), returns the most recently closed chapter.
+ * - When viewing an archived chapter transcript, returns the chapter immediately before it
+ *   (or `undefined` when viewing the very first chapter).
+ */
+export function findPreviousChapterForOpening(
+  chapters: readonly Chapter[],
+  viewingChapterId: string | null,
+): Chapter | undefined {
+  if (chapters.length === 0) return undefined;
+  if (!viewingChapterId) return chapters[chapters.length - 1];
+  const idx = chapters.findIndex((c) => c.id === viewingChapterId);
+  return idx > 0 ? chapters[idx - 1] : undefined;
+}
+
+/**
+ * Derived, never stored: whether any chapter folded into `meta` has had its summary
+ * updated (re-summarized or manually edited) after `meta.updatedAt`.
+ */
+export function metaSummaryIsStale(
+  meta: ChapterMetaSummary,
+  chapters: readonly Chapter[],
+): boolean {
+  const foldedIds = new Set(meta.chapterIds);
+  return chapters.some(
+    (ch) => foldedIds.has(ch.id) && chapterSummaryStamp(ch) > meta.updatedAt,
+  );
+}
+
+/**
+ * Returns oldest-first uncompacted chapters that exceed `verbatimLimit` and are eligible
+ * (or pending retry after a failed compaction) to fold into `storyMetaSummaries`.
+ */
+export function pendingCompactionChapters(
+  chapters: readonly Chapter[],
+  metas: readonly ChapterMetaSummary[],
+  verbatimLimit: number = VERBATIM_CHAPTER_LIMIT,
+): Chapter[] {
+  const foldedIds = new Set(metas.flatMap((m) => m.chapterIds));
+  const uncompacted = chapters
+    .filter((ch) => !foldedIds.has(ch.id))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (uncompacted.length <= verbatimLimit) return [];
+  return uncompacted.slice(0, uncompacted.length - verbatimLimit);
 }

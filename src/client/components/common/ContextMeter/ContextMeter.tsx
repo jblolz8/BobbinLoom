@@ -292,6 +292,18 @@ export function ContextMeter({
         {formatPct(pct)} of context)
         {remaining > 0 ? ` · ${formatTokens(remaining)} remaining` : " · full"}
         {measured ? " · measured" : ""}
+        {tokenUsage.droppedHistoryMessages &&
+        tokenUsage.droppedHistoryMessages > 0 ? (
+          <span
+            title="Earlier messages in the current chapter do not fit in the prompt window — close a chapter in the Journal tab to summarize them."
+          >
+            {` · ${tokenUsage.droppedHistoryMessages} earlier ${tokenUsage.droppedHistoryMessages === 1 ? "msg" : "msgs"} outside context`}
+            {tokenUsage.droppedHistoryChars &&
+            tokenUsage.droppedHistoryChars > 0
+              ? ` (~${formatTokens(Math.ceil(tokenUsage.droppedHistoryChars / 4))} tok)`
+              : ""}
+          </span>
+        ) : null}
       </span>
     </div>
   );

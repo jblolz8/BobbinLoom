@@ -188,7 +188,7 @@ export class OpenAICompatibleProvider {
     const queryMessages = state.messages.filter((m) => !m.hidden).slice(-4);
     const queryText = queryMessages.map((m) => m.content).join("\n");
     const queryEmbeddings = queryText
-      ? await this.embedTexts([queryText])
+      ? await this.embedTexts([queryText], signal)
       : [[]];
     const queryEmbedding = queryEmbeddings[0] ?? [];
 
@@ -1394,15 +1394,15 @@ export class OpenAICompatibleProvider {
 
     if (extracted) {
       const obj = extracted as Record<string, unknown>;
-      const name =
-        typeof obj.name === "string" ? obj.name.trim() : "Untitled Chapter";
+      const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
+      const name = rawName || "Untitled Chapter";
       const shortDescription =
         typeof obj.shortDescription === "string"
           ? obj.shortDescription.trim()
           : "";
       const fullSummary =
         typeof obj.fullSummary === "string" ? obj.fullSummary.trim() : "";
-      if (name && fullSummary) {
+      if (fullSummary) {
         return { name, shortDescription, fullSummary };
       }
     }
@@ -1478,8 +1478,11 @@ export class OpenAICompatibleProvider {
     throw new Error("compactStorySoFar: empty response from provider");
   }
 
-  async embedTexts(texts: string[]): Promise<number[][]> {
-    if (texts.length === 0) return [];
+  async embedTexts(
+    texts: string[],
+    signal?: AbortSignal,
+  ): Promise<number[][]> {
+    if (texts.length === 0 || signal?.aborted) return [];
 
     const body: Record<string, unknown> = {
       model: this.config.model,
@@ -1487,7 +1490,12 @@ export class OpenAICompatibleProvider {
     };
 
     try {
-      const response = await this.executeRequest(body, "/embeddings");
+      const response = await this.executeRequest(
+        body,
+        "/embeddings",
+        undefined,
+        signal,
+      );
       const payload = (await response.json()) as {
         data?: Array<{ embedding?: number[] }>;
       };
@@ -1497,9 +1505,11 @@ export class OpenAICompatibleProvider {
       }
       return [];
     } catch (error) {
-      console.error(
-        `embedTexts failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      if (!signal?.aborted) {
+        console.error(
+          `embedTexts failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       return [];
     }
   }

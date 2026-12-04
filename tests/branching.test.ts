@@ -9,7 +9,6 @@ import {
   getPlaythroughRecord,
   listPlaythroughRecords,
   listPlaythroughTimelines,
-  promotePlaythroughBranchRecord,
   updatePlaythroughRecord,
 } from "../src/server/store";
 import { ensureMessageTurns, takeTurnSnapshot } from "../src/engine/engine";
@@ -220,7 +219,7 @@ describe("branching playthroughs", () => {
     ).toBeDefined();
   });
 
-  it("supports internal timeline branches vs standalone branches, listing and promotion", () => {
+  it("creates timeline branches linked to the root family while duplicate creates standalone copies", () => {
     const dir = mkdtempSync(join(tmpdir(), "bobbinloom-branch-"));
     tempDirs.push(dir);
 
@@ -234,72 +233,176 @@ describe("branching playthroughs", () => {
     });
     updatePlaythroughRecord(dir, original);
 
-    // 1. Internal branch (default)
-    const internalBranch = branchPlaythroughRecord(
+    // 1. Timeline branch
+    const branch = branchPlaythroughRecord(
       dir,
       original.id,
       "m1",
       "Secret Path",
     );
-    expect(internalBranch?.rootPlaythroughId).toBe(original.id);
-    expect(internalBranch?.isTimelineBranch).toBe(true);
+    expect(branch?.rootPlaythroughId).toBe(original.id);
+    expect(branch?.isTimelineBranch).toBe(true);
 
-    // 2. Standalone branch
-    const standaloneBranch = branchPlaythroughRecord(
-      dir,
-      original.id,
-      "m1",
-      "Spin-off Adventure",
-      true,
-    );
-    expect(standaloneBranch?.rootPlaythroughId).toBe(original.id);
-    expect(standaloneBranch?.isTimelineBranch).toBe(false);
+    // 2. Duplicate creates an unlinked standalone copy
+    const standaloneCopy = duplicatePlaythroughRecord(dir, original.id);
+    expect(standaloneCopy?.rootPlaythroughId).toBeUndefined();
+    expect(standaloneCopy?.isTimelineBranch).toBeUndefined();
 
-    // 3. Main save list by default hides internal timeline branches
+    // 3. Default list hides timeline branches, shows root and standalone copies
     const defaultList = listPlaythroughRecords(dir);
     const listedIds = defaultList.playthroughs.map((p) => p.id);
     expect(listedIds).toContain(original.id);
-    expect(listedIds).toContain(standaloneBranch?.id);
-    expect(listedIds).not.toContain(internalBranch?.id);
+    expect(listedIds).toContain(standaloneCopy?.id);
+    expect(listedIds).not.toContain(branch?.id);
 
     // 4. Including branches shows everything
     const fullList = listPlaythroughRecords(dir, {
       includeTimelineBranches: true,
     });
-    expect(fullList.playthroughs.map((p) => p.id)).toContain(
-      internalBranch?.id,
-    );
+    expect(fullList.playthroughs.map((p) => p.id)).toContain(branch?.id);
 
-    // 5. listPlaythroughTimelines returns all timelines of that playthrough family
+    // 5. listPlaythroughTimelines returns the branch family only
     const timelinesFromRoot = listPlaythroughTimelines(dir, original.id);
     expect(timelinesFromRoot.map((p) => p.id)).toEqual(
-      expect.arrayContaining([
-        original.id,
-        internalBranch!.id,
-        standaloneBranch!.id,
-      ]),
+      expect.arrayContaining([original.id, branch!.id]),
     );
+    expect(timelinesFromRoot.map((p) => p.id)).not.toContain(standaloneCopy!.id);
 
-    const timelinesFromBranch = listPlaythroughTimelines(
-      dir,
-      internalBranch!.id,
-    );
+    const timelinesFromBranch = listPlaythroughTimelines(dir, branch!.id);
     expect(timelinesFromBranch.map((p) => p.id)).toEqual(
-      expect.arrayContaining([
-        original.id,
-        internalBranch!.id,
-        standaloneBranch!.id,
-      ]),
+      expect.arrayContaining([original.id, branch!.id]),
     );
+  });
 
-    // 6. Promote internal branch to standalone
-    const promoted = promotePlaythroughBranchRecord(dir, internalBranch!.id);
-    expect(promoted?.isTimelineBranch).toBe(false);
+  it("un-archives surviving messages when branching mid-chapter or at the end of a closed chapter (BUG-017)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bobbinloom-branch-archive-"));
+    tempDirs.push(dir);
 
-    const listAfterPromotion = listPlaythroughRecords(dir);
-    expect(listAfterPromotion.playthroughs.map((p) => p.id)).toContain(
-      internalBranch!.id,
+    const original = createPlaythroughRecord(dir, "Chronicle");
+    original.turn = 3;
+    original.currentChapterStartedAtTurn = 3;
+    original.chapters = [
+      {
+        id: "ch_1",
+        name: "Chapter One",
+        shortDescription: "The start",
+        fullSummary: "Things began.",
+        turnRange: { start: 1, end: 2 },
+        messageIds: ["m1", "m2", "m3", "m4"],
+        memoryEventIds: ["mem_1"],
+        createdAt: "2026-09-01T00:05:00Z",
+      },
+    ];
+    original.memoryEvents = [
+      {
+        id: "mem_1",
+        playthroughId: original.id,
+        branchId: original.branchId,
+        type: "milestone",
+        summary: "Entered the gates",
+        importance: 4,
+        tags: ["Gate"],
+        turn: 1,
+        chapterId: "ch_1",
+        createdAt: "2026-09-01T00:01:00Z",
+      },
+    ];
+    const snapBeforeTurn2 = takeTurnSnapshot({
+      ...original,
+      turn: 1,
+      chapters: [],
+      currentChapterStartedAtTurn: 1,
+    });
+    const snapBeforeTurn3 = takeTurnSnapshot({
+      ...original,
+      turn: 2,
+      currentChapterStartedAtTurn: 3,
+    });
+    original.messages = [
+      {
+        id: "m1",
+        role: "user",
+        content: "Turn 1 in",
+        createdAt: "2026-09-01T00:01:00Z",
+        turn: 1,
+        chapterId: "ch_1",
+        hidden: true,
+      },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Turn 1 out",
+        createdAt: "2026-09-01T00:01:10Z",
+        turn: 1,
+        chapterId: "ch_1",
+        hidden: true,
+      },
+      {
+        id: "m3",
+        role: "user",
+        content: "Turn 2 in",
+        createdAt: "2026-09-01T00:02:00Z",
+        turn: 2,
+        chapterId: "ch_1",
+        hidden: true,
+      },
+      {
+        id: "m4",
+        role: "assistant",
+        content: "Turn 2 out",
+        createdAt: "2026-09-01T00:02:10Z",
+        turn: 2,
+        chapterId: "ch_1",
+        hidden: true,
+      },
+      {
+        id: "m5",
+        role: "user",
+        content: "Chapter opening instruction",
+        createdAt: "2026-09-01T00:03:00Z",
+        turn: 3,
+        hidden: true,
+      },
+      {
+        id: "m6",
+        role: "assistant",
+        content: "Chapter two opens",
+        createdAt: "2026-09-01T00:03:10Z",
+        turn: 3,
+        chapterOpening: true,
+      },
+    ];
+    original.snapshots = {
+      m4: snapBeforeTurn2,
+      m6: snapBeforeTurn3,
+    };
+    updatePlaythroughRecord(dir, original);
+
+    // Mid-chapter branch (at m2): ch_1 is dropped and m1/m2 become visible live messages.
+    const midBranch = branchPlaythroughRecord(dir, original.id, "m2", "Mid Ch1");
+    expect(midBranch).not.toBeNull();
+    expect(midBranch!.chapters).toHaveLength(0);
+    expect(midBranch!.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
+    expect(midBranch!.messages.every((m) => !m.hidden && !m.chapterId)).toBe(
+      true,
     );
+    expect(midBranch!.memoryEvents[0]?.chapterId).toBeUndefined();
+
+    // End-of-closed-chapter branch (at m4): snapshot still holds ch_1, so trailing chapter
+    // is un-archived and the branch resumes live instead of opening empty.
+    const endBranch = branchPlaythroughRecord(dir, original.id, "m4", "End Ch1");
+    expect(endBranch).not.toBeNull();
+    expect(endBranch!.chapters).toHaveLength(0);
+    expect(endBranch!.messages.map((m) => m.id)).toEqual([
+      "m1",
+      "m2",
+      "m3",
+      "m4",
+    ]);
+    expect(endBranch!.messages.every((m) => !m.hidden && !m.chapterId)).toBe(
+      true,
+    );
+    expect(endBranch!.memoryEvents[0]?.chapterId).toBeUndefined();
   });
 
   it("returns null when attempting to branch an unknown playthrough or message", () => {

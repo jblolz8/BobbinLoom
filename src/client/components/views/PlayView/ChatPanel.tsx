@@ -25,6 +25,7 @@ import type {
   FailedResponseNotice,
   ImagePromptRequest,
 } from "../../../hooks/usePlaythrough";
+import { findPreviousChapterForOpening } from "../../../../engine/chapterLifecycle";
 import { triggerHaptic } from "../../../utils/haptics";
 import { Button, Icon, Stack, StatusMessage } from "../../base";
 import {
@@ -536,9 +537,10 @@ export function ChatPanel(props: ChatPanelProps) {
           {showRealMessages.map((msg, index) => {
             const messageIndex = messageIndexMap.get(msg.id) ?? index;
             const previousChapter = msg.chapterOpening
-              ? (playthrough.chapters ?? [])[
-                  (playthrough.chapters ?? []).length - 1
-                ]
+              ? findPreviousChapterForOpening(
+                  playthrough.chapters ?? [],
+                  viewingChapterId,
+                )
               : undefined;
             const isResummarizing = previousChapter
               ? resummarizingChapterId === previousChapter.id

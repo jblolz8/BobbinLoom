@@ -154,7 +154,7 @@ export function CloseChapterModal({
       description={
         <>
           {visibleMessageCount} message{visibleMessageCount === 1 ? "" : "s"} in
-          the running chapter become an archived volume: the model writes a
+          the running chapter become an archived chapter: the model writes a
           name, a one-line description and a full summary, then opens the next
           chapter. The transcript and the memories stay.
         </>

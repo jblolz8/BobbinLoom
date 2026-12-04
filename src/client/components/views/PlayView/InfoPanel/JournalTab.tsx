@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import type {
-  LorebookSummary,
-  MemoryEvent,
-  Playthrough,
-} from "../../../../../schemas";
+import type { LorebookSummary, Playthrough } from "../../../../../schemas";
 import {
-  closeChapter,
+  buildImageUrl,
+  clearPlaythroughCover,
+  deleteCharacterPortrait,
+  deleteGalleryImage,
+  getCharacterAvatarUrl,
   listLorebooks,
-  type CloseChapterBody,
+  setOrUploadCharacterPortrait,
+  setPlaythroughCover,
+  uploadGalleryImage,
   type TokenUsage,
 } from "../../../../api";
 import {
@@ -20,36 +22,26 @@ import {
   Header,
   Icon,
   SearchBar,
-  Separator,
   Stack,
   StatusMessage,
   Text,
 } from "../../../base";
-import {
-  adoptLocalPreferences,
-  buildImageUrl,
-  clearPlaythroughCover,
-  deleteCharacterPortrait,
-  deleteGalleryImage,
-  getCharacterAvatarUrl,
-  setOrUploadCharacterPortrait,
-  setPlaythroughCover,
-  updateViewPreferences,
-  uploadGalleryImage,
-} from "../../../../api";
 import { buildCoverMedia } from "../../../../engine/coverMedia";
 import {
-  chapterStaleSignature,
-  chapterSummaryIsStale,
-} from "../../../../../engine/chapterLifecycle";
+  filterChapterEventGroups,
+  getSortedMemoryEvents,
+  groupEventsByChapter,
+} from "../../../../engine/journalEvents";
 import {
   GalleryModal,
   type GalleryUploadFile,
 } from "../../../modals/GalleryModal";
-import { CloseChapterModal } from "../../../modals/CloseChapterModal";
+import { JournalChaptersCard } from "./JournalChaptersCard";
 
 export function JournalTab({
   playthrough,
+  tokenUsage,
+  actionLoading,
   onPlaythroughChange,
   onViewChapter,
   onCloseChapterComplete,
@@ -58,8 +50,11 @@ export function JournalTab({
   onRevertToChapter,
   onStartNewWithSameScenario,
   onOpenTimelines,
+  onRefreshContextUsage,
 }: {
   playthrough: Playthrough;
+  tokenUsage?: TokenUsage | null;
+  actionLoading?: boolean;
   onPlaythroughChange: (updated: Playthrough) => void;
   onViewChapter: (chapterId: string) => void;
   onCloseChapterComplete: (tokenUsage: TokenUsage) => void;
@@ -77,15 +72,14 @@ export function JournalTab({
     originalName: string,
   ) => void;
   onOpenTimelines?: () => void;
+  onRefreshContextUsage?: (playthroughId: string) => void;
 }) {
-  const [closeModalOpen, setCloseModalOpen] = useState(false);
-  const [closing, setClosing] = useState(false);
-  const [closeError, setCloseError] = useState<string | null>(null);
   const [lorebookSummaries, setLorebookSummaries] = useState<LorebookSummary[]>(
     [],
   );
-  const [expandedChapters, setExpandedChapters] = useState<Set<string>>(
-    new Set(),
+  // Independent Event Log accordion state (decoupled from Chapters; Current Chapter defaults open).
+  const [expandedEventGroups, setExpandedEventGroups] = useState<Set<string>>(
+    () => new Set(["current"]),
   );
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [coverSaving, setCoverSaving] = useState(false);
@@ -94,34 +88,11 @@ export function JournalTab({
     null,
   );
   const [coverError, setCoverError] = useState<string | null>(null);
-  /** Which chapter's stale-summary note was dismissed, and for which edit signature. Keyed on the
-   *  chapter PLUS the signature, so a later edit warns again instead of being silenced for good.
-   *  The server owns the record; state starts empty and the mount effect below fills it. */
-  const [staleDismissals, setStaleDismissals] = useState<
-    Record<string, string>
-  >({});
 
-  // Filter state for timeline events
+  // Filter state for Event Log
   const [eventSearch, setEventSearch] = useState("");
   const [minImportance, setMinImportance] = useState<number>(0);
   const [hoverImportance, setHoverImportance] = useState<number | null>(null);
-
-  // A dismissal only ever ADDS a key, so the server's copy is merged UNDER whatever is already here:
-  // a dismissal made while this read was in flight must not be dropped when the answer lands.
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const { preferences } = await adoptLocalPreferences();
-      if (cancelled) return;
-      setStaleDismissals((current) => ({
-        ...(preferences.staleNoteDismissals ?? {}),
-        ...current,
-      }));
-    })().catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     listLorebooks()
@@ -237,153 +208,24 @@ export function JournalTab({
     }
   }
 
-  const events = useMemo(() => {
-    const all = new Map<string, MemoryEvent>();
-    for (const e of playthrough.memoryLayers?.compressed ?? [])
-      all.set(e.id, e);
-    for (const e of playthrough.memoryLayers?.recent ?? []) all.set(e.id, e);
-    for (const e of playthrough.memoryEvents) all.set(e.id, e);
-    return [...all.values()].sort((a, b) => b.turn - a.turn);
-  }, [playthrough]);
+  const events = useMemo(() => getSortedMemoryEvents(playthrough), [playthrough]);
 
-  type ChapterEventGroup = {
-    chapterId: string | null;
-    chapterName: string;
-    turnRange?: { start: number; end: number };
-    metaSummary?: string;
-    events: MemoryEvent[];
-  };
-
-  const chapterGroups = useMemo((): ChapterEventGroup[] => {
-    const all = new Map<string, MemoryEvent>();
-    for (const e of playthrough.memoryLayers?.compressed ?? [])
-      all.set(e.id, e);
-    for (const e of playthrough.memoryLayers?.recent ?? []) all.set(e.id, e);
-    for (const e of playthrough.memoryEvents) all.set(e.id, e);
-
-    const currentEvents: MemoryEvent[] = [];
-    const archiveMap = new Map<string, MemoryEvent[]>();
-
-    for (const e of all.values()) {
-      if (e.chapterId) {
-        const bucket = archiveMap.get(e.chapterId) ?? [];
-        bucket.push(e);
-        archiveMap.set(e.chapterId, bucket);
-      } else {
-        currentEvents.push(e);
-      }
-    }
-
-    const metas = playthrough.storyMetaSummaries ?? [];
-    const foldedIds = new Set<string>();
-    for (const m of metas) for (const id of m.chapterIds) foldedIds.add(id);
-
-    const groups: ChapterEventGroup[] = [];
-
-    groups.push({
-      chapterId: null,
-      chapterName: "Current Chapter",
-      events: currentEvents.sort((a, b) => b.turn - a.turn),
-    });
-
-    const archived = [...(playthrough.chapters ?? [])].reverse();
-    for (const ch of archived) {
-      if (foldedIds.has(ch.id)) continue;
-      const chEvents = archiveMap.get(ch.id) ?? [];
-      if (chEvents.length === 0) continue;
-      groups.push({
-        chapterId: ch.id,
-        chapterName: ch.name,
-        turnRange: ch.turnRange,
-        events: chEvents.sort((a, b) => b.turn - a.turn),
-      });
-    }
-
-    if (metas.length > 0) {
-      const latest = metas[metas.length - 1];
-      const metaEvents: MemoryEvent[] = [];
-      for (const id of latest.chapterIds) {
-        const evts = archiveMap.get(id) ?? [];
-        for (const e of evts) metaEvents.push(e);
-      }
-      if (metaEvents.length > 0 || latest.summary) {
-        groups.push({
-          chapterId: "compacted",
-          chapterName: `Chapters ${latest.chapterIds.length} (compacted)`,
-          turnRange: latest.turnRange,
-          metaSummary: latest.summary,
-          events: metaEvents.sort((a, b) => b.turn - a.turn),
-        });
-      }
-    }
-
-    return groups;
-  }, [playthrough]);
-
-  // Filtered groups based on search & importance
-  const filteredChapterGroups = useMemo(() => {
-    const query = eventSearch.trim().toLowerCase();
-    return chapterGroups
-      .map((group) => {
-        const filteredEvents = group.events.filter((e) => {
-          if (minImportance > 0 && e.importance < minImportance) return false;
-          if (query) {
-            const matchSummary = e.summary?.toLowerCase().includes(query);
-            const matchType = e.type?.toLowerCase().includes(query);
-            const matchTurn = `t${e.turn}`.toLowerCase().includes(query);
-            if (!matchSummary && !matchType && !matchTurn) return false;
-          }
-          return true;
-        });
-        return {
-          ...group,
-          events: filteredEvents,
-        };
-      })
-      .filter(
-        (group) =>
-          group.events.length > 0 ||
-          (!query && minImportance === 0 && group.chapterId === null),
-      );
-  }, [chapterGroups, eventSearch, minImportance]);
-
-  const visibleMessages = playthrough.messages.filter(
-    (m) => !m.hidden && !m.chapterId,
+  const chapterGroups = useMemo(
+    () => groupEventsByChapter(playthrough),
+    [playthrough],
   );
-  const canClose = visibleMessages.length >= 6;
 
-  /** The dialog owns its fields (and remembers the chosen connection); the call lives here,
-   *  because the play view owns the document the close answers with. */
-  async function handleCloseChapter(body: CloseChapterBody) {
-    setClosing(true);
-    setCloseError(null);
-    try {
-      const { state, tokenUsage } = await closeChapter(playthrough.id, body);
-      onPlaythroughChange(state);
-      onCloseChapterComplete(tokenUsage);
-      setCloseModalOpen(false);
-    } catch (e) {
-      setCloseError(
-        e instanceof Error ? e.message : "Closing the chapter failed",
-      );
-    } finally {
-      setClosing(false);
-    }
-  }
+  // Filtered groups based on search & importance (includes tag matching)
+  const filteredChapterGroups = useMemo(
+    () => filterChapterEventGroups(chapterGroups, eventSearch, minImportance),
+    [chapterGroups, eventSearch, minImportance],
+  );
 
-  function dismissStaleNote(chapterId: string, signature: string) {
-    // State first, then the write: the updater stays pure, so StrictMode's double invoke cannot send
-    // the patch twice. A failed write must not stop the note going away for this session.
-    const next = { ...staleDismissals, [chapterId]: signature };
-    setStaleDismissals(next);
-    void updateViewPreferences({ staleNoteDismissals: next }).catch(() => {});
-  }
-
-  function setChapterExpanded(chapterId: string, open: boolean) {
-    setExpandedChapters((prev) => {
+  function setEventGroupExpanded(groupKey: string, open: boolean) {
+    setExpandedEventGroups((prev) => {
       const next = new Set(prev);
-      if (open) next.add(chapterId);
-      else next.delete(chapterId);
+      if (open) next.add(groupKey);
+      else next.delete(groupKey);
       return next;
     });
   }
@@ -542,254 +384,19 @@ export function JournalTab({
         )}
       </Card>
 
-      {/* Chapters (The Chronicle) */}
-      <Card
-        as="section"
-        variant="elevated"
-        padding="md"
-        layout="column"
-        fullWidth
-      >
-        <Stack
-          direction="row"
-          align="center"
-          justify="between"
-          gap="xs"
-          fullWidth
-        >
-          <Stack direction="row" align="center" gap="xs">
-            <Icon name="Scroll" size={15} />
-            <Text
-              as="h3"
-              variant="label"
-              size="xs"
-              weight="semibold"
-              tone="secondary"
-              uppercase
-            >
-              Chapters
-            </Text>
-          </Stack>
-          <Badge variant="neutral" size="xs" pill>
-            {(playthrough.chapters?.length ?? 0) + 1}{" "}
-            {(playthrough.chapters?.length ?? 0) + 1 === 1
-              ? "volume"
-              : "volumes"}
-          </Badge>
-        </Stack>
-
-        <Stack direction="column" align="stretch" gap="sm" fullWidth>
-          {/* Active / Current Chapter */}
-          <Card variant="panel" padding="sm" layout="column" fullWidth>
-            <Stack
-              direction="row"
-              align="center"
-              justify="between"
-              gap="xs"
-              wrap
-              fullWidth
-            >
-              <Stack direction="row" align="center" gap="xs">
-                <Icon name="BookOpen" size={15} />
-                <Text as="h4" variant="title" size="sm" weight="semibold">
-                  Current Chapter
-                </Text>
-              </Stack>
-              <Badge variant="success" size="xs" pill>
-                ● Ongoing
-              </Badge>
-            </Stack>
-
-            <Stack
-              direction="row"
-              align="center"
-              justify="between"
-              gap="sm"
-              wrap
-              fullWidth
-            >
-              <Text size="xs" tone="muted">
-                {visibleMessages.length} message
-                {visibleMessages.length === 1 ? "" : "s"} in session
-                {!canClose
-                  ? ` (need ${6 - visibleMessages.length} more to close)`
-                  : " · Ready to summarize"}
-              </Text>
-              <Button
-                variant="primary"
-                size="sm"
-                leftIcon="BookmarkCheck"
-                disabled={!canClose || closing}
-                isLoading={closing}
-                onClick={() => setCloseModalOpen(true)}
-                title={
-                  !canClose
-                    ? "Play a bit longer before closing this chapter"
-                    : "Close and summarize this chapter into an archived volume"
-                }
-              >
-                {closing ? "Closing…" : "Close Chapter"}
-              </Button>
-            </Stack>
-          </Card>
-
-          {/* Archived Volumes */}
-          {[...(playthrough.chapters ?? [])].length > 0 ? (
-            <Stack direction="column" align="stretch" gap="xs" fullWidth>
-              {[...(playthrough.chapters ?? [])].reverse().map((ch) => {
-                const isExpanded = expandedChapters.has(ch.id);
-                // Derived, never stored: an edit after the summary was written makes it stale, and
-                // re-summarizing (which stamps the chapter) clears it with no second write.
-                const staleSignature = chapterSummaryIsStale(
-                  ch,
-                  playthrough.messages,
-                )
-                  ? chapterStaleSignature(ch, playthrough.messages)
-                  : null;
-                const staleNoteShown =
-                  staleSignature !== null &&
-                  staleDismissals[ch.id] !== staleSignature;
-                return (
-                  <Accordion
-                    key={ch.id}
-                    variant="panel"
-                    size="sm"
-                    icon="BookOpen"
-                    title={ch.name}
-                    open={isExpanded}
-                    onOpenChange={(open) => setChapterExpanded(ch.id, open)}
-                    badge={
-                      <Badge variant="neutral" size="xs">
-                        T{ch.turnRange.start} – T{ch.turnRange.end}
-                      </Badge>
-                    }
-                    summary={
-                      !isExpanded && ch.shortDescription ? (
-                        <Text size="xs" tone="muted" italic>
-                          {ch.shortDescription}
-                        </Text>
-                      ) : undefined
-                    }
-                  >
-                    <Stack
-                      direction="column"
-                      align="stretch"
-                      gap="sm"
-                      fullWidth
-                    >
-                      {ch.shortDescription ? (
-                        <Text as="p" size="xs" tone="muted" italic>
-                          {ch.shortDescription}
-                        </Text>
-                      ) : null}
-
-                      {staleNoteShown ? (
-                        <StatusMessage
-                          variant="banner"
-                          tone="warn"
-                          icon="TriangleAlert"
-                          onDismiss={() =>
-                            dismissStaleNote(ch.id, staleSignature)
-                          }
-                        >
-                          This summary was written before a later edit to this
-                          chapter&apos;s messages, so it may no longer match
-                          them.
-                        </StatusMessage>
-                      ) : null}
-
-                      <Text
-                        as="p"
-                        size="xs"
-                        tone="secondary"
-                        leading="relaxed"
-                        preWrap
-                      >
-                        {ch.fullSummary}
-                      </Text>
-
-                      <Separator spacing="none" />
-
-                      <Stack
-                        direction="row"
-                        align="center"
-                        justify="between"
-                        gap="xs"
-                        wrap
-                        fullWidth
-                      >
-                        <Text
-                          size="xs"
-                          tone="muted"
-                          title={`Archived: ${ch.createdAt ? new Date(ch.createdAt).toLocaleString() : "Unknown"}${ch.summaryDurationMs ? ` (summarized in ${(ch.summaryDurationMs / 1000).toFixed(1)}s)` : ""}`}
-                        >
-                          {ch.createdAt
-                            ? new Date(ch.createdAt).toLocaleDateString(
-                                undefined,
-                                {
-                                  month: "short",
-                                  day: "numeric",
-                                  year: "numeric",
-                                },
-                              )
-                            : ""}
-                        </Text>
-
-                        <Stack direction="row" align="center" gap="xs" wrap>
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            leftIcon="RefreshCw"
-                            disabled={resummarizingChapterId === ch.id}
-                            isLoading={resummarizingChapterId === ch.id}
-                            title="Rewrite this chapter's summary from its messages"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onResummarizeChapter(ch.id);
-                            }}
-                          >
-                            {resummarizingChapterId === ch.id
-                              ? "Summarizing…"
-                              : "Re-summarize"}
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            leftIcon="FileText"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onViewChapter(ch.id);
-                            }}
-                          >
-                            View Transcript
-                          </Button>
-                          <Button
-                            variant="danger"
-                            size="xs"
-                            leftIcon="Undo2"
-                            title="Discard every chapter after this one and make it the running chapter again"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRevertToChapter(ch.id, ch.name);
-                            }}
-                          >
-                            Revert to this Chapter
-                          </Button>
-                        </Stack>
-                      </Stack>
-                    </Stack>
-                  </Accordion>
-                );
-              })}
-            </Stack>
-          ) : (
-            <StatusMessage variant="inline" tone="neutral" icon="Layers">
-              No archived chapters yet. When you close a chapter, its transcript
-              and summary will be saved here.
-            </StatusMessage>
-          )}
-        </Stack>
-      </Card>
+      {/* Chapters & Earlier Story */}
+      <JournalChaptersCard
+        playthrough={playthrough}
+        tokenUsage={tokenUsage}
+        actionLoading={actionLoading}
+        onPlaythroughChange={onPlaythroughChange}
+        onViewChapter={onViewChapter}
+        onCloseChapterComplete={onCloseChapterComplete}
+        onResummarizeChapter={onResummarizeChapter}
+        resummarizingChapterId={resummarizingChapterId}
+        onRevertToChapter={onRevertToChapter}
+        onRefreshContextUsage={onRefreshContextUsage}
+      />
 
       {/* Media */}
       <Card
@@ -948,22 +555,6 @@ export function JournalTab({
         />
       ) : null}
 
-      {/* Close Chapter Modal */}
-      {closeModalOpen ? (
-        <CloseChapterModal
-          visibleMessageCount={visibleMessages.length}
-          isLoading={closing}
-          errorMessage={closeError}
-          onConfirm={(body) => {
-            void handleCloseChapter(body);
-          }}
-          onCancel={() => {
-            setCloseModalOpen(false);
-            setCloseError(null);
-          }}
-        />
-      ) : null}
-
       {/* Dramatis Personae (Cast & Acquaintances) */}
       <Card
         as="section"
@@ -1090,7 +681,7 @@ export function JournalTab({
         )}
       </Card>
 
-      {/* Event Timeline (Chronological Adventure Log) */}
+      {/* Event Log (Chronological Adventure Log) */}
       <Card
         as="section"
         variant="elevated"
@@ -1115,7 +706,7 @@ export function JournalTab({
               tone="secondary"
               uppercase
             >
-              Event Timeline
+              Event Log
             </Text>
           </Stack>
           <Badge variant="neutral" size="xs" pill>
@@ -1136,7 +727,7 @@ export function JournalTab({
             <SearchBar
               value={eventSearch}
               onChange={setEventSearch}
-              placeholder="Search events (turn, type, text)…"
+              placeholder="Search events (turn, type, tag, text)…"
               size="sm"
             />
           </Stack>
@@ -1213,9 +804,7 @@ export function JournalTab({
           <Stack direction="column" align="stretch" gap="sm" fullWidth>
             {filteredChapterGroups.map((group) => {
               const groupKey = group.chapterId ?? "current";
-              const isExpanded =
-                group.chapterId === null ||
-                expandedChapters.has(group.chapterId);
+              const isExpanded = expandedEventGroups.has(groupKey);
               return (
                 <Accordion
                   key={groupKey}
@@ -1224,11 +813,7 @@ export function JournalTab({
                   icon={group.chapterId ? "BookOpen" : "Bookmark"}
                   title={group.chapterName}
                   open={isExpanded}
-                  onOpenChange={(open) => {
-                    if (group.chapterId) {
-                      setChapterExpanded(group.chapterId, open);
-                    }
-                  }}
+                  onOpenChange={(open) => setEventGroupExpanded(groupKey, open)}
                   badge={
                     <Stack direction="row" align="center" gap="2xs">
                       <Badge variant="neutral" size="xs" pill>
@@ -1244,18 +829,6 @@ export function JournalTab({
                   }
                 >
                   <Stack direction="column" align="stretch" gap="xs" fullWidth>
-                    {group.metaSummary ? (
-                      <Text
-                        as="p"
-                        size="xs"
-                        tone="secondary"
-                        leading="relaxed"
-                        italic
-                      >
-                        {group.metaSummary}
-                      </Text>
-                    ) : null}
-
                     {group.events.map((e) => {
                       const isHigh = e.importance >= 4 && e.importance < 5;
                       const isCritical = e.importance >= 5;
@@ -1302,6 +875,23 @@ export function JournalTab({
                           >
                             {e.summary}
                           </Text>
+                          {e.tags && e.tags.length > 0 ? (
+                            <Stack direction="row" align="center" gap="2xs" wrap>
+                              {e.tags.map((tag) => (
+                                <Badge
+                                  key={tag}
+                                  variant="neutral"
+                                  size="xs"
+                                  pill
+                                  style={{ cursor: "pointer" }}
+                                  onClick={() => setEventSearch(tag)}
+                                  title={`Filter Event Log by "${tag}"`}
+                                >
+                                  {tag}
+                                </Badge>
+                              ))}
+                            </Stack>
+                          ) : null}
                         </Card>
                       );
                     })}

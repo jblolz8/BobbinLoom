@@ -177,7 +177,7 @@ export function RevertConfirmModal({
           <p className="revert-noway-back">
             {isRetry
               ? "Nothing is written until the new response arrives, so a failed or cancelled retry leaves the story as it is. Once it lands, the discarded messages are gone and this cannot be undone."
-              : "Background characters dropped when a chapter closed stay dropped, and this cannot be undone. Duplicate the playthrough first if you may want it back."}
+              : "Reverting restores the saved checkpoint at that point and cannot be undone (side effects already baked into that checkpoint remain). Duplicate the playthrough first if you may want this timeline back."}
           </p>
         </>
       }

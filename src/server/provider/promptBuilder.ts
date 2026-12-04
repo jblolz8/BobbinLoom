@@ -550,10 +550,11 @@ export function selectMessagesForBudget(
   budgetTokens: number,
   scale = 1,
   minMessages = MIN_HISTORY_MESSAGES,
-): { history: PromptMessage[]; droppedChars: number } {
+): { history: PromptMessage[]; droppedChars: number; droppedMessages: number } {
   const kept: PromptMessage[] = [];
   let used = 0;
   let droppedChars = 0;
+  let droppedMessages = 0;
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
@@ -561,6 +562,7 @@ export function selectMessagesForBudget(
       estimateTokens(message.content.length, scale) +
       PROMPT_MESSAGE_OVERHEAD_TOKENS;
     if (kept.length >= minMessages && used + cost > budgetTokens) {
+      droppedMessages = i + 1;
       droppedChars = messages
         .slice(0, i + 1)
         .reduce((n, m) => n + m.content.length, 0);
@@ -570,7 +572,7 @@ export function selectMessagesForBudget(
     used += cost;
   }
 
-  return { history: kept.reverse(), droppedChars };
+  return { history: kept.reverse(), droppedChars, droppedMessages };
 }
 
 /**
@@ -583,12 +585,12 @@ export function selectHistory(
   state: Playthrough,
   budgetTokens: number,
   scale = 1,
-): { history: PromptMessage[]; droppedChars: number } {
+): { history: PromptMessage[]; droppedChars: number; droppedMessages: number } {
   const visible = state.messages.filter((m) => !m.hidden);
   return selectMessagesForBudget(visible, budgetTokens, scale, MIN_HISTORY_MESSAGES);
 }
 
-/** STORY SO FAR block: the latest meta-summary plus the newest verbatim chapters. */
+/** STORY SO FAR block: the latest meta-summary plus all uncompacted chapters. */
 function buildStorySoFarSection(state: Playthrough): string {
   let storySoFarSection = "";
   const chapters = state.chapters ?? [];
@@ -600,12 +602,15 @@ function buildStorySoFarSection(state: Playthrough): string {
       parts.push(`EARLIER STORY:\n${latest.summary}`);
     }
     const foldedIds = new Set(metas.flatMap((m) => m.chapterIds));
-    const uncompacted = chapters.filter((ch) => !foldedIds.has(ch.id));
-    const recent = uncompacted.slice(-VERBATIM_CHAPTER_LIMIT);
-    if (recent.length) {
+    // Include ALL uncompacted chapters oldest-first so overflow chapters whose
+    // compaction failed (`BUG-019`) remain in `RECENT CHAPTERS` until folded.
+    const uncompacted = chapters
+      .filter((ch) => !foldedIds.has(ch.id))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (uncompacted.length) {
       parts.push(
         "RECENT CHAPTERS:\n" +
-          recent
+          uncompacted
             .map((ch) => `Chapter: ${ch.name} — ${ch.fullSummary}`)
             .join("\n\n"),
       );
@@ -618,9 +623,10 @@ function buildStorySoFarSection(state: Playthrough): string {
 export type AssembledTurnPrompt = {
   messages: PromptMessage[];
   promptUsage: PromptUsage;
-  /** Chars of visible history excluded by the budget. Not surfaced yet — the
-   *  hook for a future "not sent / close a chapter" meter segment. */
+  /** Chars of visible history excluded by the budget. */
   droppedHistoryChars: number;
+  /** Count of visible history messages excluded by the budget. */
+  droppedHistoryMessages: number;
   /** Non-blocking assembly warnings (e.g. skipped assistant_prefill under JSON
    *  mode, unrecognized `{{...}}` macros, regex budget exceeded). */
   warnings?: string[];
@@ -1025,7 +1031,7 @@ export function assembleTurnPrompt(
         PROMPT_MESSAGE_OVERHEAD_TOKENS
       : 0);
 
-  const { history, droppedChars } = selectMessagesForBudget(
+  const { history, droppedChars, droppedMessages } = selectMessagesForBudget(
     transformedVisible,
     Math.max(0, usable - fixedCost),
     tokenScale,
@@ -1080,8 +1086,16 @@ export function assembleTurnPrompt(
 
   return {
     messages: rawMessages,
-    promptUsage: { estimated, breakdown },
+    promptUsage: {
+      estimated,
+      breakdown,
+      ...(droppedChars > 0 ? { droppedHistoryChars: droppedChars } : {}),
+      ...(droppedMessages > 0
+        ? { droppedHistoryMessages: droppedMessages }
+        : {}),
+    },
     droppedHistoryChars: droppedChars,
+    droppedHistoryMessages: droppedMessages,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

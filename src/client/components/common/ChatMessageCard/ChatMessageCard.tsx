@@ -139,9 +139,9 @@ export function ChatDebugAccordion({
         tokenUsage,
         cast: tokenUsage?.castPresence ?? { present: 0, absent: 0 },
         memory: {
-          recent: playthrough.memoryLayers?.recent?.length ?? 0,
+          live: playthrough.memoryEvents?.length ?? 0,
           compressed: playthrough.memoryLayers?.compressed?.length ?? 0,
-          legacy: playthrough.memoryEvents?.length ?? 0,
+          recentLegacy: playthrough.memoryLayers?.recent?.length ?? 0,
           hiddenMessages: playthrough.messages.filter((m) => m.hidden).length,
           visibleMessages: playthrough.messages.filter((m) => !m.hidden).length,
         },
@@ -741,16 +741,18 @@ export function ChatMessageCard({
             >
               Cancel
             </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => onRequestTruncate(msg)}
-              disabled={actionLoading}
-              leftIcon={<Icon name="Trash2" size={12} />}
-              title="Permanently delete this message and everything after it"
-            >
-              Delete up to here
-            </Button>
+            {!isViewingArchive ? (
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => onRequestTruncate(msg)}
+                disabled={actionLoading}
+                leftIcon={<Icon name="Trash2" size={12} />}
+                title="Permanently delete this message and everything after it"
+              >
+                Delete up to here
+              </Button>
+            ) : null}
           </div>
         </div>
       ) : (

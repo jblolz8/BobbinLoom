@@ -29,6 +29,10 @@ export {
 } from "./characterFormat";
 
 export {
+  COMPRESSED_EVENT_CAP,
+  MEMORY_ROTATION_THRESHOLD,
+  MILESTONE_IMPORTANCE_FLOOR,
+  getAllMemoryEvents,
   cosineSimilarity,
   retrieveMemoriesVector,
   retrieveMemories,
@@ -38,5 +42,25 @@ export {
 } from "./contextBudgeting";
 
 export type { ActivatedEntry, LorebookScanOptions } from "./contextBudgeting";
+
+export {
+  VERBATIM_CHAPTER_LIMIT,
+  COMPACT_TRIGGER_COUNT,
+  IMPORTANCE_FLOOR,
+  reconcileChaptersAfterTruncation,
+  findPreviousChapterForOpening,
+  metaSummaryIsStale,
+  pendingCompactionChapters,
+} from "./chapterLifecycle";
+
+export {
+  resolveTimelineLineage,
+  buildTimelineGraphNodes,
+} from "./timelineLineage";
+
+export type {
+  TimelineGraphNode,
+  TimelineLineageMap,
+} from "./timelineLineage";
 
 export { repairMemoryEventTurns } from "./memoryEventRepairs";

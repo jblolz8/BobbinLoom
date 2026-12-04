@@ -11,6 +11,7 @@ type TabId = "player" | "chars" | "journal";
 
 export type InfoPanelProps = {
   playthrough: Playthrough;
+  tokenUsage?: TokenUsage | null;
   onPlaythroughChange: (
     updated: Playthrough | ((prev: Playthrough) => Playthrough),
   ) => void;
@@ -29,6 +30,7 @@ export type InfoPanelProps = {
   ) => void;
   onOpenLibrary?: (templateId: string) => void;
   onOpenTimelines?: () => void;
+  onRefreshContextUsage?: (playthroughId: string) => void;
   actionLoading: boolean;
   imagePromptPreview?: boolean;
   className?: string;
@@ -98,7 +100,10 @@ export function InfoPanel(props: InfoPanelProps) {
         </Tabs.Panel>
         <Tabs.Panel active={activeTab === "journal"}>
           <JournalTab
+            key={playthrough.id}
             playthrough={playthrough}
+            tokenUsage={props.tokenUsage}
+            actionLoading={props.actionLoading}
             onPlaythroughChange={props.onPlaythroughChange}
             onViewChapter={props.onViewChapter}
             onCloseChapterComplete={props.onCloseChapterComplete}
@@ -107,6 +112,7 @@ export function InfoPanel(props: InfoPanelProps) {
             resummarizingChapterId={props.resummarizingChapterId}
             onStartNewWithSameScenario={props.onStartNewWithSameScenario}
             onOpenTimelines={props.onOpenTimelines}
+            onRefreshContextUsage={props.onRefreshContextUsage}
           />
         </Tabs.Panel>
       </div>

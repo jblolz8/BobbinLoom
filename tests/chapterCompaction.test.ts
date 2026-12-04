@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeChapterAction } from "../src/server/stateActions";
+import {
+  closeChapterAction,
+  recompactMetaSummaryAction,
+  updateChapterAction,
+  updateMetaSummaryAction,
+} from "../src/server/stateActions";
 import {
   createPlaythroughRecord,
   getPlaythroughRecord,
@@ -14,7 +19,11 @@ import type {
   ParsedUserInput,
   Playthrough,
 } from "../src/schemas";
-import type { ProviderTurn, TurnProvider } from "../src/server/provider";
+import type {
+  ChapterCompactionInput,
+  ProviderTurn,
+  TurnProvider,
+} from "../src/server/provider";
 
 const tempDirs: string[] = [];
 
@@ -262,9 +271,10 @@ describe("chapter compaction (foldOldestChaptersIntoMetaSummaries via closeChapt
     expect(uncompacted.length).toBeLessThanOrEqual(3);
   });
 
-  it("degrades gracefully when the provider fails: ids still folded, prior summary retained", async () => {
+  it("preserves pending overflow on provider failure so later fold or re-compact recovers (BUG-019)", async () => {
     const dir = tempDir();
     const pt = createPlaythroughRecord(dir, "Degrade Test");
+    pt.chapters.push(makeChapter("ch_1", "C1", 1, 1));
     pt.storyMetaSummaries = [
       {
         id: "mch_seed",
@@ -280,7 +290,7 @@ describe("chapter compaction (foldOldestChaptersIntoMetaSummaries via closeChapt
     seedMessages(pt);
     updatePlaythroughRecord(dir, pt);
 
-    const provider = makeProvider({
+    const failingProvider = makeProvider({
       async compactStorySoFar() {
         throw new Error("provider down");
       },
@@ -294,16 +304,61 @@ describe("chapter compaction (foldOldestChaptersIntoMetaSummaries via closeChapt
         shortDescription: "s",
         fullSummary: "session summary",
       },
-      provider,
+      failingProvider,
       false,
     );
 
-    expect(result.ok).toBe(true); // still succeeds
+    expect(result.ok).toBe(true); // close still succeeds
     const loaded = getPlaythroughRecord(dir, pt.id)!;
     const meta = loaded.storyMetaSummaries[0];
-    // Ids folded (verbatim window shrinks) but summary text retained.
-    expect(meta.chapterIds).toEqual(["ch_1", "ch_2"]);
+    // Failed overflow chapters are NOT marked folded — they stay pending for retry.
+    expect(meta.chapterIds).toEqual(["ch_1"]);
     expect(meta.summary).toBe("C1 rolled summary");
+
+    // Explicit Re-compact absorbs pending overflow (`ch_2`) and rebuilds cleanly (`priorSummary: null`).
+    const calls: ChapterCompactionInput[] = [];
+    const recoveryProvider = makeProvider({
+      async compactStorySoFar(input) {
+        calls.push(input);
+        return { summary: "Rebuilt C1 + C2 summary" };
+      },
+    });
+    const recompact = await recompactMetaSummaryAction(
+      dir,
+      pt.id,
+      recoveryProvider,
+    );
+    expect(recompact.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].priorSummary).toBeNull();
+    expect(calls[0].chapterTranscriptions.map((c) => c.name)).toEqual([
+      "C1",
+      "C2",
+    ]);
+    const afterRecompact = getPlaythroughRecord(dir, pt.id)!;
+    expect(afterRecompact.storyMetaSummaries[0].chapterIds).toEqual([
+      "ch_1",
+      "ch_2",
+    ]);
+    expect(afterRecompact.storyMetaSummaries[0].summary).toBe(
+      "Rebuilt C1 + C2 summary",
+    );
+
+    // Inline chapter edit & Earlier Story edit work cleanly
+    const editCh = updateChapterAction(dir, pt.id, "ch_1", {
+      name: "Chapter One Revised",
+      fullSummary: "Revised C1 prose",
+    });
+    expect(editCh.ok).toBe(true);
+    const editMeta = updateMetaSummaryAction(
+      dir,
+      pt.id,
+      "Hand-tuned Earlier Story",
+    );
+    expect(editMeta.ok).toBe(true);
+    expect(getPlaythroughRecord(dir, pt.id)!.storyMetaSummaries[0].summary).toBe(
+      "Hand-tuned Earlier Story",
+    );
   });
 
   it("is non-destructive: chapters are never removed by compaction", async () => {

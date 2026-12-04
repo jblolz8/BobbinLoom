@@ -6,7 +6,7 @@ order: 5
 
 # BobbinLoom Glossary
 
-Canonical terms for BobbinLoom's prompting, character cast, and regex systems.
+Canonical terms for BobbinLoom's prompting, character cast, regex, appearance, chapter, memory, and timeline systems.
 
 ## Prompting
 
@@ -80,3 +80,31 @@ _Avoid_: dialogue colorizer
 **Style Preset**:
 An image-generation aesthetic preset (such as a Venice AI `style_preset`) configured on an Image Provider connection.
 _Avoid_: bare "preset"
+
+## Chapters, Memory & Story Branching
+
+**Prompt Timeline**:
+The ordered list of Prompt Entries and Engine Markers compiled into an outgoing turn prompt.
+_Avoid_: bare "Timeline" (collides with Event Log and Timeline Tree)
+
+**Event Log**:
+The per-turn chronological log of AI-recorded Memory Events displayed in the Journal tab and scored for semantic/keyword retrieval.
+_Avoid_: Event Timeline, Timeline Highlights, bare "Timeline"
+
+**Timelines (Timeline Tree)**:
+The family tree of forked playthrough branches rooted at an original story, viewed and switched via the Timeline Tree Graph.
+_Avoid_: bare "Timeline" (when ambiguous with Prompt Timeline or Event Log), internal vs. standalone branches
+
+**Chapter**:
+An archived save point of messages and its summary (`name`, `shortDescription`, `fullSummary`) that replaces raw transcript turns in `STORY SO FAR`.
+_Avoid_: Volume
+
+**Earlier Story (Meta-Summary)**:
+The rolling consolidated summary (`storyMetaSummaries`) that folds overflow Chapters beyond the 3 most recent verbatim Chapters in `STORY SO FAR`.
+
+**Live Memory Events**:
+The active working set of recent Memory Events (`memoryEvents`) before threshold rotation into Compressed Memory.
+_Avoid_: `legacy` (in Debug UI)
+
+**Compressed Memory**:
+The bounded archive (`memoryLayers.compressed`) holding rotated Memory Events; the legacy `memoryLayers.recent` bucket is deprecated and retained read-only for older saves.

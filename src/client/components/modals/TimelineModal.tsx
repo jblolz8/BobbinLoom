@@ -18,6 +18,7 @@ import {
   StatusMessage,
   Text,
 } from "../base";
+import { buildTimelineGraphNodes } from "../../../engine/timelineLineage";
 import {
   ConfirmModal,
   HierarchyGraph,
@@ -169,79 +170,14 @@ export function TimelineModal({
   );
 
   // Build parent-child relationship map across the loaded family
-  const { graphItems, parentByChildId, childrenCountById } = useMemo(() => {
-    const branchMap = new Map<string, Playthrough>();
-    for (const p of playthroughs) {
-      const bId = p.branchId || p.id;
-      if (!branchMap.has(bId)) {
-        branchMap.set(bId, p);
-      }
-    }
-
-    const byId = new Map(playthroughs.map((p) => [p.id, p]));
-    const parentByChild = new Map<string, Playthrough>();
-    const childCount = new Map<string, number>();
-
-    for (const p of playthroughs) {
-      let resolvedParent: Playthrough | undefined;
-      if (p.parentBranchId) {
-        const candidate = branchMap.get(p.parentBranchId);
-        if (candidate && candidate.id !== p.id) {
-          resolvedParent = candidate;
-        }
-      }
-      if (
-        !resolvedParent &&
-        p.rootPlaythroughId &&
-        p.rootPlaythroughId !== p.id
-      ) {
-        const rootCandidate = byId.get(p.rootPlaythroughId);
-        if (rootCandidate) {
-          resolvedParent = rootCandidate;
-        }
-      }
-      if (resolvedParent) {
-        parentByChild.set(p.id, resolvedParent);
-        childCount.set(
-          resolvedParent.id,
-          (childCount.get(resolvedParent.id) ?? 0) + 1,
-        );
-      }
-    }
-
-    // Sort playthroughs so roots and earlier fork turns appear cleanly in order
-    const sorted = [...playthroughs].sort((a, b) => {
-      const aTurn = a.createdFromTurn ?? 0;
-      const bTurn = b.createdFromTurn ?? 0;
-      if (aTurn !== bTurn) return aTurn - bTurn;
-      return a.createdAt.localeCompare(b.createdAt);
-    });
-
-    const items: HierarchyGraphItem<Playthrough>[] = sorted.map((p) => {
-      const parent = parentByChild.get(p.id);
-      const isActive = p.id === effectiveCurrentId;
-      const isSelected = selectedPlaythrough?.id === p.id;
-      const edgeLabel =
-        parent && p.createdFromTurn !== undefined
-          ? `Forked at T${p.createdFromTurn}`
-          : undefined;
-
-      return {
-        id: p.id,
-        parentId: parent?.id ?? null,
-        edgeLabel,
-        isActive,
-        isSelected,
-        data: p,
-      };
-    });
-
-    return {
-      graphItems: items,
-      parentByChildId: parentByChild,
-      childrenCountById: childCount,
-    };
-  }, [playthroughs, effectiveCurrentId, selectedPlaythrough]);
+  const { graphItems, parentByChildId, childrenCountById } = useMemo(
+    () =>
+      buildTimelineGraphNodes(playthroughs, {
+        activeId: effectiveCurrentId,
+        selectedId: selectedPlaythrough?.id ?? null,
+      }),
+    [playthroughs, effectiveCurrentId, selectedPlaythrough],
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteTarget || deleteSaving) return;

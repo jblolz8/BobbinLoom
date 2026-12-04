@@ -265,6 +265,7 @@ export function createPlaythroughFromSeed(
     characterTemplates,
     inventory,
     itemCatalog: items,
+    memoryLayers: { recent: [], compressed: [] },
     memoryEvents: [],
     messages:
       includeOpening && seed.openingText?.trim()
@@ -384,10 +385,11 @@ export function restoreSnapshotState(
   target.memoryEvents = clone(snapshot.memoryEvents);
   // memoryLayers were being captured by takeTurnSnapshot but never restored,
   // so a reverted branch kept the latest layers in its Journal. Restore them
-  // so the branch's memory view matches its branch point.
+  // (or reset to empty when restoring a pre-rotation snapshot whose layers were
+  // undefined) so future rotated events never leak backwards (BUG-022).
   target.memoryLayers = snapshot.memoryLayers
     ? clone(snapshot.memoryLayers)
-    : target.memoryLayers;
+    : { recent: [], compressed: [] };
   target.lorebookIds = snapshot.lorebookIds ?? [];
   target.lorebookTimingStates = snapshot.lorebookTimingStates
     ? clone(snapshot.lorebookTimingStates)

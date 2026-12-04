@@ -1,4 +1,9 @@
-import { buildMockAssistantTurn } from "../engine/engine";
+import {
+  buildMockAssistantTurn,
+  VERBATIM_CHAPTER_LIMIT,
+  COMPACT_TRIGGER_COUNT,
+  IMPORTANCE_FLOOR,
+} from "../engine/engine";
 import type {
   AssistantTurn,
   CharacterFormat,
@@ -27,6 +32,10 @@ export type PromptUsageBreakdown = {
 export type PromptUsage = {
   estimated: number;
   breakdown: PromptUsageBreakdown;
+  /** Characters of visible current-chapter history excluded by the token budget. */
+  droppedHistoryChars?: number;
+  /** Number of visible current-chapter messages excluded by the token budget. */
+  droppedHistoryMessages?: number;
 };
 
 export type ChapterCompactionInput = {
@@ -43,14 +52,7 @@ export type ChapterCompactionInput = {
   }[];
 };
 
-/** Most-recent chapters injected verbatim into STORY SO FAR; older ones fold into
- *  the single rolling meta-summary (see ChapterMetaSummary). */
-export const VERBATIM_CHAPTER_LIMIT = 3;
-/** Auto-compact once verbatim chapters would exceed this count. */
-export const COMPACT_TRIGGER_COUNT = 4;
-/** Memory events at or above this importance pass verbatim into the compaction
- *  prompt — a deterministic floor so high-importance beats are never lost. */
-export const IMPORTANCE_FLOOR = 3;
+export { VERBATIM_CHAPTER_LIMIT, COMPACT_TRIGGER_COUNT, IMPORTANCE_FLOOR };
 
 /** Real token counts reported by the provider for one request. Preferred over
  *  the chars/4 estimate whenever present; absent on providers that don't
@@ -114,7 +116,7 @@ export interface TurnProvider {
   /** Compute embedding vectors for one or more texts. Returns vectors in input
    *  order. Returns empty array when embeddings are unsupported (mock) or the
    *  API call fails — callers fall back to keyword-based retrieval. */
-  embedTexts(texts: string[]): Promise<number[][]>;
+  embedTexts(texts: string[], signal?: AbortSignal): Promise<number[][]>;
 
   /** Generate a detailed character sheet content blob from a background NPC's
    *  basic data and the current story context. Returns just the content string
@@ -304,7 +306,10 @@ export class MockProvider implements TurnProvider {
     );
   }
 
-  async embedTexts(_texts: string[]): Promise<number[][]> {
+  async embedTexts(
+    _texts: string[],
+    _signal?: AbortSignal,
+  ): Promise<number[][]> {
     return []; // mock doesn't support embeddings
   }
 

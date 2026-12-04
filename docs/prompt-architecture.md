@@ -140,9 +140,10 @@ Verified on an 8192-token connection with 1200 reserved: uncalibrated the prompt
 ```
 importance * 3
   + 8  if it belongs to a character currently in the cast
-  + 6  per tag matching a current character name
-  + 5  if a tag equals the CURRENT LOCATION
-  + 4  per matching world state id
+  + 3  additional bonus if that character is currently Active (In-Scene)
+  + 6  per tag matching a current character name (case-insensitive)
+  + 4  per tag matching an active world state id
+  + 4  per tag matching an active world state name
   + min(turn / 5, 5)                      recency
   + cosineSimilarity(queryEmbedding, event.embedding) * 10
 ```
@@ -156,7 +157,7 @@ Consequences:
 - Older chapters reach the model mainly through STORY SO FAR, not through this list. If a beat must survive, it belongs in a chapter summary.
 - The candidate pool is bounded by `rotateMemoryEvents` (`MEMORY_ROTATION_THRESHOLD = 60` live events, compressed layer capped at 50), so the oldest events are eventually dropped from retrieval.
 
-Both meter routes must build the same query embedding `generateTurn` does, or the meter reports a selection that is never sent. `embedTexts` returns `[]` on failure, which degrades to keyword-only scoring — that must never turn a read-only meter request into an error.
+Per `BUG-003`, read-only meter routes (`GET /api/playthroughs/:id/context-usage` and the post-close estimate in `POST /api/playthroughs/:id/close-chapter`) intentionally pass `queryEmbedding = []` (keyword-only scoring) so opening or refreshing the Context Meter never blocks on live `/embeddings` network calls or retries. Live turns call `embedTexts` when available and degrade to keyword-only scoring (`[]`) on failure. (Dedicated embedding provider/model overrides defaulting to keyword-only are planned in Phase 4B.)
 
 ---
 

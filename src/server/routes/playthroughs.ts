@@ -6,7 +6,7 @@ import {
   ClothingItemSchema,
 } from "../../schemas";
 import type { ScenarioPreferences } from "../../schemas";
-import { parseUserInput } from "../../engine/engine";
+import { getAllMemoryEvents, parseUserInput } from "../../engine/engine";
 import { assembleTurnPrompt } from "../openAiCompatibleProvider";
 import {
   CHARACTERS_DIR,
@@ -19,7 +19,6 @@ import {
   getPlaythroughRecord,
   listPlaythroughSummaries,
   listPlaythroughTimelines,
-  promotePlaythroughBranchRecord,
   renamePlaythroughRecord,
   resolveCast,
   resolvePresetForGeneration,
@@ -35,8 +34,15 @@ import {
   revertToSimpleCharacterAction,
   worldStateAction,
   resummarizeChapterAction,
+  updateChapterAction,
+  updateMetaSummaryAction,
+  recompactMetaSummaryAction,
 } from "../stateActions";
-import { buildOpeningPrompt, executeTurn } from "../turnActions";
+import {
+  buildOpeningPrompt,
+  buildTokenUsage,
+  executeTurn,
+} from "../turnActions";
 import { imageFilePath, sweepOrphansInDataDir } from "../imageStore";
 import { resolvePlaythroughCover } from "../coverResolver";
 import { loadPromptConfig } from "../promptConfigStore";
@@ -368,8 +374,9 @@ export const playthroughRoutes: FastifyPluginAsync<
         sections.push(`[Archived Chapters]\n${chapterLines.join("\n\n")}`);
       }
 
-      if (playthrough.memoryEvents.length > 0) {
-        const events = playthrough.memoryEvents
+      const allEvents = getAllMemoryEvents(playthrough);
+      if (allEvents.length > 0) {
+        const events = allEvents
           .slice(-40)
           .map((ev) => `- [Turn ${ev.turn} | ${ev.type}] ${ev.summary}`);
         sections.push(`[Event Timeline]\n${events.join("\n")}`);
@@ -500,7 +507,6 @@ export const playthroughRoutes: FastifyPluginAsync<
       .object({
         messageId: z.string().min(1),
         name: z.string().optional(),
-        asStandalone: z.boolean().optional(),
       })
       .parse(request.body ?? {});
     const branched = branchPlaythroughRecord(
@@ -508,7 +514,6 @@ export const playthroughRoutes: FastifyPluginAsync<
       params.id,
       body.messageId,
       body.name,
-      body.asStandalone,
     );
     if (!branched)
       return reply
@@ -521,14 +526,6 @@ export const playthroughRoutes: FastifyPluginAsync<
     const params = z.object({ id: z.string() }).parse(request.params);
     const timelines = listPlaythroughTimelines(dataDir, params.id);
     return { timelines };
-  });
-
-  app.post("/api/playthroughs/:id/promote", async (request, reply) => {
-    const params = z.object({ id: z.string() }).parse(request.params);
-    const promoted = promotePlaythroughBranchRecord(dataDir, params.id);
-    if (!promoted)
-      return reply.code(404).send({ error: "Playthrough not found" });
-    return reply.code(200).send(promoted);
   });
 
   app.post("/api/playthroughs/generate", async (request, reply) => {
@@ -751,19 +748,11 @@ export const playthroughRoutes: FastifyPluginAsync<
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
       },
     );
-    return {
-      estimated: promptUsage.estimated,
-      contextWindow: manager.getContextWindow(),
-      breakdown: promptUsage.breakdown,
-      castPresence: {
-        present: playthrough.characters.filter((c) =>
-          playthrough.activeCharacters.includes(c.id),
-        ).length,
-        absent: playthrough.characters.filter(
-          (c) => !playthrough.activeCharacters.includes(c.id),
-        ).length,
-      },
-    };
+    return buildTokenUsage(
+      promptUsage,
+      manager.getContextWindow(),
+      playthrough,
+    );
   });
 
   app.post(
@@ -1089,19 +1078,7 @@ export const playthroughRoutes: FastifyPluginAsync<
     );
     return {
       state: result.state,
-      tokenUsage: {
-        estimated: promptUsage.estimated,
-        contextWindow,
-        breakdown: promptUsage.breakdown,
-        castPresence: {
-          present: result.state.characters.filter((c) =>
-            result.state.activeCharacters.includes(c.id),
-          ).length,
-          absent: result.state.characters.filter(
-            (c) => !result.state.activeCharacters.includes(c.id),
-          ).length,
-        },
-      },
+      tokenUsage: buildTokenUsage(promptUsage, contextWindow, result.state),
     };
   });
 
@@ -1119,6 +1096,78 @@ export const playthroughRoutes: FastifyPluginAsync<
         dataDir,
         params.id,
         params.chapterId,
+        manager.getProvider(manager.chapterTextProviderId() ?? undefined),
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+
+      if (!result.ok)
+        return reply.code(result.status).send({ error: result.error });
+      return result.state;
+    },
+  );
+
+  app.put(
+    "/api/playthroughs/:id/chapters/:chapterId",
+    async (request, reply) => {
+      const params = z
+        .object({ id: z.string(), chapterId: z.string() })
+        .parse(request.params);
+      const parsedBody = z
+        .object({
+          name: z.string().optional(),
+          shortDescription: z.string().optional(),
+          fullSummary: z.string().optional(),
+        })
+        .safeParse(request.body ?? {});
+      if (!parsedBody.success) {
+        return reply.code(400).send({
+          error: `Invalid chapter update payload: ${parsedBody.error.issues.map((i) => i.message).join("; ")}`,
+        });
+      }
+
+      const result = updateChapterAction(
+        dataDir,
+        params.id,
+        params.chapterId,
+        parsedBody.data,
+      );
+      if (!result.ok)
+        return reply.code(result.status).send({ error: result.error });
+      return result.state;
+    },
+  );
+
+  app.put("/api/playthroughs/:id/meta-summary", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const parsedBody = z
+      .object({ summary: z.string() })
+      .safeParse(request.body ?? {});
+    if (!parsedBody.success) {
+      return reply.code(400).send({
+        error: `Invalid meta-summary payload: ${parsedBody.error.issues.map((i) => i.message).join("; ")}`,
+      });
+    }
+
+    const result = updateMetaSummaryAction(
+      dataDir,
+      params.id,
+      parsedBody.data.summary,
+    );
+    if (!result.ok)
+      return reply.code(result.status).send({ error: result.error });
+    return result.state;
+  });
+
+  app.post(
+    "/api/playthroughs/:id/meta-summary/recompact",
+    async (request, reply) => {
+      const params = z.object({ id: z.string() }).parse(request.params);
+      const controller = abortOnClientDisconnect(reply);
+
+      const result = await recompactMetaSummaryAction(
+        dataDir,
+        params.id,
         manager.getProvider(manager.chapterTextProviderId() ?? undefined),
         controller.signal,
       );

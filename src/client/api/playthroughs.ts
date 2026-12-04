@@ -29,6 +29,10 @@ export type TokenUsage = {
   /** Real prompt/completion tokens from the provider's last response, when reported. */
   measured?: { promptTokens: number; completionTokens?: number };
   castPresence?: { present: number; absent: number };
+  /** Characters of visible current-chapter history excluded by the token budget. */
+  droppedHistoryChars?: number;
+  /** Count of visible current-chapter messages excluded by the token budget. */
+  droppedHistoryMessages?: number;
 };
 
 export type TurnResponse = {
@@ -462,11 +466,10 @@ export function branchPlaythrough(
   id: string,
   messageId: string,
   name?: string,
-  asStandalone?: boolean,
 ): Promise<Playthrough> {
   return request<Playthrough>(`/api/playthroughs/${id}/branch`, {
     method: "POST",
-    body: JSON.stringify({ messageId, name, asStandalone }),
+    body: JSON.stringify({ messageId, name }),
   });
 }
 
@@ -478,10 +481,45 @@ export function listPlaythroughTimelines(
   );
 }
 
-export function promotePlaythroughBranch(id: string): Promise<Playthrough> {
-  return request<Playthrough>(`/api/playthroughs/${id}/promote`, {
-    method: "POST",
+export function updateChapter(
+  id: string,
+  chapterId: string,
+  updates: {
+    name?: string;
+    shortDescription?: string;
+    fullSummary?: string;
+  },
+): Promise<Playthrough> {
+  return request<Playthrough>(
+    `/api/playthroughs/${id}/chapters/${chapterId}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(updates),
+    },
+  );
+}
+
+export function updateMetaSummary(
+  id: string,
+  summary: string,
+): Promise<Playthrough> {
+  return request<Playthrough>(`/api/playthroughs/${id}/meta-summary`, {
+    method: "PUT",
+    body: JSON.stringify({ summary }),
   });
+}
+
+export function recompactMetaSummary(
+  id: string,
+  signal?: AbortSignal,
+): Promise<Playthrough> {
+  return request<Playthrough>(
+    `/api/playthroughs/${id}/meta-summary/recompact`,
+    {
+      method: "POST",
+      signal,
+    },
+  );
 }
 
 export function getGenerationProgress(

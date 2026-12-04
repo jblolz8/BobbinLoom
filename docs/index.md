@@ -38,7 +38,7 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 
 | Path | Holds |
 |---|---|
-| `data/playthroughs/<id>.json` | One playthrough — its world, cast, messages, chapters, snapshots |
+| `data/playthroughs/<id>/<id>.json` | One playthrough — its world, cast, messages, chapters, snapshots (plus its `images/` folder) |
 | `data/characters/<slug>/` | The character library: card JSON, versions, CCv2 sidecar, avatars |
 | `data/personas/<slug>/` | Player personas |
 | `data/lorebooks/<id>.json` | Lorebooks in SillyTavern World Info format |
@@ -52,13 +52,13 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 ## Feature index
 
 **Overview**
-- [Glossary](GLOSSARY.md) — canonical terms for prompting, regex scripts, and cast tiers
+- [Glossary](GLOSSARY.md) — canonical terms for prompting, regex scripts, cast tiers, chapters, memory, and timelines
 
 **Playing**
 - [Playthroughs](playthroughs.md) — creating, scenario generation, blank starts, drafts, duplication
 - [Turns & the chat surface](turns-and-chat.md) — the turn loop, message actions, choices, images, debug
 - [Chapters & memory](chapters-and-memory.md) — chapter save points, the memory event pipeline, Story So Far
-- [Timelines](timelines.md) — branching from any message, internal vs standalone branches
+- [Timelines](timelines.md) — branching from any message, family grouping, timeline tree graph
 
 **World**
 - [World state](world-state.md) — world state, inventory, NPCs

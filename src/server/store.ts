@@ -41,7 +41,9 @@ import {
   createInitialPlaythrough,
   createPlaythroughFromSeed,
   ensureMessageTurns,
+  reconcileChaptersAfterTruncation,
   repairMemoryEventTurns,
+  resolveTimelineLineage,
   restoreSnapshotState,
 } from "../engine/engine";
 import { loadAppSettings, saveAppSettings } from "./appSettingsStore";
@@ -1941,7 +1943,6 @@ export function branchPlaythroughRecord(
   id: string,
   messageId: string,
   branchName?: string,
-  asStandalone = false,
 ): Playthrough | null {
   const original = getPlaythroughRecord(dir, id);
   if (!original) return null;
@@ -2006,11 +2007,16 @@ export function branchPlaythroughRecord(
   clone.branchId = newBranchId;
   clone.parentBranchId = original.branchId;
   clone.rootPlaythroughId = original.rootPlaythroughId ?? original.id;
-  clone.isTimelineBranch = !asStandalone;
+  clone.isTimelineBranch = true;
   clone.createdFromTurn = targetMessage.turn ?? clone.turn;
   clone.name =
     branchName?.trim() || `${original.name} (Branch T${clone.createdFromTurn})`;
   clone.messages = keptMessages;
+
+  // Reconcile archived chapters & messages after truncation (BUG-017):
+  // un-archives surviving messages whose chapter was dropped or owns the branch point
+  // so a branch from an archived chapter resumes live instead of opening blank.
+  reconcileChaptersAfterTruncation(clone, { unarchiveTrailingChapter: true });
 
   // Memory events/layers are restored by restoreSnapshotState (which now copies
   // memoryLayers from the snapshot), so no turn-based filtering is needed here.
@@ -2054,28 +2060,13 @@ export function listPlaythroughTimelines(
   dir: string,
   id: string,
 ): Playthrough[] {
-  const current = getPlaythroughRecord(dir, id);
-  if (!current) return [];
-  const rootId = current.rootPlaythroughId ?? current.id;
-
   const all = listPlaythroughRecords(dir, {
     includeTimelineBranches: true,
   }).playthroughs;
-  return all.filter(
-    (p) => (p.rootPlaythroughId ?? p.id) === rootId || p.id === rootId,
-  );
-}
-
-export function promotePlaythroughBranchRecord(
-  dir: string,
-  id: string,
-): Playthrough | null {
-  const playthrough = getPlaythroughRecord(dir, id);
-  if (!playthrough) return null;
-  playthrough.isTimelineBranch = false;
-  playthrough.updatedAt = new Date().toISOString();
-  updatePlaythroughRecord(dir, playthrough);
-  return playthrough;
+  const lineage = resolveTimelineLineage(all);
+  const root = lineage.rootByPlaythroughId.get(id);
+  if (!root) return [];
+  return lineage.familyByRootId.get(root.id) ?? [];
 }
 
 /** Full-document read result. Server-internal by design: it has no schema in `schemas/index.ts`
@@ -2299,78 +2290,14 @@ export function listPlaythroughSummaries(
 ): PlaythroughListResponse {
   const { playthroughs, failures } = readAllPlaythroughRecords(dir);
 
-  // Build lineage / family relationships across all loaded playthroughs
-  const byId = new Map<string, Playthrough>();
-  const byBranchId = new Map<string, Playthrough>();
-  for (const p of playthroughs) {
-    byId.set(p.id, p);
-  }
-  // Ensure root playthroughs claim their branchId first if a legacy duplicate collided
-  const sortedForClaim = [...playthroughs].sort((a, b) => {
-    const aIsChild = Boolean(a.isTimelineBranch || a.parentBranchId || a.rootPlaythroughId);
-    const bIsChild = Boolean(b.isTimelineBranch || b.parentBranchId || b.rootPlaythroughId);
-    if (aIsChild !== bIsChild) return aIsChild ? 1 : -1;
-    return a.createdAt.localeCompare(b.createdAt);
-  });
-  for (const p of sortedForClaim) {
-    const bId = p.branchId || p.id;
-    if (!byBranchId.has(bId)) {
-      byBranchId.set(bId, p);
-    }
-  }
+  const {
+    familyByRootId,
+    rootByPlaythroughId,
+    parentByPlaythroughId,
+  } = resolveTimelineLineage(playthroughs);
 
-  function resolveParentRecord(p: Playthrough): Playthrough | undefined {
-    if (p.parentBranchId) {
-      const parent = byBranchId.get(p.parentBranchId);
-      if (parent && parent.id !== p.id) return parent;
-    }
-    if (p.rootPlaythroughId && p.rootPlaythroughId !== p.id) {
-      const root = byId.get(p.rootPlaythroughId);
-      if (root) return root;
-    }
-    return undefined;
-  }
-
-  function resolveRootRecord(p: Playthrough): Playthrough {
-    if (p.rootPlaythroughId && byId.has(p.rootPlaythroughId)) {
-      return byId.get(p.rootPlaythroughId)!;
-    }
-    let curr: Playthrough = p;
-    const visited = new Set<string>([curr.id]);
-    while (true) {
-      const parent = resolveParentRecord(curr);
-      if (!parent || visited.has(parent.id)) break;
-      visited.add(parent.id);
-      curr = parent;
-    }
-    return curr;
-  }
-
-  const familyByRootId = new Map<string, Playthrough[]>();
-  const rootByPlaythroughId = new Map<string, Playthrough>();
-  const parentByPlaythroughId = new Map<string, Playthrough | undefined>();
-
-  for (const p of playthroughs) {
-    const root = resolveRootRecord(p);
-    const parent = resolveParentRecord(p);
-    rootByPlaythroughId.set(p.id, root);
-    parentByPlaythroughId.set(p.id, parent);
-    const list = familyByRootId.get(root.id) ?? [];
-    list.push(p);
-    familyByRootId.set(root.id, list);
-  }
-
-  // Sort each family: root first, then by createdFromTurn asc, then createdAt asc
   const branchSummariesByRootId = new Map<string, PlaythroughBranchSummary[]>();
   for (const [rootId, members] of familyByRootId.entries()) {
-    members.sort((a, b) => {
-      if (a.id === rootId) return -1;
-      if (b.id === rootId) return 1;
-      const aTurn = a.createdFromTurn ?? 0;
-      const bTurn = b.createdFromTurn ?? 0;
-      if (aTurn !== bTurn) return aTurn - bTurn;
-      return a.createdAt.localeCompare(b.createdAt);
-    });
     if (members.length > 1) {
       branchSummariesByRootId.set(
         rootId,
