@@ -3,6 +3,7 @@ import type { Chapter, Playthrough } from "../../../../../schemas";
 import {
   adoptLocalPreferences,
   closeChapter,
+  getPlaythrough,
   recompactMetaSummary,
   updateChapter,
   updateMetaSummary,
@@ -56,17 +57,20 @@ export function JournalChaptersCard({
   onRefreshContextUsage,
 }: JournalChaptersCardProps) {
   const mountedRef = useRef(true);
+  const closeAbortRef = useRef<AbortController | null>(null);
   const recompactAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      closeAbortRef.current?.abort();
       recompactAbortRef.current?.abort();
     };
   }, []);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
+  const [closeWarnings, setCloseWarnings] = useState<string[]>([]);
   const [expandedChapters, setExpandedChapters] = useState<Set<string>>(
     new Set(),
   );
@@ -162,24 +166,52 @@ export function JournalChaptersCard({
 
   async function handleCloseChapter(body: CloseChapterBody) {
     if (busy) return;
+    closeAbortRef.current?.abort();
+    const controller = new AbortController();
+    closeAbortRef.current = controller;
     setClosing(true);
     setCloseError(null);
+    setCloseWarnings([]);
     try {
-      const { state, tokenUsage: nextUsage } = await closeChapter(
+      const { state, tokenUsage: nextUsage, warnings } = await closeChapter(
         playthrough.id,
         body,
+        controller.signal,
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
       onPlaythroughChange(state);
       onCloseChapterComplete(nextUsage);
+      setCloseWarnings(warnings ?? []);
       setCloseModalOpen(false);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
       setCloseError(
         e instanceof Error ? e.message : "Closing the chapter failed",
       );
     } finally {
+      if (closeAbortRef.current === controller) {
+        closeAbortRef.current = null;
+      }
       if (mountedRef.current) setClosing(false);
+    }
+  }
+
+  function handleCancelCloseChapter() {
+    const wasInFlight = closing || Boolean(closeAbortRef.current);
+    closeAbortRef.current?.abort();
+    closeAbortRef.current = null;
+    setClosing(false);
+    setCloseModalOpen(false);
+    setCloseError(null);
+    if (wasInFlight) {
+      const targetId = playthrough.id;
+      void getPlaythrough(targetId)
+        .then((fresh) => {
+          if (!mountedRef.current) return;
+          onPlaythroughChange(fresh);
+          onRefreshContextUsage?.(fresh.id);
+        })
+        .catch(() => {});
     }
   }
 
@@ -320,6 +352,16 @@ export function JournalChaptersCard({
         </Stack>
 
         <Stack direction="column" align="stretch" gap="sm" fullWidth>
+          {closeWarnings.length > 0 ? (
+            <StatusMessage
+              variant="banner"
+              tone="warn"
+              onDismiss={() => setCloseWarnings([])}
+            >
+              {closeWarnings.join(" ")}
+            </StatusMessage>
+          ) : null}
+
           {/* Active / Current Chapter */}
           <Accordion
             variant="panel"
@@ -817,10 +859,7 @@ export function JournalChaptersCard({
           onConfirm={(body) => {
             void handleCloseChapter(body);
           }}
-          onCancel={() => {
-            setCloseModalOpen(false);
-            setCloseError(null);
-          }}
+          onCancel={handleCancelCloseChapter}
         />
       ) : null}
     </>

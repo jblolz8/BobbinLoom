@@ -1550,8 +1550,8 @@ export function usePlaythrough() {
     action: WorldStateAction,
     name?: string,
     description?: string,
-  ) {
-    if (!playthrough || actionLoading) return;
+  ): Promise<string | null> {
+    if (!playthrough || actionLoading) return "Another action is in progress.";
     setActionLoading(true);
     setError(null);
     try {
@@ -1564,8 +1564,11 @@ export function usePlaythrough() {
           description,
         ),
       );
+      return null;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      return msg;
     } finally {
       setActionLoading(false);
     }

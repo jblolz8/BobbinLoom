@@ -17,9 +17,12 @@ import {
   deletePlaythroughRecord,
   duplicatePlaythroughRecord,
   branchPlaythroughRecord,
+  getLorebook,
+  getPersona,
   getPlaythroughRecord,
   listPlaythroughSummaries,
   listPlaythroughTimelines,
+  loadDefaultPersona,
   renamePlaythroughRecord,
   resolveCast,
   resolvePresetForGeneration,
@@ -29,9 +32,11 @@ import {
 } from "../store";
 import {
   closeChapterAction,
+  collectCloseableChapterMessages,
   fleshOutCharacterAction,
   fleshOutCharacterDraftAction,
   generateNewCharacterAction,
+  MIN_CHAPTER_MESSAGES,
   revertToSimpleCharacterAction,
   worldStateAction,
   resummarizeChapterAction,
@@ -62,9 +67,10 @@ import {
   dataDir as defaultDataDir,
   imagesDir as defaultImagesDir,
   loadAppSettings,
+  parseRouteBody,
   providerManager,
   sendAiRouteError,
-  settingsDir,
+  settingsDir as defaultSettingsDir,
 } from "./helpers";
 import type { ProviderManager } from "../providerManager";
 
@@ -118,14 +124,18 @@ const GenerateBody = z.object({
 });
 
 const WorldStateActionBody = z.object({
-  worldStateId: z.string(),
-  action: z.enum(["delete", "edit"]),
+  worldStateId: z.string().optional(),
+  action: z.enum(["add", "delete", "edit"]),
   name: z.string().optional(),
   description: z.string().optional(),
 });
 
 const EditPlayerBody = z.object({
-  name: z.string().optional(),
+  name: z
+    .string()
+    .trim()
+    .min(1, "Player name cannot be empty")
+    .optional(),
   description: z.string().optional(),
   bodyType: z.string().optional(),
   appearance: z.string().optional(),
@@ -152,6 +162,12 @@ export type PlaythroughRoutesOptions = FastifyPluginOptions & {
   imagesDir?: string;
   /** The character library, read for a cast-collage cover. Same seam idea as `dataDir`. */
   charactersDir?: string;
+  /** Injectable settings directory for prompt config & app settings. */
+  settingsDir?: string;
+  /** Injectable personas directory for seed persona resolution. */
+  personasDir?: string;
+  /** Injectable lorebooks directory for scenario-seed lorebook lookup. */
+  lorebooksDir?: string;
   /** Injectable so a test can hand this plugin connections of its own (as the image and
    *  provider route plugins already allow). Falls back to the shared singleton. */
   manager?: ProviderManager;
@@ -163,6 +179,9 @@ export const playthroughRoutes: FastifyPluginAsync<
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir ?? defaultImagesDir;
   const charactersDir = options.charactersDir ?? CHARACTERS_DIR;
+  const settingsDir = options.settingsDir ?? defaultSettingsDir;
+  const personasDir = options.personasDir;
+  const lorebooksDir = options.lorebooksDir;
   const manager = options.manager ?? providerManager;
 
   app.get("/api/playthroughs/generate/progress", async (request, reply) => {
@@ -234,6 +253,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           body.castIds ?? [],
           body.lorebookIds,
           body.setting,
+          { personasDir, charactersDir },
         )
       : createPlaythroughRecord(
           dataDir,
@@ -242,6 +262,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           body.castIds,
           body.lorebookIds,
           body.setting,
+          { personasDir, charactersDir },
         );
     return reply.code(201).send(playthrough);
   });
@@ -292,7 +313,13 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.post("/api/playthroughs/:id/suggest-tags", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = SuggestPlaythroughTagsBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      SuggestPlaythroughTagsBody,
+      request.body ?? {},
+      reply,
+      "suggest-tags payload",
+    );
+    if (!body) return;
     const playthrough = getPlaythroughRecord(dataDir, params.id);
     if (!playthrough) {
       return reply.code(404).send({ error: "Playthrough not found" });
@@ -396,21 +423,31 @@ export const playthroughRoutes: FastifyPluginAsync<
         );
         const fullTranscript = formatted.join("\n\n");
         const MAX_CHAT_CHARS = 24000;
+        const OMISSION_BANNER = "... [earlier chapter messages omitted] ...";
         let transcriptText = fullTranscript;
-        if (fullTranscript.length > MAX_CHAT_CHARS && formatted.length > 4) {
-          const head = formatted.slice(0, 2).join("\n\n");
-          const budgetForTail = Math.max(4000, MAX_CHAT_CHARS - head.length);
-          const tailMessages: string[] = [];
-          let used = 0;
-          for (let i = formatted.length - 1; i >= 2; i--) {
-            const msg = formatted[i];
-            if (used + msg.length > budgetForTail && tailMessages.length > 0) {
-              break;
+        if (fullTranscript.length > MAX_CHAT_CHARS) {
+          if (formatted.length > 4) {
+            const head = formatted.slice(0, 2).join("\n\n");
+            const budgetForTail = Math.max(4000, MAX_CHAT_CHARS - head.length);
+            const tailMessages: string[] = [];
+            let used = 0;
+            for (let i = formatted.length - 1; i >= 2; i--) {
+              const msg = formatted[i];
+              if (used + msg.length > budgetForTail && tailMessages.length > 0) {
+                break;
+              }
+              tailMessages.unshift(msg);
+              used += msg.length + 2;
             }
-            tailMessages.unshift(msg);
-            used += msg.length + 2;
+            const omitted = formatted.length - 2 - tailMessages.length;
+            transcriptText =
+              omitted > 0
+                ? `${head}\n\n${OMISSION_BANNER}\n\n${tailMessages.join("\n\n")}`
+                : `${head}\n\n${tailMessages.join("\n\n")}`;
+          } else {
+            const tailBudget = MAX_CHAT_CHARS - OMISSION_BANNER.length - 2;
+            transcriptText = `${OMISSION_BANNER}\n\n${fullTranscript.slice(-tailBudget)}`;
           }
-          transcriptText = `${head}\n\n... [earlier chapter messages omitted] ...\n\n${tailMessages.join("\n\n")}`;
         }
         sections.push(
           `[Current Chapter Chat History]\n${transcriptText}`,
@@ -486,7 +523,13 @@ export const playthroughRoutes: FastifyPluginAsync<
   // localStorage copy can pick the freshest text on open. Empty content clears.
   app.put("/api/playthroughs/:id/draft", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = DraftBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      DraftBody,
+      request.body ?? {},
+      reply,
+      "draft payload",
+    );
+    if (!body) return;
     const playthrough = getPlaythroughRecord(dataDir, params.id);
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
@@ -532,19 +575,24 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.post("/api/playthroughs/generate", async (request, reply) => {
     const body = GenerateBody.parse(request.body ?? {});
-    const preset = resolvePresetForGeneration(body.presetId);
+    const preset = resolvePresetForGeneration(body.presetId, settingsDir);
     if (body.presetId && !preset)
       return reply.code(404).send({ error: "Preset not found" });
     const allowAdditionalCharacters = body.allowAdditionalCharacters ?? true;
     const openingChoices = body.generateOpeningChoices ?? false;
+    const selectedPersona = body.personaId
+      ? (getPersona(body.personaId, personasDir) ??
+        loadDefaultPersona(personasDir))
+      : loadDefaultPersona(personasDir);
     const preferences: ScenarioPreferences = {
       name: body.name,
       setting: body.setting,
       allowAdditionalCharacters,
       generateOpeningChoices: openingChoices,
+      playerName: selectedPersona.name,
     };
     if (body.castIds && body.castIds.length) {
-      const castTemplates = resolveCast(body.castIds) ?? [];
+      const castTemplates = resolveCast(body.castIds, charactersDir) ?? [];
       preferences.cast = castTemplates.map((t) => ({
         name: t.name,
         summary: t.summary,
@@ -572,6 +620,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         body.lorebookIds,
         controller.signal,
         preset?.characterFormat,
+        lorebooksDir ? (id) => getLorebook(id, lorebooksDir) : undefined,
       );
       if (controller.signal.aborted) return;
 
@@ -589,6 +638,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           body.setting,
           /* includeOpening */ true,
           allowAdditionalCharacters,
+          { personasDir, charactersDir },
         );
         updatePlaythroughRecord(dataDir, playthrough);
         return reply.code(201).send({
@@ -612,6 +662,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         body.setting,
         /* includeOpening */ false,
         allowAdditionalCharacters,
+        { personasDir, charactersDir },
       );
 
       if (openingMode === "fleshedOut") {
@@ -788,6 +839,9 @@ export const playthroughRoutes: FastifyPluginAsync<
       dataDir,
       params.id,
       parsedBody.data,
+      lorebooksDir
+        ? { getLorebook: (id) => getLorebook(id, lorebooksDir) }
+        : undefined,
     );
     if (!result.ok) {
       return reply.code(result.status).send({ error: result.error });
@@ -799,7 +853,13 @@ export const playthroughRoutes: FastifyPluginAsync<
     "/api/playthroughs/:id/world-state-action",
     async (request, reply) => {
       const params = z.object({ id: z.string() }).parse(request.params);
-      const body = WorldStateActionBody.parse(request.body);
+      const body = parseRouteBody(
+        WorldStateActionBody,
+        request.body ?? {},
+        reply,
+        "world-state action payload",
+      );
+      if (!body) return;
       const result = worldStateAction(
         dataDir,
         params.id,
@@ -816,7 +876,13 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.put("/api/playthroughs/:id/player", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = EditPlayerBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      EditPlayerBody,
+      request.body ?? {},
+      reply,
+      "player update payload",
+    );
+    if (!body) return;
 
     const playthrough = getPlaythroughRecord(dataDir, params.id);
     if (!playthrough)
@@ -847,13 +913,17 @@ export const playthroughRoutes: FastifyPluginAsync<
       const { id, characterId } = z
         .object({ id: z.string(), characterId: z.string() })
         .parse(request.params);
-      const body = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           content: z.string().optional(),
           scope: CharacterContextScopeSchema.optional(),
           recentCount: z.number().int().min(1).max(50).optional(),
-        })
-        .parse(request.body ?? {});
+        }),
+        request.body ?? {},
+        reply,
+        "flesh-out payload",
+      );
+      if (!body) return;
 
       const controller = abortOnClientDisconnect(reply);
       const result = await fleshOutCharacterAction(
@@ -883,12 +953,16 @@ export const playthroughRoutes: FastifyPluginAsync<
       const { id, characterId } = z
         .object({ id: z.string(), characterId: z.string() })
         .parse(request.params);
-      const body = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           scope: CharacterContextScopeSchema.optional(),
           recentCount: z.number().int().min(1).max(50).optional(),
-        })
-        .parse(request.body ?? {});
+        }),
+        request.body ?? {},
+        reply,
+        "flesh-out draft payload",
+      );
+      if (!body) return;
 
       const controller = abortOnClientDisconnect(reply);
       const result = await fleshOutCharacterDraftAction(
@@ -937,14 +1011,18 @@ export const playthroughRoutes: FastifyPluginAsync<
     "/api/playthroughs/:id/flesh-out-character",
     async (request, reply) => {
       const { id } = z.object({ id: z.string() }).parse(request.params);
-      const body = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           characterId: z.string(),
           content: z.string().optional(),
           scope: CharacterContextScopeSchema.optional(),
           recentCount: z.number().int().min(1).max(50).optional(),
-        })
-        .parse(request.body ?? {});
+        }),
+        request.body ?? {},
+        reply,
+        "flesh-out-character payload",
+      );
+      if (!body) return;
 
       const controller = abortOnClientDisconnect(reply);
       const result = await fleshOutCharacterAction(
@@ -972,15 +1050,19 @@ export const playthroughRoutes: FastifyPluginAsync<
     "/api/playthroughs/:id/characters/generate",
     async (request, reply) => {
       const { id } = z.object({ id: z.string() }).parse(request.params);
-      const body = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           prompt: z.string().optional(),
           tier: z.enum(["simple", "detailed"]).default("simple"),
           inScene: z.boolean().default(true),
           scope: CharacterContextScopeSchema.optional(),
           recentCount: z.number().int().min(1).max(50).optional(),
-        })
-        .parse(request.body ?? {});
+        }),
+        request.body ?? {},
+        reply,
+        "character generation payload",
+      );
+      if (!body) return;
 
       const controller = abortOnClientDisconnect(reply);
       const result = await generateNewCharacterAction(
@@ -1012,16 +1094,13 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.post("/api/playthroughs/:id/close-chapter", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const parsedBody = CloseChapterBody.safeParse(request.body ?? {});
-    if (!parsedBody.success) {
-      const reason = parsedBody.error.issues
-        .map((issue) => `${issue.path.join(".") || "body"} ${issue.message}`)
-        .join("; ");
-      return reply
-        .code(400)
-        .send({ error: `Invalid close-chapter request: ${reason}` });
-    }
-    const body = parsedBody.data;
+    const body = parseRouteBody(
+      CloseChapterBody,
+      request.body ?? {},
+      reply,
+      "close-chapter request",
+    );
+    if (!body) return;
     // `custom` means the player's own message IS the opening: silently downgrading it to
     // `continuation` would throw away the only thing that mode promises.
     if (body.openingMode === "custom" && !body.openingMessage?.trim()) {
@@ -1039,9 +1118,12 @@ export const playthroughRoutes: FastifyPluginAsync<
     // The transcript is the messages of the chapter being closed, and nothing else. The player's
     // opening message for the NEXT chapter is deliberately absent: the summary describes the past,
     // and the transition is what the new chapter opens from.
-    const chapterMsgs = playthrough.messages.filter(
-      (m) => !m.hidden && !m.chapterId,
-    );
+    const chapterMsgs = collectCloseableChapterMessages(playthrough);
+    if (chapterMsgs.length < MIN_CHAPTER_MESSAGES) {
+      return reply.code(400).send({
+        error: `Need at least ${MIN_CHAPTER_MESSAGES} messages before closing a chapter. Play a bit longer!`,
+      });
+    }
     const transcript = chapterMsgs
       .map((m) => m.role.toUpperCase() + ": " + m.content)
       .join("\n");
@@ -1121,6 +1203,7 @@ export const playthroughRoutes: FastifyPluginAsync<
     return {
       state: result.state,
       tokenUsage: buildTokenUsage(promptUsage, contextWindow, result.state),
+      ...(result.warnings?.length ? { warnings: result.warnings } : {}),
     };
   });
 

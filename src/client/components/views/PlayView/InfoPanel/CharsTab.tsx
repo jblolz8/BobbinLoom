@@ -331,8 +331,8 @@ export function CharsTab({
       },
       {
         value: "timeline",
-        label: "Timeline Highlights",
-        description: "Key milestone summaries from story timeline",
+        label: "Event Log",
+        description: "Key milestone summaries from the Event Log",
         icon: <Icon name="Clock" size={13} />,
       },
       {
@@ -1001,12 +1001,12 @@ export function CharsTab({
         )}
       </Stack>
 
-      {/* ── 2. Off-Screen (Inactive) Section ── */}
+      {/* ── 2. Off-Screen (Absent) Section ── */}
       <Accordion
         variant="ghost"
         size="sm"
         icon="UserCheck"
-        title="Off-Screen (Inactive)"
+        title="Off-Screen (Absent)"
         badge={
           <Badge variant="neutral" size="xs" pill>
             {inactiveCharacters.length}
@@ -1276,7 +1276,7 @@ export function CharsTab({
                 {contextScope === "chapter"
                   ? "Current Chapter (All)"
                   : contextScope === "timeline"
-                    ? "Timeline Highlights"
+                    ? "Event Log"
                     : `Recent ${recentCount} messages`}
               </strong>
             </StatusMessage>
@@ -1310,7 +1310,7 @@ function renderPresenceControl(
         onTogglePresence
           ? present
             ? "In Scene (Active). Click to move Off-Screen"
-            : "Off-Screen (Inactive). Click to bring In Scene"
+            : "Off-Screen (Absent). Click to bring In Scene"
           : undefined
       }
       aria-label={

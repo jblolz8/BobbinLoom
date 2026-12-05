@@ -453,11 +453,9 @@ export const PromptPresetModuleSchema = z.object({
 });
 export type PromptPresetModule = z.infer<typeof PromptPresetModuleSchema>;
 
-/** Modules are grouped by prompt context structurally (turn/seed/sheet/summary):
- *  the tab a module is edited under IS its context — no per-module context field.
- *  Legacy presets/snapshots stored modules as a flat array (pre-Aug 2026);
- *  a flat array is treated as turn modules, and a partial record gets its
- *  missing arrays filled with []. */
+/** Prompt modules for a preset's unified turn timeline.
+ *  Legacy flat arrays are normalized into `{ turn }` and partial records
+ *  default `turn` to `[]`. */
 export const PromptModuleSetSchema = z.preprocess(
   (val) => {
     if (Array.isArray(val)) return { turn: val };
@@ -1670,6 +1668,7 @@ export const ScenarioPreferencesSchema = z.object({
     .optional(),
   allowAdditionalCharacters: z.boolean().default(true),
   generateOpeningChoices: z.boolean().optional(),
+  playerName: z.string().optional(),
 });
 export type ScenarioPreferences = z.infer<typeof ScenarioPreferencesSchema>;
 

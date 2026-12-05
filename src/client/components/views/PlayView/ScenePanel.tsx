@@ -35,7 +35,7 @@ export type ScenePanelProps = {
     action: WorldStateAction,
     name?: string,
     description?: string,
-  ) => void;
+  ) => Promise<string | null> | void;
   className?: string;
   style?: CSSProperties;
 };
@@ -64,6 +64,7 @@ export function ScenePanel({
   const [isAdding, setIsAdding] = useState(false);
   const [addName, setAddName] = useState("");
   const [addDescription, setAddDescription] = useState("");
+  const [addError, setAddError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DeleteConfirm>(null);
 
   const [tagsModalOpen, setTagsModalOpen] = useState(false);
@@ -84,11 +85,22 @@ export function ScenePanel({
     setEditing(null);
   }
 
-  function handleAddSave() {
-    onWorldStateAction("new", "add", addName, addDescription);
+  async function handleAddSave() {
+    setAddError(null);
+    const err = await onWorldStateAction(
+      "new",
+      "add",
+      addName,
+      addDescription,
+    );
+    if (err) {
+      setAddError(err);
+      return;
+    }
     setIsAdding(false);
     setAddName("");
     setAddDescription("");
+    setAddError(null);
   }
 
   function handleOpenEditTags() {
@@ -475,13 +487,13 @@ export function ScenePanel({
               id: "castAndPersona",
               icon: "Users",
               title: "Player Persona & Cast",
-              description: "Player details, main cast sheets, and NPCs.",
+              description: "Player details, Detailed & Simple characters.",
               defaultChecked: true,
             },
             {
               id: "chaptersAndTimeline",
               icon: "BookOpen",
-              title: "Chapters & Event Timeline",
+              title: "Chapters & Event Log",
               description: "Archived chapter summaries and memory events.",
               defaultChecked: true,
             },
@@ -590,8 +602,13 @@ export function ScenePanel({
           confirmLabel="Add State"
           confirmDisabled={!addName.trim()}
           isLoading={actionLoading}
-          onConfirm={handleAddSave}
-          onCancel={() => setIsAdding(false)}
+          onConfirm={() => {
+            void handleAddSave();
+          }}
+          onCancel={() => {
+            setIsAdding(false);
+            setAddError(null);
+          }}
           maxWidth={460}
         >
           <Stack
@@ -601,6 +618,11 @@ export function ScenePanel({
             fullWidth
             className="modal-form-fields"
           >
+            {addError ? (
+              <StatusMessage variant="banner" tone="err">
+                {addError}
+              </StatusMessage>
+            ) : null}
             <TextInput
               label="Name / Status"
               value={addName}

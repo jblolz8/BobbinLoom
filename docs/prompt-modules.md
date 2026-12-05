@@ -148,6 +148,6 @@ data/user-settings.json        the global configuration: active preset id, promp
   playthrough — one configuration for every story, and an edit reaches all of them on the next
   turn.
 - **Shipped presets are immutable.** You copy them to customize.
-- **Modules are passive text.** No variables beyond the runtime macros (`{{playthroughTags}}` and `{{user}}`), no conditionals, no logic.
+- **Modules are passive text with sequential prompt-build macros.** Stored presets keep macros verbatim; at prompt-build time the engine evaluates the verified ST macro subset sequentially in `prompt_order` (runtime placeholders, turn-scoped `{{setvar}}`/`{{getvar}}` variables, `{{random}}`, `{{roll}}`) without executing arbitrary code.
 - **Format drives structure, modules drive tone.** The sheet contract comes from
   `characterFormat`; the output contract is always appended after the enabled modules.

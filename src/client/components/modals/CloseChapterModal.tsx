@@ -187,9 +187,8 @@ export function CloseChapterModal({
             variant="secondary"
             size="md"
             onClick={onCancel}
-            disabled={isLoading}
           >
-            Cancel
+            {isLoading ? "Cancel Closing" : "Cancel"}
           </Button>
         </>
       }

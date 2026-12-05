@@ -291,7 +291,10 @@ export function getSourceParamSpec(
   paramKey: TextSamplingParamKey,
 ): TextSamplingParamSpec {
   const base = TEXT_SAMPLING_PARAMS[paramKey];
-  const override = TEXT_PROVIDER_SOURCES[source]?.paramOverrides?.[paramKey];
+  if (!Object.hasOwn(TEXT_PROVIDER_SOURCES, source)) {
+    return base;
+  }
+  const override = TEXT_PROVIDER_SOURCES[source].paramOverrides?.[paramKey];
   return override ? { ...base, ...override } : base;
 }
 
@@ -300,7 +303,24 @@ export function isParamSupportedBySource(
   source: TextProviderSource,
   paramKey: TextSamplingParamKey,
 ): boolean {
+  if (!Object.hasOwn(TEXT_PROVIDER_SOURCES, source)) {
+    return false;
+  }
   return TEXT_PROVIDER_SOURCES[source].supportedParams.includes(paramKey);
+}
+
+function extractUrlHostname(rawUrl: string): string {
+  const trimmed = rawUrl.trim().toLowerCase();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    try {
+      return new URL(`https://${trimmed}`).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
 }
 
 /** Infer the Chat Completion Source from an explicit field or, for legacy connections, from the Base URL. */
@@ -308,18 +328,18 @@ export function resolveTextProviderSource(
   explicit?: TextProviderSource | null,
   baseUrl?: string | null,
 ): TextProviderSource {
-  if (explicit && explicit in TEXT_PROVIDER_SOURCES) {
+  if (explicit && Object.hasOwn(TEXT_PROVIDER_SOURCES, explicit)) {
     return explicit;
   }
-  const normalized = (baseUrl ?? "").trim().toLowerCase();
-  if (normalized.includes("openrouter.ai")) return "openrouter";
-  if (normalized.includes("api.deepseek.com")) return "deepseek";
-  if (
-    normalized.includes("api.moonshot.ai") ||
-    normalized.includes("api.moonshot.cn")
-  )
+  const hostname = extractUrlHostname(baseUrl ?? "");
+  if (hostname === "openrouter.ai" || hostname.endsWith(".openrouter.ai")) {
+    return "openrouter";
+  }
+  if (hostname === "api.deepseek.com") return "deepseek";
+  if (hostname === "api.moonshot.ai" || hostname === "api.moonshot.cn") {
     return "moonshot";
-  if (normalized.includes("api.openai.com")) return "openai";
+  }
+  if (hostname === "api.openai.com") return "openai";
   return "openai_compatible";
 }
 

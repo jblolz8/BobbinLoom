@@ -255,7 +255,9 @@ export const PERSONAS_DIR = join(process.cwd(), "data", "personas");
 
 // --- Preset helpers ---
 
-export function loadDefaultPreset(): {
+export function loadDefaultPreset(
+  settingsDir: string = join(process.cwd(), "data"),
+): {
   id: string;
   name: string;
   modules: PromptModuleSet;
@@ -264,9 +266,9 @@ export function loadDefaultPreset(): {
   // The single global prompt config is the source of truth, and it may carry
   // unsaved edits — so it wins. The named active preset's stored config is the
   // fallback for a fresh install whose config has not been seeded yet.
-  const settings = loadAppSettings(join(process.cwd(), "data"));
+  const settings = loadAppSettings(settingsDir);
   const activePresetId = settings.activePresetId ?? "default";
-  const presets = readAllPresets();
+  const presets = readAllPresets(settingsDir);
   const named =
     presets.find((p) => p.id === activePresetId) ??
     presets.find((p) => p.id === "default");
@@ -279,8 +281,10 @@ export function loadDefaultPreset(): {
   };
 }
 
-/** All presets from data/prompt-presets.json merged with data/user-prompt-presets.json ([] when missing or unreadable). */
-function readAllPresets(): PromptPreset[] {
+/** All presets from <settingsDir>/prompt-presets.json merged with <settingsDir>/user-prompt-presets.json ([] when missing or unreadable). */
+function readAllPresets(
+  settingsDir: string = join(process.cwd(), "data"),
+): PromptPreset[] {
   const readList = (path: string): PromptPreset[] => {
     if (!existsSync(path)) return [];
     try {
@@ -290,8 +294,8 @@ function readAllPresets(): PromptPreset[] {
       return [];
     }
   };
-  const shippedFile = readList(join(process.cwd(), "data", "prompt-presets.json"));
-  const userPath = join(process.cwd(), "data", "user-prompt-presets.json");
+  const shippedFile = readList(join(settingsDir, "prompt-presets.json"));
+  const userPath = join(settingsDir, "user-prompt-presets.json");
   if (!existsSync(userPath)) return shippedFile;
   return [
     ...shippedFile.filter((p) => p.readonly),
@@ -305,6 +309,7 @@ function readAllPresets(): PromptPreset[] {
  *  explicit presetId is given but not found — the caller should 404. */
 export function resolvePresetForGeneration(
   presetId: string | undefined,
+  settingsDir?: string,
 ): {
   id: string;
   name: string;
@@ -312,7 +317,7 @@ export function resolvePresetForGeneration(
   characterFormat?: CharacterFormat;
 } | null {
   if (presetId) {
-    const found = readAllPresets().find((p) => p.id === presetId);
+    const found = readAllPresets(settingsDir).find((p) => p.id === presetId);
     return found
       ? {
           id: found.id,
@@ -322,7 +327,7 @@ export function resolvePresetForGeneration(
         }
       : null;
   }
-  return loadDefaultPreset();
+  return loadDefaultPreset(settingsDir);
 }
 
 // --- Persona CRUD (folder-per-entity: data/personas/<slug>/<slug>.json) ---
@@ -437,8 +442,10 @@ function loadPersonas(dir: string = PERSONAS_DIR): PlayerPersona[] {
   }));
 }
 
-export function loadDefaultPersona(): PlayerPersona {
-  const personas = loadPersonas();
+export function loadDefaultPersona(
+  dir: string = PERSONAS_DIR,
+): PlayerPersona {
+  const personas = loadPersonas(dir);
   if (personas.length === 0) {
     // Fallback — should never happen if data/personas ships correctly
     return {
@@ -1580,6 +1587,11 @@ export function resolveCast(
     );
 }
 
+export type PlaythroughCreateDirOptions = {
+  personasDir?: string;
+  charactersDir?: string;
+};
+
 export function createBlankPlaythroughRecord(
   dir: string,
   name: string,
@@ -1587,11 +1599,13 @@ export function createBlankPlaythroughRecord(
   castIds: string[] = [],
   lorebookIds?: string[],
   scenarioDescription?: string,
+  dirs?: PlaythroughCreateDirOptions,
 ): Playthrough {
   const persona = personaId
-    ? (getPersona(personaId) ?? loadDefaultPersona())
-    : loadDefaultPersona();
-  const cast = resolveCast(castIds) ?? [];
+    ? (getPersona(personaId, dirs?.personasDir) ??
+      loadDefaultPersona(dirs?.personasDir))
+    : loadDefaultPersona(dirs?.personasDir);
+  const cast = resolveCast(castIds, dirs?.charactersDir) ?? [];
   const playthrough = createBlankPlaythrough(name, persona, cast);
   if (lorebookIds) playthrough.lorebookIds = lorebookIds;
   if (scenarioDescription)
@@ -1609,11 +1623,13 @@ export function createPlaythroughRecord(
   castIds?: string[],
   lorebookIds?: string[],
   scenarioDescription?: string,
+  dirs?: PlaythroughCreateDirOptions,
 ): Playthrough {
   const persona = personaId
-    ? (getPersona(personaId) ?? loadDefaultPersona())
-    : loadDefaultPersona();
-  const cast = resolveCast(castIds);
+    ? (getPersona(personaId, dirs?.personasDir) ??
+      loadDefaultPersona(dirs?.personasDir))
+    : loadDefaultPersona(dirs?.personasDir);
+  const cast = resolveCast(castIds, dirs?.charactersDir);
   const playthrough = createInitialPlaythrough(name, persona, cast);
   if (lorebookIds) playthrough.lorebookIds = lorebookIds;
   if (scenarioDescription)
@@ -1640,15 +1656,17 @@ export function createPlaythroughFromSeedRecord(
   scenarioDescription?: string,
   includeOpening = true,
   allowAdditionalCharacters = true,
+  dirs?: PlaythroughCreateDirOptions,
 ): Playthrough {
   const persona = personaId
-    ? (getPersona(personaId) ?? loadDefaultPersona())
-    : loadDefaultPersona();
+    ? (getPersona(personaId, dirs?.personasDir) ??
+      loadDefaultPersona(dirs?.personasDir))
+    : loadDefaultPersona(dirs?.personasDir);
   const playthrough = createPlaythroughFromSeed(
     name,
     seed,
     persona,
-    resolveCast(castIds),
+    resolveCast(castIds, dirs?.charactersDir),
     includeOpening,
     allowAdditionalCharacters,
   );
@@ -2535,10 +2553,7 @@ export function uniqueLorebookId(nameOrFilename: string, dir?: string): string {
 }
 
 export function getLorebook(id: string, dir?: string): LorebookFile | null {
-  const dirPath = dir ?? LOREBOOKS_DIR;
-  const path = lorebookPath(id);
-  // Replace with dir-aware path if dir is provided
-  const actualPath = dir ? join(dir, `${id}.json`) : path;
+  const actualPath = dir ? join(dir, `${id}.json`) : lorebookPath(id);
   if (!existsSync(actualPath)) return null;
   try {
     const raw = readFileSync(actualPath, "utf8");

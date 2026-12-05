@@ -93,13 +93,39 @@ function isFailure(value: Playthrough | ActionFailure): value is ActionFailure {
 export function worldStateAction(
   dataDir: string,
   playthroughId: string,
-  worldStateId: string,
-  action: "delete" | "edit",
+  worldStateId: string | undefined,
+  action: "add" | "delete" | "edit",
   name?: string,
   description?: string,
 ): StateActionOutcome {
   const loaded = load(dataDir, playthroughId);
   if (isFailure(loaded)) return loaded;
+
+  if (action === "add") {
+    const trimmedName = (name ?? "").trim();
+    if (!trimmedName) {
+      return {
+        ok: false,
+        status: 400,
+        error: "World State name is required",
+      };
+    }
+    const created = {
+      id: `ws_${randomUUID()}`,
+      name: trimmedName,
+      description: (description ?? "").trim(),
+    };
+    loaded.worldState.push(created);
+    loaded.updatedAt = new Date().toISOString();
+    updatePlaythroughRecord(dataDir, loaded);
+    return {
+      ok: true,
+      state: loaded,
+      applied: [`world state add: ${created.name}`],
+      rejected: [],
+      warnings: [],
+    };
+  }
 
   const entry = loaded.worldState.find((ws) => ws.id === worldStateId);
   if (!entry) return { ok: false, status: 404, error: "World State not found" };
@@ -202,13 +228,14 @@ export function buildFleshOutStoryContext(
   // Scene & Dialogue Scope Context
   const scope = options?.scope ?? "chapter";
   if (scope === "timeline") {
-    const charNameLower = character.name.toLowerCase();
+    const charNameLower = character.name.trim().toLowerCase();
     const events = getAllMemoryEvents(loaded)
       .filter(
         (e) =>
           e.importance >= 3 ||
-          e.tags?.some((t) => t.toLowerCase() === charNameLower) ||
-          e.summary.toLowerCase().includes(charNameLower),
+          (charNameLower.length > 0 &&
+            (e.tags?.some((t) => t.toLowerCase() === charNameLower) ||
+              e.summary.toLowerCase().includes(charNameLower))),
       )
       .slice(-15);
     if (events.length > 0) {
@@ -217,9 +244,10 @@ export function buildFleshOutStoryContext(
     }
   } else if (scope === "recent") {
     const count = options?.recentCount ?? 8;
-    const recentMessages = (loaded.messages ?? [])
-      .filter((m) => !m.hidden)
-      .slice(-count);
+    const recentMessages =
+      count > 0
+        ? (loaded.messages ?? []).filter((m) => !m.hidden).slice(-count)
+        : [];
     if (recentMessages.length > 0) {
       const msgLines = recentMessages.map(
         (m) => `[${m.role === "user" ? playerName : "Story"}]: ${m.content}`,
@@ -362,11 +390,10 @@ export async function fleshOutCharacterAction(
     { characterFleshOut: { characterId, content, memorySummary } },
     promptConfig?.characterFormat,
   );
-  // Sync head snapshot so same-turn state stays consistent
+  // Sync only a snapshot recorded AT the current turn (never mutate an earlier
+  // pre-turn snapshot, which must stay clean for retryAssistantTurn / revert).
   const snapshotsList = Object.values(result.state.snapshots ?? {});
-  const headSnap =
-    snapshotsList.find((s) => s.turn === result.state.turn) ??
-    snapshotsList[snapshotsList.length - 1];
+  const headSnap = snapshotsList.find((s) => s.turn === result.state.turn);
   if (headSnap) {
     headSnap.characters = structuredClone(result.state.characters);
     headSnap.characterTemplates = structuredClone(
@@ -536,9 +563,7 @@ export function revertToSimpleCharacterAction(
   loaded.updatedAt = now;
 
   const snapshotsList = Object.values(loaded.snapshots ?? {});
-  const headSnap =
-    snapshotsList.find((s) => s.turn === loaded.turn) ??
-    snapshotsList[snapshotsList.length - 1];
+  const headSnap = snapshotsList.find((s) => s.turn === loaded.turn);
   if (headSnap) {
     headSnap.characters = structuredClone(loaded.characters);
     headSnap.characterTemplates = structuredClone(loaded.characterTemplates);
@@ -624,32 +649,55 @@ export async function generateNewCharacterAction(
   }
 
   // Ensure unique name if one already exists
-  let finalName = generated.name.trim();
+  const baseName = generated.name.trim();
+  let finalName = baseName;
   const existingNames = new Set(
     loaded.characters.map((c) => c.name.toLowerCase()),
   );
   if (existingNames.has(finalName.toLowerCase())) {
-    finalName = `${finalName} (2)`;
+    let suffix = 2;
+    while (existingNames.has(`${baseName} (${suffix})`.toLowerCase())) {
+      suffix += 1;
+    }
+    finalName = `${baseName} (${suffix})`;
   }
+
+  const sanitizedClothing: ClothingItem[] = (generated.clothing ?? [])
+    .map((c) => ({
+      slot: typeof c.slot === "string" ? c.slot.trim() : "",
+      name: typeof c.name === "string" ? c.name.trim() : "",
+      ...(typeof c.state === "string" && c.state.trim()
+        ? { state: c.state.trim() }
+        : {}),
+    }))
+    .filter((c) => c.slot.length > 0 && c.name.length > 0);
 
   const now = new Date().toISOString();
   const charId = `inst_${randomUUID()}`;
 
   let templateId: string | undefined = undefined;
   if (input.tier === "detailed") {
+    const rawSheet = (generated.sheetContent ?? "").trim();
+    if (!rawSheet || normalizedContentSectionNames(rawSheet).length === 0) {
+      return {
+        ok: false,
+        status: 502,
+        error:
+          "Failed to generate character: detailed sheet response was empty or contained no sections.",
+      };
+    }
     templateId = `tmpl_${randomUUID()}`;
-    let sheetContent = generated.sheetContent ?? "";
-    sheetContent = ensureAllSections(sheetContent, format);
+    const sheetContent = ensureAllSections(rawSheet, format);
     const template: CharacterTemplate = {
       id: templateId,
       name: finalName,
       version: 1,
       content: sheetContent,
       summary: "",
-      startingClothing: (generated.clothing ?? []).map((c) => ({
+      startingClothing: sanitizedClothing.map((c) => ({
         slot: c.slot,
         name: c.name,
-        state: c.state,
+        ...(c.state ? { state: c.state } : {}),
       })),
       createdAt: now,
       updatedAt: now,
@@ -670,7 +718,7 @@ export async function generateNewCharacterAction(
     memorySummary: `${finalName} has just entered the story.`,
     conditions: [],
     flags: [],
-    clothing: generated.clothing ?? [],
+    clothing: sanitizedClothing,
     createdAt: now,
     updatedAt: now,
   };
@@ -814,8 +862,15 @@ export function saveToLibraryAction(
   return { ok: true, template, created: !existing };
 }
 
+export const MIN_CHAPTER_MESSAGES = 6;
+
+/** Visible current-chapter messages eligible to be archived on chapter close. */
+export function collectCloseableChapterMessages(playthrough: Playthrough) {
+  return playthrough.messages.filter((m) => !m.hidden && !m.chapterId);
+}
+
 export type CloseChapterResult =
-  | { ok: true; state: Playthrough }
+  | { ok: true; state: Playthrough; warnings?: string[] }
   | ActionFailure;
 export type ResummarizeChapterResult =
   | { ok: true; state: Playthrough }
@@ -944,6 +999,7 @@ async function foldOldestChaptersIntoMetaSummaries(
     target.turnRange = mergeChapterTurnRange(allFolded, target.turnRange);
     target.updatedAt = new Date().toISOString();
   } catch (error) {
+    if (signal?.aborted) return;
     console.error(
       `foldOldestChaptersIntoMetaSummaries: compaction failed for ${loaded.id}: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -995,16 +1051,13 @@ export async function closeChapterAction(
   loaded.chapters = loaded.chapters ?? [];
 
   // Collect non-hidden messages that don't have a chapterId yet (current session)
-  const msgsToArchive = loaded.messages.filter(
-    (m) => !m.hidden && !m.chapterId,
-  );
+  const msgsToArchive = collectCloseableChapterMessages(loaded);
 
-  if (msgsToArchive.length < 6) {
+  if (msgsToArchive.length < MIN_CHAPTER_MESSAGES) {
     return {
       ok: false,
       status: 400,
-      error:
-        "Need at least 6 messages before closing a chapter. Play a bit longer!",
+      error: `Need at least ${MIN_CHAPTER_MESSAGES} messages before closing a chapter. Play a bit longer!`,
     };
   }
 
@@ -1058,6 +1111,10 @@ export async function closeChapterAction(
   // Runs after events are tagged so the compaction can pick up their chapterId.
   // Safe to be standalone — it mutates `loaded` in place and degrades on failure.
   await foldOldestChaptersIntoMetaSummaries(loaded, provider, signal);
+
+  if (signal?.aborted) {
+    return { ok: false, status: 499, error: "Request aborted by the client" };
+  }
 
   // ── Stale simple-character pruning (Phase E) ──
   // A simple character (no templateId) is stale when, across the closing chapter,
@@ -1149,9 +1206,15 @@ export async function closeChapterAction(
       },
       promptConfig,
     );
+    if (signal?.aborted) {
+      return { ok: true, state: loaded };
+    }
     updatePlaythroughRecord(dataDir, openingResult.state);
     return { ok: true, state: openingResult.state };
   } catch (error) {
+    if (signal?.aborted) {
+      return { ok: true, state: loaded };
+    }
     // The chapter was archived successfully even if the opening failed — the
     // caller still gets the archived state back so progress isn't lost. The
     // chat will just be empty until the player sends the next message.
@@ -1162,7 +1225,13 @@ export async function closeChapterAction(
     console.error(
       `closeChapterAction: opening generation failed for ${playthroughId}: ${message}`,
     );
-    return { ok: true, state: loaded };
+    return {
+      ok: true,
+      state: loaded,
+      warnings: [
+        `Chapter archived, but opening scene generation failed: ${message}`,
+      ],
+    };
   }
 }
 

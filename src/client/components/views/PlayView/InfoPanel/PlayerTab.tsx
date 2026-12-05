@@ -78,99 +78,72 @@ export function PlayerTab({
   const [newFlagValue, setNewFlagValue] = useState("");
 
   const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  async function handleRemoveCondition(index: number) {
+  async function runPlayerEdit(
+    patch: Parameters<typeof editPlayer>[1],
+    onSuccess?: () => void,
+  ) {
     if (!onPlaythroughChange) return;
-    const updatedConditions = pc.conditions.filter((_, i) => i !== index);
     setActionLoading(true);
+    setActionError(null);
     try {
-      const updated = await editPlayer(playthrough.id, {
-        conditions: updatedConditions,
-      });
+      const updated = await editPlayer(playthrough.id, patch);
       onPlaythroughChange(updated);
+      onSuccess?.();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to update player state",
+      );
     } finally {
       setActionLoading(false);
     }
+  }
+
+  async function handleRemoveCondition(index: number) {
+    const updatedConditions = pc.conditions.filter((_, i) => i !== index);
+    await runPlayerEdit({ conditions: updatedConditions });
   }
 
   async function handleSaveEditCondition() {
-    if (
-      !onPlaythroughChange ||
-      !editingCondition ||
-      !editingCondition.value.trim()
-    )
-      return;
+    if (!editingCondition || !editingCondition.value.trim()) return;
     const updatedConditions = [...pc.conditions];
     updatedConditions[editingCondition.index] = editingCondition.value.trim();
-    setActionLoading(true);
-    try {
-      const updated = await editPlayer(playthrough.id, {
-        conditions: updatedConditions,
-      });
-      onPlaythroughChange(updated);
-      setEditingCondition(null);
-    } finally {
-      setActionLoading(false);
-    }
+    await runPlayerEdit({ conditions: updatedConditions }, () =>
+      setEditingCondition(null),
+    );
   }
 
   async function handleAddCondition() {
-    if (!onPlaythroughChange || !newConditionValue.trim()) return;
+    if (!newConditionValue.trim()) return;
     const updatedConditions = [...pc.conditions, newConditionValue.trim()];
-    setActionLoading(true);
-    try {
-      const updated = await editPlayer(playthrough.id, {
-        conditions: updatedConditions,
-      });
-      onPlaythroughChange(updated);
+    await runPlayerEdit({ conditions: updatedConditions }, () => {
       setIsAddingCondition(false);
       setNewConditionValue("");
-    } finally {
-      setActionLoading(false);
-    }
+    });
   }
 
   async function handleRemoveFlag(index: number) {
-    if (!onPlaythroughChange) return;
     const currentFlags = pc.flags ?? [];
     const updatedFlags = currentFlags.filter((_, i) => i !== index);
-    setActionLoading(true);
-    try {
-      const updated = await editPlayer(playthrough.id, { flags: updatedFlags });
-      onPlaythroughChange(updated);
-    } finally {
-      setActionLoading(false);
-    }
+    await runPlayerEdit({ flags: updatedFlags });
   }
 
   async function handleSaveEditFlag() {
-    if (!onPlaythroughChange || !editingFlag || !editingFlag.value.trim())
-      return;
+    if (!editingFlag || !editingFlag.value.trim()) return;
     const currentFlags = [...(pc.flags ?? [])];
     currentFlags[editingFlag.index] = editingFlag.value.trim();
-    setActionLoading(true);
-    try {
-      const updated = await editPlayer(playthrough.id, { flags: currentFlags });
-      onPlaythroughChange(updated);
-      setEditingFlag(null);
-    } finally {
-      setActionLoading(false);
-    }
+    await runPlayerEdit({ flags: currentFlags }, () => setEditingFlag(null));
   }
 
   async function handleAddFlag() {
-    if (!onPlaythroughChange || !newFlagValue.trim()) return;
+    if (!newFlagValue.trim()) return;
     const currentFlags = pc.flags ?? [];
     const updatedFlags = [...currentFlags, newFlagValue.trim()];
-    setActionLoading(true);
-    try {
-      const updated = await editPlayer(playthrough.id, { flags: updatedFlags });
-      onPlaythroughChange(updated);
+    await runPlayerEdit({ flags: updatedFlags }, () => {
       setIsAddingFlag(false);
       setNewFlagValue("");
-    } finally {
-      setActionLoading(false);
-    }
+    });
   }
 
   const flags = pc.flags ?? [];
@@ -196,6 +169,15 @@ export function PlayerTab({
 
   return (
     <Stack direction="column" align="stretch" gap="md" fullWidth>
+      {actionError ? (
+        <StatusMessage
+          variant="banner"
+          tone="err"
+          onDismiss={() => setActionError(null)}
+        >
+          {actionError}
+        </StatusMessage>
+      ) : null}
       {/* Player Overview Card */}
       <Card
         as="article"

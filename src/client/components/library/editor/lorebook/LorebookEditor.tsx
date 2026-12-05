@@ -1,6 +1,24 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { LorebookEntry, LorebookFile } from "../../../../../schemas";
+import {
+  blankLorebookEntry,
+  getLorebookPositionOptions,
+  isLorebookEntryModified,
+  nextLorebookEntryUid,
+  parseNonNegativeInt,
+  parseNullableNonNegativeInt,
+  sortLorebookEntries,
+  splitLorebookKeys,
+} from "../../../../engine/lorebookEntries";
 import { useSideNavMode } from "../../../../hooks/useSideNavMode";
+
+export {
+  blankLorebookEntry,
+  isLorebookEntryModified,
+  nextLorebookEntryUid,
+  sortLorebookEntries,
+  splitLorebookKeys,
+};
 import {
   Badge,
   Button,
@@ -35,106 +53,11 @@ export type LorebookEditorProps = {
   ) => Promise<void>;
   onExportLorebook: (lorebook: LorebookFile) => void;
   onBackToLibrary: () => void;
+  /** Reports dirty state upward so dialog hosts can confirm before closing. */
+  onDirtyChange?: (dirty: boolean) => void;
   /** Optional initial entry UID to open in the entry editor. */
   initialEditingUid?: number | null;
 };
-
-export function blankLorebookEntry(uid: number): LorebookEntry {
-  return {
-    uid,
-    key: [],
-    keysecondary: [],
-    content: "",
-    comment: "",
-    constant: false,
-    selective: false,
-    selectiveLogic: 0,
-    scanDepth: null,
-    caseSensitive: false,
-    matchWholeWords: false,
-    useRegex: false,
-    useProbability: false,
-    probability: 100,
-    sticky: 0,
-    cooldown: 0,
-    delay: 0,
-    order: 100,
-    position: 0,
-    depth: 4,
-    disable: false,
-    group: "",
-    groupWeight: 100,
-    preventRecursion: false,
-    excludeRecursion: false,
-    delayUntilRecursion: false,
-  };
-}
-
-export function nextLorebookEntryUid(
-  entries: Record<string, LorebookEntry>,
-): number {
-  let max = 0;
-  for (const key of Object.keys(entries)) {
-    const n = Number(key);
-    if (n > max) max = n;
-  }
-  return max + 1;
-}
-
-export function sortLorebookEntries(
-  entries: Record<string, LorebookEntry>,
-): LorebookEntry[] {
-  return Object.values(entries).sort(
-    (a, b) => a.order - b.order || a.uid - b.uid,
-  );
-}
-
-/** Keys are entered as plain text, separated by commas and/or line breaks
- *  (SillyTavern-style). Split on both and drop empties/whitespace. */
-const KEY_SEPARATOR = /[\n,]/;
-export function splitLorebookKeys(raw: string): string[] {
-  return raw
-    .split(KEY_SEPARATOR)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-export function isLorebookEntryModified(
-  entryForm: LorebookEntry | null,
-  editingUid: number | null,
-  lorebook: LorebookFile | null,
-): boolean {
-  if (entryForm === null || editingUid === null || !lorebook) return false;
-  const stored = lorebook.entries[String(editingUid)];
-  if (!stored) return true;
-  return (
-    entryForm.key.join("\n") !== stored.key.join("\n") ||
-    entryForm.keysecondary.join("\n") !== stored.keysecondary.join("\n") ||
-    entryForm.content !== stored.content ||
-    entryForm.comment !== stored.comment ||
-    entryForm.constant !== stored.constant ||
-    entryForm.disable !== stored.disable ||
-    entryForm.selective !== stored.selective ||
-    entryForm.selectiveLogic !== stored.selectiveLogic ||
-    entryForm.caseSensitive !== stored.caseSensitive ||
-    entryForm.matchWholeWords !== stored.matchWholeWords ||
-    entryForm.useRegex !== stored.useRegex ||
-    entryForm.order !== stored.order ||
-    entryForm.position !== stored.position ||
-    entryForm.depth !== stored.depth ||
-    entryForm.scanDepth !== stored.scanDepth ||
-    entryForm.sticky !== stored.sticky ||
-    entryForm.cooldown !== stored.cooldown ||
-    entryForm.delay !== stored.delay ||
-    entryForm.probability !== stored.probability ||
-    entryForm.useProbability !== stored.useProbability ||
-    entryForm.group !== stored.group ||
-    entryForm.groupWeight !== stored.groupWeight ||
-    entryForm.preventRecursion !== stored.preventRecursion ||
-    entryForm.excludeRecursion !== stored.excludeRecursion ||
-    entryForm.delayUntilRecursion !== stored.delayUntilRecursion
-  );
-}
 
 export function LorebookEditor({
   lorebook,
@@ -147,6 +70,7 @@ export function LorebookEditor({
   onSaveLorebook,
   onExportLorebook,
   onBackToLibrary,
+  onDirtyChange,
   initialEditingUid = null,
 }: LorebookEditorProps) {
   const nav = useSideNavMode({ respectWorkspaceWidth: variant === "page" });
@@ -186,6 +110,13 @@ export function LorebookEditor({
   );
 
   const isDirty = isHeaderDirty || isEntryDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [isDirty, onDirtyChange]);
 
   const storedEntry =
     editingUid !== null ? lorebook.entries[String(editingUid)] : undefined;
@@ -451,7 +382,7 @@ export function LorebookEditor({
                 onChange={(e) =>
                   onChangeLorebook({
                     ...lorebook,
-                    scanDepth: Math.max(0, Number(e.target.value) || 0),
+                    scanDepth: parseNonNegativeInt(e.target.value, 0, 1000),
                   })
                 }
                 size="sm"
@@ -888,7 +819,7 @@ export function LorebookEditor({
                         onChange={(e) =>
                           entryFormField(
                             "order",
-                            Number(e.target.value) || 100,
+                            parseNonNegativeInt(e.target.value, 100),
                           )
                         }
                         size="sm"
@@ -904,20 +835,7 @@ export function LorebookEditor({
                         fullWidth
                         aria-label="Position"
                         helperText="Where in the assembled prompt this entry's content is inserted."
-                        options={[
-                          {
-                            value: "0",
-                            label: "Before — system prompt preamble",
-                          },
-                          {
-                            value: "1",
-                            label: "After — after character definitions",
-                          },
-                          {
-                            value: "2",
-                            label: "Depth — at message depth from bottom",
-                          },
-                        ]}
+                        options={getLorebookPositionOptions(entryForm.position)}
                       />
                       <TextInput
                         label="Depth"
@@ -925,10 +843,13 @@ export function LorebookEditor({
                         min={0}
                         value={entryForm.depth}
                         onChange={(e) =>
-                          entryFormField("depth", Number(e.target.value) || 4)
+                          entryFormField(
+                            "depth",
+                            parseNonNegativeInt(e.target.value, 4),
+                          )
                         }
                         size="sm"
-                        helperText="How many messages up from the latest message to inject when Position is Depth."
+                        helperText="How many messages up from the latest message to inject when Position is Depth or @Depth."
                       />
                       <TextInput
                         label="Scan Depth"
@@ -938,7 +859,7 @@ export function LorebookEditor({
                         onChange={(e) =>
                           entryFormField(
                             "scanDepth",
-                            e.target.value ? Number(e.target.value) : null,
+                            parseNullableNonNegativeInt(e.target.value),
                           )
                         }
                         size="sm"
@@ -954,7 +875,10 @@ export function LorebookEditor({
                         min={0}
                         value={entryForm.sticky}
                         onChange={(e) =>
-                          entryFormField("sticky", Number(e.target.value) || 0)
+                          entryFormField(
+                            "sticky",
+                            parseNonNegativeInt(e.target.value, 0),
+                          )
                         }
                         size="sm"
                         helperText="Keeps this entry active for this many turns after it last matched."
@@ -967,7 +891,7 @@ export function LorebookEditor({
                         onChange={(e) =>
                           entryFormField(
                             "cooldown",
-                            Number(e.target.value) || 0,
+                            parseNonNegativeInt(e.target.value, 0),
                           )
                         }
                         size="sm"
@@ -979,7 +903,10 @@ export function LorebookEditor({
                         min={0}
                         value={entryForm.delay}
                         onChange={(e) =>
-                          entryFormField("delay", Number(e.target.value) || 0)
+                          entryFormField(
+                            "delay",
+                            parseNonNegativeInt(e.target.value, 0),
+                          )
                         }
                         size="sm"
                         helperText="Turns to wait before this entry can activate."
@@ -1012,7 +939,7 @@ export function LorebookEditor({
                           onChange={(e) =>
                             entryFormField(
                               "probability",
-                              Number(e.target.value) || 100,
+                              parseNonNegativeInt(e.target.value, 100, 100),
                             )
                           }
                           size="sm"

@@ -1,16 +1,17 @@
 import "dotenv/config";
 import cors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadAppSettings } from "./appSettingsStore";
 import { injectThemeFirstPaint } from "./themeFirstPaint";
-import { settingsDir } from "./routes/helpers";
+import { settingsDir as defaultSettingsDir } from "./routes/helpers";
+import type { ProviderManager } from "./providerManager";
 
 import { characterRoutes } from "./routes/characters";
 import { docsRoutes } from "./routes/docs";
@@ -25,61 +26,127 @@ import { promptConfigRoutes } from "./routes/promptConfig";
 import { providerRoutes } from "./routes/providers";
 import { turnRoutes } from "./routes/turns";
 
-const app = Fastify({ logger: true });
+export type BuildAppOptions = {
+  logger?: boolean;
+  serveStatic?: boolean;
+  dataDir?: string;
+  imagesDir?: string;
+  settingsDir?: string;
+  charactersDir?: string;
+  personasDir?: string;
+  lorebooksDir?: string;
+  providerManager?: ProviderManager;
+};
 
-app.get("/api/health", async () => ({ ok: true, name: "bobbinloom" }));
+export async function buildApp(
+  options: BuildAppOptions = {},
+): Promise<FastifyInstance> {
+  const app = Fastify({ logger: options.logger ?? true });
+  const effectiveSettingsDir = options.settingsDir ?? defaultSettingsDir;
 
-async function main(): Promise<void> {
+  app.get("/api/health", async () => ({ ok: true, name: "bobbinloom" }));
+
   await app.register(cors, { origin: true });
 
   // Register domain route plugins
-  await app.register(presetRoutes);
-  await app.register(promptConfigRoutes);
-  await app.register(personaRoutes);
-  await app.register(characterRoutes);
-  await app.register(providerRoutes);
-  await app.register(lorebookRoutes);
-  await app.register(playthroughRoutes);
-  await app.register(playthroughArchiveRoutes);
-  await app.register(memoryEventRoutes);
-  await app.register(turnRoutes);
-  await app.register(imageRoutes);
+  await app.register(presetRoutes, {
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+  });
+  await app.register(promptConfigRoutes, {
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+  });
+  await app.register(personaRoutes, {
+    ...(options.personasDir ? { personasDir: options.personasDir } : {}),
+  });
+  await app.register(characterRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.providerManager
+      ? { providerManager: options.providerManager }
+      : {}),
+  });
+  await app.register(providerRoutes, {
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.providerManager ? { manager: options.providerManager } : {}),
+  });
+  await app.register(lorebookRoutes, {
+    ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
+  });
+  await app.register(playthroughRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+    ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.personasDir ? { personasDir: options.personasDir } : {}),
+    ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
+    ...(options.providerManager ? { manager: options.providerManager } : {}),
+  });
+  await app.register(playthroughArchiveRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+  });
+  await app.register(memoryEventRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.providerManager ? { manager: options.providerManager } : {}),
+  });
+  await app.register(turnRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.providerManager ? { manager: options.providerManager } : {}),
+  });
+  await app.register(imageRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.providerManager ? { manager: options.providerManager } : {}),
+  });
   await app.register(docsRoutes);
 
   // Serve the production build (dist/) from the same origin as the API.
-  const __dirname = dirname(fileURLToPath(import.meta.url));
-  const distPath = join(__dirname, "..", "..", "dist");
-  if (existsSync(distPath)) {
-    // `index: false` and the `allowedPath` predicate together keep BOTH a bare `/` and a direct
-    // `/index.html` from being answered straight off disk: the shell has to pass through the first-paint
-    // injection, and a direct hit would otherwise hand out the unpainted copy with a cacheable header.
-    await app.register(fastifyStatic, {
-      root: distPath,
-      index: false,
-      allowedPath: (pathname: string) =>
-        pathname !== "/index.html" && pathname !== "/",
-    });
-    const shellPath = join(distPath, "index.html");
-    app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith("/api/")) {
-        reply.code(404).send({ error: "Not found" });
-        return;
-      }
-      // Read and paint per request: the settings can change while the server runs, and the shell is a
-      // couple of kilobytes. `no-store`, because the HTML now carries this instance's own theme.
-      let shell: string;
-      try {
-        shell = readFileSync(shellPath, "utf8");
-      } catch {
-        reply.code(404).send({ error: "Not found" });
-        return;
-      }
-      reply
-        .header("cache-control", "no-store")
-        .type("text/html")
-        .send(injectThemeFirstPaint(shell, loadAppSettings(settingsDir)));
-    });
+  if (options.serveStatic !== false) {
+    const __dirname = dirname(fileURLToPath(import.meta.url));
+    const distPath = join(__dirname, "..", "..", "dist");
+    if (existsSync(distPath)) {
+      // `index: false` and the `allowedPath` predicate together keep BOTH a bare `/` and a direct
+      // `/index.html` from being answered straight off disk: the shell has to pass through the first-paint
+      // injection, and a direct hit would otherwise hand out the unpainted copy with a cacheable header.
+      await app.register(fastifyStatic, {
+        root: distPath,
+        index: false,
+        allowedPath: (pathname: string) =>
+          pathname !== "/index.html" && pathname !== "/",
+      });
+      const shellPath = join(distPath, "index.html");
+      app.setNotFoundHandler((req, reply) => {
+        if (req.url.startsWith("/api/")) {
+          reply.code(404).send({ error: "Not found" });
+          return;
+        }
+        // Read and paint per request: the settings can change while the server runs, and the shell is a
+        // couple of kilobytes. `no-store`, because the HTML now carries this instance's own theme.
+        let shell: string;
+        try {
+          shell = readFileSync(shellPath, "utf8");
+        } catch {
+          reply.code(404).send({ error: "Not found" });
+          return;
+        }
+        reply
+          .header("cache-control", "no-store")
+          .type("text/html")
+          .send(
+            injectThemeFirstPaint(shell, loadAppSettings(effectiveSettingsDir)),
+          );
+      });
+    }
   }
+
+  return app;
+}
+
+async function main(): Promise<void> {
+  const app = await buildApp({ logger: true, serveStatic: true });
 
   const port = Number(process.env.PORT ?? 8787);
   const host = process.env.HOST ?? "127.0.0.1";
@@ -141,7 +208,13 @@ function openDefaultBrowser(url: string): void {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+const isDirectEntry =
+  typeof process.argv[1] === "string" &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isDirectEntry) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

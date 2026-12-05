@@ -5,10 +5,12 @@ import {
   buildFormatRules,
   resolveCharacterFormat,
 } from "../engine/characterFormat";
+import { expandUserMacro } from "../engine/macros";
 import {
   AssistantTurnSchema,
   CharacterFormat,
   ClothingItem,
+  LorebookFile,
   ParsedUserInput,
   Playthrough,
   PromptConfig,
@@ -34,6 +36,7 @@ import { buildLorebookContext, lorebookBudgetChars } from "./lorebookContext";
 import {
   completionValidator,
   extractJsonPayload,
+  parseStrictOrRepaired,
   repairRawControlChars,
   stripThinkBlocks,
 } from "./provider/patchParser";
@@ -127,20 +130,33 @@ export function extractSheetContentFromOutput(
     .trim();
 
   // Fallback for JSON envelope where unescaped quotes (e.g. Height: 5'7") broke JSON.parse
-  const brokenEnvelopeMatch = unfenced.match(
-    /\{\s*"(?:content|sheetContent|sheet|characterSheet|character_sheet)"\s*:\s*"([\s\S]*)"\s*\}\s*$/,
+  const brokenEnvelopePrefix = unfenced.match(
+    /^\{\s*"(?:content|sheetContent|sheet|characterSheet|character_sheet)"\s*:\s*"/,
   );
-  if (brokenEnvelopeMatch) {
-    const inner = brokenEnvelopeMatch[1]
-      .replace(/\\r\\n/g, "\n")
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, "\r")
-      .replace(/\\t/g, "\t")
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, "\\")
-      .trim();
-    if (/^\[[A-Za-z][^\]]*\]/m.test(inner)) {
-      return inner;
+  if (brokenEnvelopePrefix) {
+    const afterOpen = unfenced.slice(brokenEnvelopePrefix[0].length);
+    const siblingBoundary = afterOpen.match(/"\s*,\s*"[A-Za-z_][\w-]*"\s*:/);
+    let rawInner: string | null = null;
+    if (siblingBoundary && siblingBoundary.index !== undefined) {
+      rawInner = afterOpen.slice(0, siblingBoundary.index);
+    } else {
+      const closeMatch = afterOpen.match(/^([\s\S]*)"\s*\}\s*$/);
+      if (closeMatch) {
+        rawInner = closeMatch[1];
+      }
+    }
+    if (rawInner !== null) {
+      const inner = rawInner
+        .replace(/\\r\\n/g, "\n")
+        .replace(/\\n/g, "\n")
+        .replace(/\\r/g, "\r")
+        .replace(/\\t/g, "\t")
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, "\\")
+        .trim();
+      if (/^\[[A-Za-z][^\]]*\]/m.test(inner)) {
+        return inner;
+      }
     }
   }
 
@@ -348,12 +364,20 @@ export class OpenAICompatibleProvider {
     lorebookIds?: string[],
     signal?: AbortSignal,
     format?: CharacterFormat,
+    lookupLorebook?: (id: string) => LorebookFile | null,
   ): Promise<ScenarioSeed> {
-    const lorebookContext = buildLorebookContext(
+    const rawLorebookContext = buildLorebookContext(
       lorebookIds,
       preferences.setting ?? "",
       lorebookBudgetChars(this.config.maxTokens),
+      lookupLorebook,
     );
+    const lorebookContext = rawLorebookContext
+      ? expandUserMacro(
+          rawLorebookContext,
+          preferences.playerName?.trim() || "Player",
+        )
+      : "";
     // The same resolved-format guidance the sheet/refine/reformat prompts already get:
     // without it this path saw only the sample sheet blob and wrote one-bullet sections.
     const fmt = resolveCharacterFormat(format);
@@ -614,7 +638,7 @@ export class OpenAICompatibleProvider {
       model: this.config.model,
       messages,
       temperature: this.config.temperature ?? 0.7,
-      max_tokens: Math.min(4000, this.config.maxTokens),
+      max_tokens: Math.max(4000, this.config.maxTokens),
       ...buildTextSamplingParams(this.config, {
         includeStop: true,
         jsonObject: true,
@@ -628,18 +652,33 @@ export class OpenAICompatibleProvider {
       signal,
     );
     const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: { content?: string };
+        finish_reason?: string | null;
+      }>;
     };
 
     const rawContent = payload.choices?.[0]?.message?.content?.trim() ?? "";
+    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
     const extracted = extractJsonPayload(rawContent);
 
-    if (extracted && typeof extracted === "object" && extracted !== null) {
+    if (
+      extracted &&
+      typeof extracted === "object" &&
+      !Array.isArray(extracted)
+    ) {
       const obj = extracted as Record<string, unknown>;
-      const name =
-        typeof obj.name === "string" && obj.name.trim()
-          ? obj.name.trim()
-          : "Mysterious Stranger";
+      const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
+      if (!rawName) {
+        const truncationHint =
+          finishReason === "length"
+            ? " (Response truncated due to max_tokens: finish_reason='length'.)"
+            : "";
+        throw new Error(
+          `The model did not return a valid character name.${truncationHint}`,
+        );
+      }
+      const name = rawName;
       const storyRole =
         typeof obj.storyRole === "string" && obj.storyRole.trim()
           ? obj.storyRole.trim()
@@ -671,8 +710,12 @@ export class OpenAICompatibleProvider {
           .map((c) => ({
             slot: String(c.slot).trim(),
             name: String(c.name).trim(),
-            state: typeof c.state === "string" ? c.state.trim() : undefined,
-          }));
+            state:
+              typeof c.state === "string" && c.state.trim()
+                ? c.state.trim()
+                : undefined,
+          }))
+          .filter((c) => c.slot.length > 0 && c.name.length > 0);
       }
 
       let sheetContent: string | undefined = undefined;
@@ -681,6 +724,14 @@ export class OpenAICompatibleProvider {
           sheetContent = obj.sheetContent.trim();
         } else if (typeof obj.content === "string" && obj.content.trim()) {
           sheetContent = obj.content.trim();
+        } else {
+          const truncationHint =
+            finishReason === "length"
+              ? " (Response truncated due to max_tokens: finish_reason='length'. Increase Max Tokens in Settings.)"
+              : "";
+          throw new Error(
+            `Detailed character generation did not include sheetContent.${truncationHint}`,
+          );
         }
       }
 
@@ -695,11 +746,15 @@ export class OpenAICompatibleProvider {
       };
     }
 
+    const truncationHint =
+      finishReason === "length"
+        ? " (Response truncated due to max_tokens: finish_reason='length'. Increase Max Tokens in Settings.)"
+        : "";
     const errSnippet = rawContent
       ? rawContent.slice(0, 300)
       : "(empty response)";
     throw new Error(
-      `The model did not return a valid character definition. Raw response snippet: "${errSnippet}"`,
+      `The model did not return a valid character definition. Raw response snippet: "${errSnippet}"${truncationHint}`,
     );
   }
 
@@ -1071,127 +1126,132 @@ export class OpenAICompatibleProvider {
     messages: ChatMessage[],
     signal?: AbortSignal,
   ): Promise<string[]> {
-    const maxTokens = Math.max(4000, this.config.maxTokens || 4000);
-
-    // Attempt 1: Standard with response_format: { type: "json_object" }
-    try {
-      const bodyWithFormat: Record<string, unknown> = {
-        model: this.config.model,
-        messages,
-        temperature: 0.5,
-        max_tokens: maxTokens,
-
-        ...buildTextSamplingParams(this.config, {
-          includeStop: true,
-          jsonObject: true,
-        }),
-      };
-
-      const response = await this.executeRequest(
-        bodyWithFormat,
-        "/chat/completions",
-        undefined,
-        signal,
-      );
-      const rawText = await response.text();
-      let payload: {
-        choices?: Array<{
-          message?: {
-            content?: string | null;
-            reasoning_content?: string | null;
-          };
-          text?: string | null;
-          delta?: { content?: string | null };
-          finish_reason?: string | null;
-        }>;
-        text?: string;
-        content?: string;
-      } = {};
-
-      try {
-        payload = JSON.parse(rawText) as typeof payload;
-      } catch {
-        // Fallback to plain text if endpoint returned non-JSON
-      }
-
-      const rawContent = (
-        payload.choices?.[0]?.message?.content ??
-        payload.choices?.[0]?.text ??
-        payload.choices?.[0]?.delta?.content ??
-        payload.choices?.[0]?.message?.reasoning_content ??
-        payload.content ??
-        payload.text ??
-        rawText ??
-        ""
-      ).trim();
-
-      const tags = parseTagsFromModelOutput(rawContent);
-      if (tags.length > 0) {
-        return tags;
-      }
-    } catch {
-      // Fall through to Attempt 2
+    if (signal?.aborted) {
+      throw new Error("Request aborted by the client");
     }
 
-    // Attempt 2: Fallback without response_format for models/proxies that don't support structured output
-    const bodyFallback: Record<string, unknown> = {
+    const maxTokens = Math.max(4000, this.config.maxTokens || 4000);
+
+    const extractTagContent = (
+      rawText: string,
+    ): { content: string; finishReason: string | null } => {
+      try {
+        const parsed = JSON.parse(rawText) as unknown;
+        if (Array.isArray(parsed)) {
+          return { content: rawText.trim(), finishReason: null };
+        }
+        if (parsed && typeof parsed === "object") {
+          const payload = parsed as {
+            choices?: Array<{
+              message?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+              };
+              text?: string | null;
+              delta?: { content?: string | null };
+              finish_reason?: string | null;
+            }>;
+            text?: string | null;
+            content?: string | null;
+          };
+          if ("choices" in payload) {
+            const choice = payload.choices?.[0];
+            const content = (
+              choice?.message?.content ??
+              choice?.text ??
+              choice?.delta?.content ??
+              choice?.message?.reasoning_content ??
+              ""
+            ).trim();
+            return { content, finishReason: choice?.finish_reason ?? null };
+          }
+          if ("content" in payload || "text" in payload) {
+            const content = (
+              (typeof payload.content === "string" ? payload.content : null) ??
+              (typeof payload.text === "string" ? payload.text : null) ??
+              ""
+            ).trim();
+            return { content, finishReason: null };
+          }
+          return { content: rawText.trim(), finishReason: null };
+        }
+        return { content: "", finishReason: null };
+      } catch {
+        // Fallback to plain text if endpoint returned non-JSON
+        return { content: rawText.trim(), finishReason: null };
+      }
+    };
+
+    // Attempt 1: Standard with response_format: { type: "json_object" } (when jsonMode !== "off")
+    const bodyWithFormat: Record<string, unknown> = {
       model: this.config.model,
       messages,
       temperature: 0.5,
       max_tokens: maxTokens,
-      ...buildTextSamplingParams(this.config),
+
+      ...buildTextSamplingParams(this.config, {
+        includeStop: true,
+        jsonObject: true,
+      }),
     };
 
-    const fallbackResponse = await this.executeRequest(
-      bodyFallback,
+    const response = await this.executeRequest(
+      bodyWithFormat,
       "/chat/completions",
       undefined,
       signal,
     );
-    const fallbackRawText = await fallbackResponse.text();
-    let fallbackPayload: {
-      choices?: Array<{
-        message?: {
-          content?: string | null;
-          reasoning_content?: string | null;
-        };
-        text?: string | null;
-        delta?: { content?: string | null };
-        finish_reason?: string | null;
-      }>;
-      text?: string;
-      content?: string;
-    } = {};
+    const rawText = await response.text();
+    const { content: rawContent, finishReason: attempt1FinishReason } =
+      extractTagContent(rawText);
 
-    try {
-      fallbackPayload = JSON.parse(fallbackRawText) as typeof fallbackPayload;
-    } catch {
-      // Plain text fallback
+    const tags = parseTagsFromModelOutput(rawContent);
+    if (tags.length > 0) {
+      return tags;
     }
 
-    const finishReason = fallbackPayload.choices?.[0]?.finish_reason;
-    const fallbackRawContent = (
-      fallbackPayload.choices?.[0]?.message?.content ??
-      fallbackPayload.choices?.[0]?.text ??
-      fallbackPayload.choices?.[0]?.delta?.content ??
-      fallbackPayload.choices?.[0]?.message?.reasoning_content ??
-      fallbackPayload.content ??
-      fallbackPayload.text ??
-      fallbackRawText ??
-      ""
-    ).trim();
+    let finalRawContent = rawContent;
+    let finishReason = attempt1FinishReason;
 
-    const fallbackTags = parseTagsFromModelOutput(fallbackRawContent);
-    if (fallbackTags.length > 0) {
-      return fallbackTags;
+    // Attempt 2: Only fall back without response_format when Attempt 1 actually sent it
+    // and returned HTTP 200 with zero recognized tags (requestWithRetry already handles
+    // 400/422/404 stripping and transient retries).
+    if ("response_format" in bodyWithFormat) {
+      if (signal?.aborted) {
+        throw new Error("Request aborted by the client");
+      }
+
+      const bodyFallback: Record<string, unknown> = {
+        model: this.config.model,
+        messages,
+        temperature: 0.5,
+        max_tokens: maxTokens,
+        ...buildTextSamplingParams(this.config),
+      };
+
+      const fallbackResponse = await this.executeRequest(
+        bodyFallback,
+        "/chat/completions",
+        undefined,
+        signal,
+      );
+      const fallbackRawText = await fallbackResponse.text();
+      const extractedFallback = extractTagContent(fallbackRawText);
+      finalRawContent = extractedFallback.content;
+      finishReason = extractedFallback.finishReason;
+
+      const fallbackTags = parseTagsFromModelOutput(finalRawContent);
+      if (fallbackTags.length > 0) {
+        return fallbackTags;
+      }
     }
 
     const truncationHint =
       finishReason === "length"
         ? " (The model response was truncated due to token limit: finish_reason='length'. Please increase Max Tokens in Settings.)"
         : "";
-    const errSnippet = fallbackRawContent
-      ? fallbackRawContent.slice(0, 300)
+    const errSnippet = finalRawContent
+      ? finalRawContent.slice(0, 300)
       : "(empty response)";
     throw new Error(
       `The model did not return any recognized tags. Raw model output: "${errSnippet}"${truncationHint}`,
@@ -1367,7 +1427,7 @@ export class OpenAICompatibleProvider {
       model: this.config.model,
       messages: [{ role: "system", content: summaryPrompt }],
       temperature: 0.3,
-      max_tokens: this.config.maxTokens,
+      max_tokens: Math.max(2048, this.config.maxTokens),
 
       ...buildTextSamplingParams(this.config, {
         includeStop: true,
@@ -1382,13 +1442,26 @@ export class OpenAICompatibleProvider {
       signal,
     );
     const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: { content?: string };
+        finish_reason?: string | null;
+      }>;
     };
 
     const content = payload.choices?.[0]?.message?.content?.trim() ?? "";
-    const extracted = extractJsonPayload(content);
+    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
+    if (finishReason === "length") {
+      throw new Error(
+        "summarizeChapter: model response was truncated due to token limit (finish_reason='length'). Increase Max Tokens in Provider Settings and try again.",
+      );
+    }
 
-    if (extracted) {
+    const extracted = extractJsonPayload(content);
+    if (
+      extracted &&
+      typeof extracted === "object" &&
+      !Array.isArray(extracted)
+    ) {
       const obj = extracted as Record<string, unknown>;
       const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
       const name = rawName || "Untitled Chapter";
@@ -1403,11 +1476,10 @@ export class OpenAICompatibleProvider {
       }
     }
 
-    return {
-      name: "Untitled Chapter",
-      shortDescription: "",
-      fullSummary: content || "No summary available.",
-    };
+    const errSnippet = content ? content.slice(0, 300) : "(empty response)";
+    throw new Error(
+      `summarizeChapter: model did not return valid chapter summary JSON with fullSummary. Raw response snippet: "${errSnippet}"`,
+    );
   }
 
   async compactStorySoFar(
@@ -1453,7 +1525,7 @@ export class OpenAICompatibleProvider {
       model: this.config.model,
       messages: [{ role: "system", content: parts.join("\n") }],
       temperature: 0.3,
-      max_tokens: this.config.maxTokens,
+      max_tokens: Math.max(2048, this.config.maxTokens),
       ...buildTextSamplingParams(this.config),
     };
 
@@ -1464,10 +1536,21 @@ export class OpenAICompatibleProvider {
       signal,
     );
     const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: { content?: string };
+        finish_reason?: string | null;
+      }>;
     };
 
-    const content = payload.choices?.[0]?.message?.content?.trim() ?? "";
+    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
+    if (finishReason === "length") {
+      throw new Error(
+        "compactStorySoFar: model response was truncated due to token limit (finish_reason='length'). Increase Max Tokens in Provider Settings and try again.",
+      );
+    }
+
+    const rawContent = payload.choices?.[0]?.message?.content ?? "";
+    const content = stripThinkBlocks(rawContent).trim();
     if (content) {
       return { summary: content };
     }
@@ -1592,17 +1675,25 @@ function parseTagsFromCleanString(rawContent: string): string[] {
 
   // Strategy 2: Look for JSON array in text [ "tag1", "tag2", ... ]
   const arrayMatch = rawContent.match(
-    /\[\s*(?:"[^"]*"|'[^']*'|[\w-]+)(?:\s*,\s*(?:"[^"]*"|'[^']*'|[\w-]+))*\s*\]/,
+    /\[\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+)(?:\s*,\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+))*\s*\]/,
   );
   if (arrayMatch) {
+    let parsed: unknown = null;
     try {
-      const parsed = JSON.parse(arrayMatch[0].replace(/'/g, '"'));
-      if (Array.isArray(parsed)) {
-        const sanitized = sanitizeTags(parsed);
-        if (sanitized.length > 0) return sanitized;
-      }
+      parsed = JSON.parse(arrayMatch[0]);
     } catch {
-      // continue to next fallback strategy
+      parsed = parseStrictOrRepaired(arrayMatch[0]);
+      if (parsed === null) {
+        try {
+          parsed = JSON.parse(arrayMatch[0].replace(/'/g, '"'));
+        } catch {
+          parsed = null;
+        }
+      }
+    }
+    if (Array.isArray(parsed)) {
+      const sanitized = sanitizeTags(parsed);
+      if (sanitized.length > 0) return sanitized;
     }
   }
 

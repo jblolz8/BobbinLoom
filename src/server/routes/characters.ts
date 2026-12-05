@@ -120,12 +120,12 @@ export const characterRoutes: FastifyPluginAsync<
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const providerManager = options.providerManager ?? defaultProviderManager;
   app.get("/api/characters", async () => {
-    return listCharacterTemplates();
+    return listCharacterTemplates(charactersDir);
   });
 
   app.get("/api/characters/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const template = getCharacterTemplate(params.id);
+    const template = getCharacterTemplate(params.id, charactersDir);
     if (!template)
       return reply.code(404).send({ error: "Character not found" });
     return template;
@@ -137,7 +137,7 @@ export const characterRoutes: FastifyPluginAsync<
       .parse(request.body ?? {});
     const template = createCharacterTemplateRecord(
       body.name,
-      undefined,
+      charactersDir,
       body.title,
     );
     return reply.code(201).send(template);
@@ -145,7 +145,10 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.post("/api/characters/:id/duplicate", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const duplicated = duplicateCharacterTemplateRecord(params.id);
+    const duplicated = duplicateCharacterTemplateRecord(
+      params.id,
+      charactersDir,
+    );
     if (!duplicated)
       return reply.code(404).send({ error: "Character not found" });
     return reply.code(201).send(duplicated);
@@ -153,7 +156,7 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.post("/api/characters/:id/detach-ccv2", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const detached = detachCharacterCcv2Source(params.id);
+    const detached = detachCharacterCcv2Source(params.id, charactersDir);
     if (!detached)
       return reply.code(404).send({
         error: "Character not found or is still an unconverted CCv2 card",
@@ -165,17 +168,21 @@ export const characterRoutes: FastifyPluginAsync<
     const params = z.object({ id: z.string() }).parse(request.params);
     const body = UpdateCharacterBody.parse(request.body ?? {});
     const { parentId, ...rest } = body;
-    const updated = updateCharacterTemplateRecord(params.id, {
-      ...rest,
-      ...(parentId !== undefined ? { parentId: parentId ?? "" } : {}),
-    });
+    const updated = updateCharacterTemplateRecord(
+      params.id,
+      {
+        ...rest,
+        ...(parentId !== undefined ? { parentId: parentId ?? "" } : {}),
+      },
+      charactersDir,
+    );
     if (!updated) return reply.code(404).send({ error: "Character not found" });
     return updated;
   });
 
   app.delete("/api/characters/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const deleted = deleteCharacterTemplateRecord(params.id);
+    const deleted = deleteCharacterTemplateRecord(params.id, charactersDir);
     if (!deleted) return reply.code(404).send({ error: "Character not found" });
     return { ok: true };
   });
@@ -192,11 +199,15 @@ export const characterRoutes: FastifyPluginAsync<
       })
       .parse(request.query ?? {});
     const requestedFormat = query.format ?? "webp";
-    const exported = await exportCharacterPackage(params.id, {
-      format: requestedFormat,
-      includeCcv2: query.includeCcv2 === "true",
-      includeFamily: query.includeFamily === "true",
-    });
+    const exported = await exportCharacterPackage(
+      params.id,
+      {
+        format: requestedFormat,
+        includeCcv2: query.includeCcv2 === "true",
+        includeFamily: query.includeFamily === "true",
+      },
+      charactersDir,
+    );
     if (!exported) {
       return reply.code(404).send({
         error:
@@ -231,7 +242,7 @@ export const characterRoutes: FastifyPluginAsync<
         // First check if this is a BobbinLoom character package (`spec: "bobbinloom_chara"`)
         const blPkg = tryExtractBobbinLoomCharacterPackage(bytes);
         if (blPkg) {
-          const imported = await importCharacterPackage(bytes);
+          const imported = await importCharacterPackage(bytes, charactersDir);
           return reply.code(201).send(imported);
         }
 
@@ -243,7 +254,7 @@ export const characterRoutes: FastifyPluginAsync<
 
         // Check if a BL-converted record with matching title/name+creator already exists.
         // Importing a CCv2 card that was already converted would be a no-op.
-        const existingConverted = listCharacterTemplates().find(
+        const existingConverted = listCharacterTemplates(charactersDir).find(
           (t) =>
             displayTitle(t) === card.name &&
             t.format !== "ccv2" &&
@@ -260,7 +271,7 @@ export const characterRoutes: FastifyPluginAsync<
           });
         }
 
-        const result = importCharacterCard(card, bytes, kind);
+        const result = importCharacterCard(card, bytes, kind, charactersDir);
         return reply
           .code(result.created ? 201 : 200)
           .send({ record: result.record, created: result.created });
@@ -278,7 +289,11 @@ export const characterRoutes: FastifyPluginAsync<
     const query = z
       .object({ type: z.enum(["portrait", "profile", "original"]).optional() })
       .parse(request.query ?? {});
-    const file = getCharacterAvatarPath(params.id, query.type ?? "portrait");
+    const file = getCharacterAvatarPath(
+      params.id,
+      query.type ?? "portrait",
+      charactersDir,
+    );
     if (!file) return reply.code(404).send({ error: "No avatar" });
     const ext = file.split(".").pop()?.toLowerCase();
     const mime =
@@ -311,6 +326,7 @@ export const characterRoutes: FastifyPluginAsync<
         body.type,
         transcoded.bytes,
         transcoded.ext,
+        charactersDir,
       );
       if (!updated)
         return reply.code(404).send({ error: "Character not found" });
@@ -321,7 +337,7 @@ export const characterRoutes: FastifyPluginAsync<
   // Restore original CCv2 card portrait
   app.post("/api/characters/:id/avatar/restore", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const updated = restoreCharacterOriginalAvatar(params.id);
+    const updated = restoreCharacterOriginalAvatar(params.id, charactersDir);
     if (!updated) return reply.code(404).send({ error: "Character not found" });
     return { record: updated };
   });
@@ -329,7 +345,7 @@ export const characterRoutes: FastifyPluginAsync<
   // Delete custom 1:1 profile avatar (falling back to portrait)
   app.delete("/api/characters/:id/avatar/profile", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const updated = removeCharacterProfileAvatar(params.id);
+    const updated = removeCharacterProfileAvatar(params.id, charactersDir);
     if (!updated) return reply.code(404).send({ error: "Character not found" });
     return { record: updated };
   });
@@ -354,7 +370,7 @@ export const characterRoutes: FastifyPluginAsync<
         .send({ error: "content is required for apply action" });
     }
 
-    const template = getCharacterTemplate(params.id);
+    const template = getCharacterTemplate(params.id, charactersDir);
     if (!template)
       return reply.code(404).send({ error: "Character not found" });
     if (template.format !== "ccv2") {
@@ -389,11 +405,15 @@ export const characterRoutes: FastifyPluginAsync<
 
     // action === "apply"
     const updates = convertCardApply({ template, content: body.content! });
-    const updated = updateCharacterTemplateRecord(params.id, updates);
+    const updated = updateCharacterTemplateRecord(
+      params.id,
+      updates,
+      charactersDir,
+    );
     if (!updated) return reply.code(404).send({ error: "Character not found" });
     // The converted record now lives at <slug>.json; drop the stale CCv2 import
     // record (.bl.json) so the library reads exactly one record for the card.
-    removeCharacterImportRecord(params.id);
+    removeCharacterImportRecord(params.id, charactersDir);
     return { record: updated };
   });
 
@@ -417,7 +437,7 @@ export const characterRoutes: FastifyPluginAsync<
         .send({ error: "content is required for apply action" });
     }
 
-    const template = getCharacterTemplate(params.id);
+    const template = getCharacterTemplate(params.id, charactersDir);
     if (!template)
       return reply.code(404).send({ error: "Character not found" });
     if (template.format === "ccv2") {
@@ -449,9 +469,13 @@ export const characterRoutes: FastifyPluginAsync<
     }
 
     // action === "apply"
-    const updated = updateCharacterTemplateRecord(params.id, {
-      content: body.content!,
-    });
+    const updated = updateCharacterTemplateRecord(
+      params.id,
+      {
+        content: body.content!,
+      },
+      charactersDir,
+    );
     if (!updated) return reply.code(404).send({ error: "Character not found" });
     return { record: updated };
   });
@@ -593,7 +617,7 @@ export const characterRoutes: FastifyPluginAsync<
         params.id,
         params.characterId,
         body.mode ?? "update",
-        undefined,
+        charactersDir,
         { overwritePortrait: body.overwritePortrait },
       );
       if (!result.ok)

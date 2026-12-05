@@ -8,6 +8,7 @@ import type {
   AssistantTurn,
   CharacterFormat,
   ClothingItem,
+  LorebookFile,
   ParsedUserInput,
   Playthrough,
   PromptConfig,
@@ -105,6 +106,7 @@ export interface TurnProvider {
     lorebookIds?: string[],
     signal?: AbortSignal,
     format?: CharacterFormat,
+    lookupLorebook?: (id: string) => LorebookFile | null,
   ): Promise<ScenarioSeed>;
 
   /** Summarize a chapter transcript into { name, shortDescription, fullSummary }. */

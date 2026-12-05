@@ -1,6 +1,7 @@
 import type { FastifyReply } from "fastify";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { z } from "zod";
 import type { PromptPreset } from "../../schemas";
 import {
   loadAppSettings,
@@ -107,4 +108,26 @@ export function sendAiRouteError(
     return reply.code(504).send({ error: `${actionLabel} timed out: ${message}` });
   }
   return reply.code(502).send({ error: `${actionLabel} failed: ${message}` });
+}
+
+/**
+ * Validates a route request payload via Zod `.safeParse()`, sending a formatted
+ * HTTP 400 reply and returning `null` on failure so handlers never leak raw
+ * `ZodError` stack traces as HTTP 500s.
+ */
+export function parseRouteBody<S extends z.ZodTypeAny>(
+  schema: S,
+  raw: unknown,
+  reply: FastifyReply,
+  label: string = "request body",
+): z.output<S> | null {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const reason = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`)
+      .join("; ");
+    reply.code(400).send({ error: `Invalid ${label}: ${reason}` });
+    return null;
+  }
+  return parsed.data;
 }

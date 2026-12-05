@@ -1,10 +1,112 @@
 # Known Bugs
 
-**Next ID:** BUG-034
+**Next ID:** BUG-059
 
-All tracked bugs (`BUG-001` through `BUG-033`) are resolved.
+## Open
+
+_(None currently tracked — all Phase 5.5 bugs `BUG-034`–`BUG-058` are resolved.)_
 
 ## Resolved
+
+### BUG-058 — `POST /api/playthroughs/:id/suggest-tags` Transcript Budget Bypass (`<= 4` Messages) & Spurious Omission Banner (Resolved in Phase 5.5)
+- **Location:** `src/server/routes/playthroughs.ts`
+- **Resolution:** Enforced `MAX_CHAT_CHARS = 24,000` even when `formatted.length <= 4` (tail-slicing with omission header), and gated the omission banner on `omitted > 0` when `formatted.length > 4`.
+
+### BUG-057 — `POST /api/playthroughs/:id/close-chapter` Called `provider.summarizeChapter` Before Enforcing 6-Message Minimum (Resolved in Phase 5.5)
+- **Location:** `src/server/routes/playthroughs.ts`, `src/server/stateActions.ts`
+- **Resolution:** Exported shared `MIN_CHAPTER_MESSAGES = 6` and `collectCloseableChapterMessages(playthrough)` and enforced `< 6` messages (HTTP `400`) in `/close-chapter` before calling `provider.summarizeChapter`.
+
+### BUG-056 — `PUT /api/playthroughs/:id/player` Accepted Empty / Whitespace-Only Player Name (Resolved in Phase 5.5)
+- **Location:** `src/server/routes/playthroughs.ts`
+- **Resolution:** Tightened `EditPlayerBody.name` to `z.string().trim().min(1, "Player name cannot be empty").optional()` and parsed via `parseRouteBody`, returning HTTP `400` without mutating the stored name.
+
+### BUG-055 — 8 Auxiliary Playthrough Routes Used Unwrapped Zod `.parse()`, Returning HTTP `500` Instead of `400` (Resolved in Phase 5.5)
+- **Location:** `src/server/routes/playthroughs.ts`, `src/server/routes/helpers.ts`
+- **Resolution:** Added shared `parseRouteBody(schema, raw, reply, label)` helper in `routes/helpers.ts` and migrated all 8 auxiliary playthrough routes (plus lorebook routes) off unwrapped `.parse()`.
+
+### BUG-054 — `buildFleshOutStoryContext` Boundary Leaks (`recentCount <= 0` & Empty `character.name`) (Resolved in Phase 5.5)
+- **Location:** `src/server/stateActions.ts`
+- **Resolution:** Guarded `scope: "recent"` with `count > 0 ? ...slice(-count) : []` and gated timeline character-name matching on `charNameLower.length > 0`.
+
+### BUG-053 — `generateNewCharacterAction` Persisted Blank Detailed Templates and Malformed Blank Clothing Items (Resolved in Phase 5.5)
+- **Location:** `src/server/stateActions.ts`
+- **Resolution:** Validated `normalizedContentSectionNames(rawSheet).length > 0` on `tier: "detailed"` (returning HTTP `502` on blank/sectionless sheets) and stripped clothing entries with empty trimmed `slot` or `name`.
+
+### BUG-052 — `generateNewCharacterAction` Duplicate-Name Collision Counter Stalled at `(2)` (Resolved in Phase 5.5)
+- **Location:** `src/server/stateActions.ts`
+- **Resolution:** Replaced the single `if` check with a `while (existingNames.has(...))` increment loop so 3rd+ duplicate names increment cleanly (`(2)`, `(3)`, `(4)`, ...).
+
+### BUG-051 — `fleshOutCharacterAction` Overwrote Turn 0 Pre-Turn Snapshot, Leaking Turn-1 Characters on `retryAssistantTurn` (Resolved in Phase 5.5)
+- **Location:** `src/server/stateActions.ts`
+- **Resolution:** Removed the `?? snapshotsList[snapshotsList.length - 1]` fallback in both `fleshOutCharacterAction` and `revertToSimpleCharacterAction` so pre-turn snapshots from earlier turns are never mutated.
+
+### BUG-050 — `extractSheetContentFromOutput` Greedy Broken-Envelope Regex Captured Trailing Sibling JSON Properties (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Replaced the greedy broken-envelope regex with prefix + sibling-key boundary detection (`"\s*,\s*"[A-Za-z_][\w-]*"\s*:`) before falling back to closing `"}` extraction.
+
+### BUG-049 — `compactStorySoFar` Never Stripped `<think>` Blocks, Leaking Reasoning into `Earlier Story` (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Applied `stripThinkBlocks(rawContent).trim()` inside `compactStorySoFar` so `<think>...</think>` blocks are stripped and unclosed `<think>`-only outputs throw an empty-response error.
+
+### BUG-048 — `generateNewCharacter` Accepted Empty `{}` as `"Mysterious Stranger"` and Detailed Tier Missing `sheetContent` (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Required a non-empty `name` (rejecting `{}`), filtered blank clothing items, and threw an actionable error on `tier: "detailed"` when neither `sheetContent` nor `content` is present.
+
+### BUG-047 — `parseTagsFromModelOutput` Mangled Apostrophes Inside Top-Level JSON Arrays (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Attempted strict `JSON.parse` and `parseStrictOrRepaired` on Strategy 2 `[...]` matches before falling back to single-quote replacement, preserving apostrophes like `"hero's_blade"`.
+
+### BUG-046 — `requestTagsFromMessages` Swallowed `401`, `TimeoutError`, and `AbortSignal` into Duplicate Attempt 2 (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Checked `signal?.aborted` upfront and rethrew immediately inside Attempt 1's `catch` on `signal?.aborted`, `TimeoutError`, or `NonRetryableHttpError`.
+
+### BUG-045 — `requestTagsFromMessages` Leaked OpenAI Envelope JSON Keys as Tags When `content` Was `null` (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Unified response parsing in `extractTagContent(rawText)` so parsed OpenAI `"choices"` envelopes never fall back to `rawText` when `content` is `null`.
+
+### BUG-044 — `requestWithRetry` Re-Sent Stripped Optional Parameters on Validation Retry AND Retried Non-Retryable 4xx Errors (Resolved in Phase 5.5)
+- **Location:** `src/server/provider/openaiClient.ts`
+- **Resolution:** Reassigned local `body = fallbackBody` on 400/422/404 capability strip (without mutating the caller's `body`), and introduced `NonRetryableHttpError` so non-retryable HTTP statuses (`401`/`403`/failed fallback) break out of the retry loop immediately.
+
+### BUG-043 — `buildLorebookContext` Crashed on Malformed `entries: undefined` and Duplicated Repeated `lorebookIds` (Resolved in Phase 5.5)
+- **Location:** `src/server/lorebookContext.ts`
+- **Resolution:** Deduplicated `lorebookIds` via `new Set(lorebookIds)` and guarded `lb.entries && typeof lb.entries === "object"` before `Object.values`.
+
+### BUG-042 — `buildLorebookContextFromEntries` Bypassed Budget on `NaN` and Emitted Bare Header on `budgetChars = 0` Empty Entries (Resolved in Phase 5.5)
+- **Location:** `src/server/lorebookContext.ts`
+- **Resolution:** Guarded `Number.isFinite(budgetChars) && budgetChars > 0` in `lorebookBudgetChars` / `buildLorebookContextFromEntries` and skipped blank-content entries.
+
+### BUG-041 — Substring URL Matching in `resolveTextProviderSource` Misclassified Localhost Proxy URLs (Resolved in Phase 5.5)
+- **Location:** `src/engine/textProviderSources.ts`
+- **Resolution:** Parsed `URL.hostname` via `extractUrlHostname` and matched exact/suffix cloud hostnames so localhost proxy URLs resolve to `"openai_compatible"`.
+
+### BUG-040 — Prototype-Key & Unknown-Source Crashes in `textProviderSources.ts` (Resolved in Phase 5.5)
+- **Location:** `src/engine/textProviderSources.ts`
+- **Resolution:** Replaced `in` checks and unchecked indexing with `Object.hasOwn(TEXT_PROVIDER_SOURCES, ...)` across `resolveTextProviderSource`, `isParamSupportedBySource`, and `getSourceParamSpec`.
+
+### BUG-039 — `PlayerTab` Swallowed All Condition/Flag Save Failures (Resolved in Phase 5.5)
+- **Location:** `src/client/components/views/PlayView/InfoPanel/PlayerTab.tsx`
+- **Resolution:** Consolidated all 6 condition/flag handlers into a shared `runPlayerEdit` helper with `try/catch/finally` and a dismissible inline error banner.
+
+### BUG-038 — `CloseChapterModal` Was Uncancellable and Swallowed Chapter-Opening Turn Failures (Resolved in Phase 5.5)
+- **Location:** `src/client/components/modals/CloseChapterModal.tsx`, `src/client/components/views/PlayView/InfoPanel/JournalChaptersCard.tsx`, `src/client/api/playthroughs.ts`, `src/server/stateActions.ts`, `src/server/routes/playthroughs.ts`
+- **Resolution:** Wired `AbortSignal` through `closeChapter` / `resummarizeChapter` with an active Cancel button during loading, and returned non-fatal `warnings?: string[]` from `closeChapterAction` / `POST /close-chapter` surfaced as a dismissible banner in `JournalChaptersCard`.
+
+### BUG-037 — `SimpleCharacterEditor` "Flesh Out" Silently Discarded Unsaved Edits (Resolved in Phase 5.5)
+- **Location:** `src/client/components/views/PlayView/InfoPanel/SimpleCharacterEditor.tsx`
+- **Resolution:** Made `handleSave` return `Promise<boolean>` and updated **Flesh Out** (labeled **Save & Flesh Out** when dirty) to save unsaved edits before closing and launching Flesh Out, staying open with inline errors if save fails.
+
+### BUG-036 — `LorebookEditor` Blocked Entering `0` on Order/Depth/Probability and Dialog Close Dropped Unsaved Edits (Resolved in Phase 5.5)
+- **Location:** `src/client/engine/lorebookEntries.ts`, `src/client/components/library/editor/lorebook/LorebookEditor.tsx`, `src/client/components/library/LorebookLibrary.tsx`
+- **Resolution:** Extracted pure `lorebookEntries.ts` helpers with `parseNonNegativeInt` / `parseNullableNonNegativeInt` so `0` (including `@Depth 0`) is preserved, exposed ST `@Depth` position `4` (plus imported `3`/`5`/`6`/`7`), and wired `onDirtyChange` into `LorebookLibrary`'s dialog close confirmation guard.
+
+### BUG-035 — Auxiliary AI `max_tokens` Starvation and Silent Truncated-JSON Chapter Archival (Resolved in Phase 5.5)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Fixed `generateNewCharacter` to `Math.max(4000, this.config.maxTokens)`, raised `summarizeChapter` & `compactStorySoFar` floors to `Math.max(2048, this.config.maxTokens)`, rejected `finish_reason === "length"`, and failed cleanly on invalid chapter-summary JSON instead of archiving raw JSON as `"Untitled Chapter"`.
+
+### BUG-034 — "Add World State" in `ScenePanel` Failed 100% of the Time (Resolved in Phase 5.5)
+- **Location:** `src/client/components/views/PlayView/ScenePanel.tsx`, `src/client/hooks/usePlaythrough.ts`, `src/server/routes/playthroughs.ts`, `src/server/stateActions.ts`
+- **Resolution:** Added `"add"` support to `WorldStateActionBody` and `worldStateAction` (handled before lookup with trimmed non-empty name validation), and updated `handleWorldStateAction` to return `Promise<string | null>` so `ScenePanel` keeps the Add modal open with inline error feedback on failure.
 
 ### BUG-033 — Prototype Property Tag Names (`constructor`, `__proto__`, `toString`) Crashed Tag Taxonomy Resolvers on `tagOverrides` (Resolved in Phase 5)
 - **Location:** `src/engine/tagTaxonomy.ts` (`resolveTagStyle`, `resolveTaxonomyOverride`)

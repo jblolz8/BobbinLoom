@@ -566,24 +566,29 @@ export function generatePlaythrough(
 export function closeChapter(
   playthroughId: string,
   body: CloseChapterBody,
-): Promise<{ state: Playthrough; tokenUsage: TokenUsage }> {
-  return request<{ state: Playthrough; tokenUsage: TokenUsage }>(
-    `/api/playthroughs/${playthroughId}/close-chapter`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    },
-  );
+  signal?: AbortSignal,
+): Promise<{ state: Playthrough; tokenUsage: TokenUsage; warnings?: string[] }> {
+  return request<{
+    state: Playthrough;
+    tokenUsage: TokenUsage;
+    warnings?: string[];
+  }>(`/api/playthroughs/${playthroughId}/close-chapter`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
 }
 
 export function resummarizeChapter(
   playthroughId: string,
   chapterId: string,
+  signal?: AbortSignal,
 ): Promise<Playthrough> {
   return request<Playthrough>(
     `/api/playthroughs/${playthroughId}/chapters/${chapterId}/resummarize`,
     {
       method: "POST",
+      signal,
     },
   );
 }

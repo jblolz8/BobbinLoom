@@ -63,15 +63,14 @@ toggle lives in the chat's input area.
 
 ## Images in chat
 
-Images can be generated for any message and are stored with it. Each one keeps its prompt, the
-provider and model that made it, and its seed.
+AI scene images can be generated for any **assistant** message and are stored with it (keeping its prompt, the provider and model that made it, and its seed). You can also **attach** uploaded files or existing gallery images to **any** message (user or assistant).
 
 From the chat you can:
 
-- generate an image for a message, optionally editing the prompt first in the image prompt modal
+- generate an image for an assistant message, optionally editing the prompt first in the image prompt modal
+- attach an uploaded or gallery image to any user or assistant message
 - open any image in the viewer, or compare an image against its alternatives side by side
-- delete a single image, or sweep the ones nothing references any more from
-  Settings → Provider → image storage
+- delete a single image, or sweep orphaned files from **Settings → Files & Storage**
 
 Prompt construction, the provider dialects and the storage layout are covered in
 [Image generation](image-generation.md).

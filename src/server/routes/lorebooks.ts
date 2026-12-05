@@ -1,6 +1,10 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyPluginAsync, FastifyPluginOptions } from "fastify";
 import { z } from "zod";
-import { LorebookEntrySchema, type LorebookEntry } from "../../schemas";
+import {
+  LorebookEntrySchema,
+  LorebookFileSchema,
+  type LorebookEntry,
+} from "../../schemas";
 import {
   deleteLorebook,
   getLorebook,
@@ -8,14 +12,33 @@ import {
   saveLorebook,
   uniqueLorebookId,
 } from "../store";
+import { parseRouteBody } from "./helpers";
 
-function normalizeImportedEntries(
+function normalizeLorebookEntries(
   rawEntries: Record<string, unknown>,
-): Record<string, LorebookEntry> {
+  options: { strict: true },
+):
+  | { ok: true; entries: Record<string, LorebookEntry> }
+  | { ok: false; error: string };
+function normalizeLorebookEntries(
+  rawEntries: Record<string, unknown>,
+  options?: { strict?: false },
+): { ok: true; entries: Record<string, LorebookEntry> };
+function normalizeLorebookEntries(
+  rawEntries: Record<string, unknown>,
+  options: { strict?: boolean } = {},
+):
+  | { ok: true; entries: Record<string, LorebookEntry> }
+  | { ok: false; error: string } {
   const normalized: Record<string, LorebookEntry> = {};
   let fallbackUid = 1;
   for (const [key, raw] of Object.entries(rawEntries)) {
-    if (!raw || typeof raw !== "object") continue;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      if (options.strict) {
+        return { ok: false, error: `entries.${key}: must be an object` };
+      }
+      continue;
+    }
     const obj = raw as Record<string, unknown>;
     const numericKey = Number(key);
     const uid =
@@ -29,33 +52,70 @@ function normalizeImportedEntries(
       ...obj,
       uid,
     });
-    if (parsed.success) {
-      normalized[String(parsed.data.uid)] = parsed.data;
+    if (!parsed.success) {
+      if (options.strict) {
+        const reason = parsed.error.issues
+          .map((i) => `${i.path.join(".") || "entry"}: ${i.message}`)
+          .join("; ");
+        return { ok: false, error: `entries.${key}: ${reason}` };
+      }
+      continue;
     }
+    normalized[String(parsed.data.uid)] = parsed.data;
   }
-  return normalized;
+  return { ok: true, entries: normalized };
 }
 
-export async function lorebookRoutes(app: FastifyInstance): Promise<void> {
+const CreateLorebookBody = z.object({
+  name: z.string().min(1).max(200),
+  data: z.object({}).passthrough().optional(),
+});
+
+const UpdateLorebookBody = z
+  .object({
+    name: z.string().min(1).max(200).optional(),
+    scanDepth: z.number().int().min(0).optional(),
+    caseSensitive: z.boolean().optional(),
+    matchWholeWords: z.boolean().optional(),
+    entries: z.record(z.unknown()).optional(),
+  })
+  .passthrough();
+
+const ImportLorebookBody = z.object({
+  filename: z.string().min(1),
+  contents: z.object({}).passthrough(),
+});
+
+export type LorebookRoutesOptions = FastifyPluginOptions & {
+  lorebooksDir?: string;
+};
+
+export const lorebookRoutes: FastifyPluginAsync<LorebookRoutesOptions> = async (
+  app,
+  options = {},
+) => {
+  const lorebooksDir = options.lorebooksDir;
+
   app.get("/api/lorebooks", async () => {
-    return listLorebooks();
+    return listLorebooks(lorebooksDir);
   });
 
   app.get("/api/lorebooks/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const lb = getLorebook(params.id);
+    const lb = getLorebook(params.id, lorebooksDir);
     if (!lb) return reply.code(404).send({ error: "Lorebook not found" });
     return lb;
   });
 
   app.post("/api/lorebooks", async (request, reply) => {
-    const body = z
-      .object({
-        name: z.string().min(1).max(200),
-        data: z.object({}).passthrough().optional(),
-      })
-      .parse(request.body ?? {});
-    const id = uniqueLorebookId(body.name);
+    const body = parseRouteBody(
+      CreateLorebookBody,
+      request.body ?? {},
+      reply,
+      "lorebook payload",
+    );
+    if (!body) return;
+    const id = uniqueLorebookId(body.name, lorebooksDir);
     const rawData = body.data as Record<string, unknown> | undefined;
     const rawEntries =
       rawData && typeof rawData.entries === "object" && rawData.entries !== null
@@ -67,41 +127,64 @@ export async function lorebookRoutes(app: FastifyInstance): Promise<void> {
         typeof rawData?.scanDepth === "number" ? rawData.scanDepth : 2,
       caseSensitive: Boolean(rawData?.caseSensitive),
       matchWholeWords: Boolean(rawData?.matchWholeWords),
-      entries: normalizeImportedEntries(rawEntries),
+      entries: normalizeLorebookEntries(rawEntries).entries,
     };
-    saveLorebook(id, lorebook);
-    return reply.code(201).send({ ...getLorebook(id), id });
+    saveLorebook(id, lorebook, lorebooksDir);
+    return reply.code(201).send({ ...getLorebook(id, lorebooksDir), id });
   });
 
   app.put("/api/lorebooks/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = z
-      .object({})
-      .passthrough()
-      .parse(request.body ?? {});
-    const existing = getLorebook(params.id);
+    const body = parseRouteBody(
+      UpdateLorebookBody,
+      request.body ?? {},
+      reply,
+      "lorebook update payload",
+    );
+    if (!body) return;
+    const existing = getLorebook(params.id, lorebooksDir);
     if (!existing) return reply.code(404).send({ error: "Lorebook not found" });
-    const merged = { ...existing, ...body };
-    saveLorebook(params.id, merged as any);
-    return getLorebook(params.id);
+
+    let nextEntries = existing.entries;
+    if (body.entries !== undefined) {
+      const checked = normalizeLorebookEntries(body.entries, { strict: true });
+      if (!checked.ok) {
+        return reply
+          .code(400)
+          .send({ error: `Invalid lorebook update payload: ${checked.error}` });
+      }
+      nextEntries = checked.entries;
+    }
+
+    const merged = { ...existing, ...body, entries: nextEntries };
+    const validated = parseRouteBody(
+      LorebookFileSchema.passthrough(),
+      merged,
+      reply,
+      "lorebook update payload",
+    );
+    if (!validated) return;
+    saveLorebook(params.id, validated, lorebooksDir);
+    return getLorebook(params.id, lorebooksDir);
   });
 
   app.delete("/api/lorebooks/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const ok = deleteLorebook(params.id);
+    const ok = deleteLorebook(params.id, lorebooksDir);
     if (!ok) return reply.code(404).send({ error: "Lorebook not found" });
     return { ok: true };
   });
 
   app.post("/api/lorebooks/import", async (request, reply) => {
-    const body = z
-      .object({
-        filename: z.string().min(1),
-        contents: z.object({}).passthrough(),
-      })
-      .parse(request.body ?? {});
+    const body = parseRouteBody(
+      ImportLorebookBody,
+      request.body ?? {},
+      reply,
+      "lorebook import payload",
+    );
+    if (!body) return;
     const data = body.contents as Record<string, unknown>;
-    if (!data.entries || typeof data.entries !== "object") {
+    if (!data.entries || typeof data.entries !== "object" || Array.isArray(data.entries)) {
       return reply
         .code(400)
         .send({ error: "Invalid lorebook: missing entries object" });
@@ -111,16 +194,20 @@ export async function lorebookRoutes(app: FastifyInstance): Promise<void> {
       typeof data.name === "string" && data.name.trim().length > 0
         ? data.name.trim()
         : cleanFilename;
-    const id = uniqueLorebookId(cleanFilename);
-    saveLorebook(id, {
-      name: resolvedName,
-      scanDepth: typeof data.scanDepth === "number" ? data.scanDepth : 2,
-      caseSensitive: Boolean(data.caseSensitive),
-      matchWholeWords: Boolean(data.matchWholeWords),
-      entries: normalizeImportedEntries(
-        data.entries as Record<string, unknown>,
-      ),
-    });
-    return reply.code(201).send({ ...getLorebook(id), id });
+    const id = uniqueLorebookId(cleanFilename, lorebooksDir);
+    saveLorebook(
+      id,
+      {
+        name: resolvedName,
+        scanDepth: typeof data.scanDepth === "number" ? data.scanDepth : 2,
+        caseSensitive: Boolean(data.caseSensitive),
+        matchWholeWords: Boolean(data.matchWholeWords),
+        entries: normalizeLorebookEntries(
+          data.entries as Record<string, unknown>,
+        ).entries,
+      },
+      lorebooksDir,
+    );
+    return reply.code(201).send({ ...getLorebook(id, lorebooksDir), id });
   });
-}
+};

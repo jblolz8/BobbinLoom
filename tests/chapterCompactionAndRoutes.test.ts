@@ -1530,41 +1530,35 @@ describe("chapter compaction, lifecycle, routes, and provider boundaries", () =>
         fullSummary: "At dawn, the company ferried across.",
       });
 
-      const plainProseRes = await makeSummaryProvider({
-        choices: [
-          {
-            message: {
-              content: "The company crossed the river before nightfall.",
+      await expect(
+        makeSummaryProvider({
+          choices: [
+            {
+              message: {
+                content: "The company crossed the river before nightfall.",
+              },
             },
-          },
-        ],
-      }).summarizeChapter("USER: Cross river\nASSISTANT: Made it.");
-      expect(plainProseRes).toEqual({
-        name: "Untitled Chapter",
-        shortDescription: "",
-        fullSummary: "The company crossed the river before nightfall.",
-      });
+          ],
+        }).summarizeChapter("USER: Cross river\nASSISTANT: Made it."),
+      ).rejects.toThrow(/valid chapter summary JSON/i);
 
-      const emptyChoicesRes = await makeSummaryProvider({
-        choices: [],
-      }).summarizeChapter("USER: Cross river");
-      expect(emptyChoicesRes).toEqual({
-        name: "Untitled Chapter",
-        shortDescription: "",
-        fullSummary: "No summary available.",
-      });
+      await expect(
+        makeSummaryProvider({
+          choices: [],
+        }).summarizeChapter("USER: Cross river"),
+      ).rejects.toThrow(/valid chapter summary JSON/i);
 
-      const missingFieldsRes = await makeSummaryProvider({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify({ shortDescription: "Only short" }),
+      await expect(
+        makeSummaryProvider({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({ shortDescription: "Only short" }),
+              },
             },
-          },
-        ],
-      }).summarizeChapter("USER: Cross river");
-      expect(missingFieldsRes.name).toBe("Untitled Chapter");
-      expect(missingFieldsRes.fullSummary.length).toBeGreaterThan(0);
+          ],
+        }).summarizeChapter("USER: Cross river"),
+      ).rejects.toThrow(/valid chapter summary JSON/i);
     }
   });
 

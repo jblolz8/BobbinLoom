@@ -11,6 +11,15 @@ export class TimeoutError extends Error {
   }
 }
 
+export class NonRetryableHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "NonRetryableHttpError";
+    this.status = status;
+  }
+}
+
 export function linkExternalAbort(
   external: AbortSignal | undefined,
   internal: AbortController,
@@ -123,25 +132,19 @@ export async function requestWithRetry(
         delete fallbackBody.min_p;
         delete fallbackBody.top_k;
         delete fallbackBody.repetition_penalty;
-        const fallback = await requestOnce(
-          config,
-          fetchImpl,
-          fallbackBody,
-          path,
-          signal,
-        );
-        if (fallback.ok) {
-          const inspected = await inspect(fallback);
-          if (inspected.acceptable) return inspected.response;
-          if (attempt === maxRetries) return inspected.response;
-          attempt += 1;
-          continue;
-        }
-        const text = await fallback.text();
-        throw new Error(`Provider request failed: ${fallback.status} ${text}`);
+        body = fallbackBody;
+        continue;
       }
 
-      if (!RETRYABLE_STATUSES.has(response.status) || attempt === maxRetries) {
+      if (!RETRYABLE_STATUSES.has(response.status)) {
+        const text = await response.text();
+        throw new NonRetryableHttpError(
+          response.status,
+          `Provider request failed: ${response.status} ${text}`,
+        );
+      }
+
+      if (attempt === maxRetries) {
         const text = await response.text();
         throw new Error(`Provider request failed: ${response.status} ${text}`);
       }
@@ -149,9 +152,9 @@ export async function requestWithRetry(
       lastError = error;
       if (
         attempt === maxRetries ||
-        jsonFallbackTried ||
         signal?.aborted ||
-        error instanceof TimeoutError
+        error instanceof TimeoutError ||
+        error instanceof NonRetryableHttpError
       ) {
         break;
       }

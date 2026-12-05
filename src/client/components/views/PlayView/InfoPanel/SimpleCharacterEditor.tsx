@@ -84,22 +84,22 @@ export function SimpleCharacterEditor({
     }
   };
 
-  const handleSave = async (andClose: boolean) => {
+  const handleSave = async (andClose: boolean): Promise<boolean> => {
     const trimmedName = form.name.trim();
     if (!trimmedName) {
       setError("Character name is required");
-      return;
+      return false;
     }
     setSaving(true);
     setError(null);
     try {
       await onSave({
         name: trimmedName,
-        storyRole: form.storyRole.trim() || undefined,
-        description: form.description.trim() || undefined,
-        mood: form.mood.trim() || undefined,
-        towardPlayer: form.towardPlayer.trim() || undefined,
-        memorySummary: form.memorySummary.trim() || undefined,
+        storyRole: form.storyRole.trim(),
+        description: form.description.trim(),
+        mood: form.mood.trim(),
+        towardPlayer: form.towardPlayer.trim(),
+        memorySummary: form.memorySummary.trim(),
         conditions: form.conditions,
         flags: form.flags,
         inScene: form.inScene,
@@ -107,8 +107,10 @@ export function SimpleCharacterEditor({
       if (andClose) {
         onClose();
       }
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save character");
+      return false;
     } finally {
       setSaving(false);
     }
@@ -207,13 +209,20 @@ export function SimpleCharacterEditor({
                 <Button
                   size="sm"
                   variant="secondary"
+                  disabled={saving}
                   leftIcon={<Icon name="Sparkles" size={14} />}
                   onClick={() => {
-                    onClose();
-                    onFleshOut();
+                    void (async () => {
+                      if (isDirty) {
+                        const saved = await handleSave(false);
+                        if (!saved) return;
+                      }
+                      onClose();
+                      onFleshOut();
+                    })();
                   }}
                 >
-                  Flesh Out
+                  {isDirty ? "Save & Flesh Out" : "Flesh Out"}
                 </Button>
               </Stack>
             </Card>

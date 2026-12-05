@@ -129,10 +129,10 @@ Instantiation (`instantiateTemplate`) seeds `clothing` from `template.startingCl
 
 A cast character is **present** iff their id is in `playthrough.activeCharacters`.
 
-- **Present** → full sheet + `[RUNTIME STATE]` (mood, toward player, clothing line, conditions, flags, memory) injected verbatim.
-- **Absent** → one-liner under `ABSENT CHARACTERS (full sheets withheld — not in the current scene):`
-  `- Name (id) [towardPlayer] — summary, conditions [Flags: ...]`
-  (towardPlayer only when non-neutral; conditions/flags only when non-empty; block omitted when nobody is away).
+- **Active (In-Scene)** → full sheet (`ACTIVE CHARACTER [Detailed Character]:` / `ACTIVE CHARACTER [Simple Character]:`) + `[RUNTIME STATE]` (mood, toward player, clothing line, conditions, flags, memory) injected verbatim.
+- **Off-Screen (Absent)** → one-liner under `INACTIVE CHARACTERS (off-screen — full details withheld):`
+  `- [Detailed Character] Name (id) [Role: ...] [towardPlayer] — summary, conditions [Flags: ...]`
+  (towardPlayer only when non-neutral; conditions/flags only when non-empty; block omitted when nobody is away). Solo character portraits generated or uploaded in-story are tracked on `character.avatars` and restored across turn snapshots — see [Image generation](image-generation.md).
 - **1-Click Presence Toggle:** You can manually toggle any cast member between active in-scene and off-screen anytime by clicking their presence badge (`● In Scene` / `○ Off-Screen`) on their card in the Chars tab, or via the scene presence toggle in their editor modal.
 - **Gating is prompt-view only.** The `Allowed IDs` roster lists every instance id every turn, and all patches (`characterMood`, `characterConditions*` including `Replace`, `characterFlags*`, `characterMemory`, `characterClothing*`, `characterSectionUpdate`, `characterSectionRemove`, `characterSectionRename`) work on present AND absent characters. Engine state is always complete.
 - **Incremental sheet edits are present-gated.** The bullet-level patch actions `characterSectionItemAdd` / `characterSectionItemRemove` / `characterSectionItemReplace` mutate individual bullets of a section (add a discovered Like, remove a no-longer-true trait, evolve a personality bullet) and are **gated to present characters** — an absent character's sections aren't in context, so item-level edits reject.

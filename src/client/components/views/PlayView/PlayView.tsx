@@ -116,7 +116,7 @@ export type PlayViewProps = {
     action: WorldStateAction,
     name?: string,
     description?: string,
-  ) => Promise<void>;
+  ) => Promise<string | null>;
   handleDismissNotice: () => void;
   handleDismissFailedNotice?: () => void;
   openPersonaManager: () => void;

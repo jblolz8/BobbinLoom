@@ -12,12 +12,13 @@ import {
 } from "../turnActions";
 import type { RevertAnchor } from "../../engine/chapterRevert";
 import { loadPromptConfig } from "../promptConfigStore";
+import type { ProviderManager } from "../providerManager";
 import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
   loadAppSettings,
-  providerManager,
-  settingsDir,
+  providerManager as defaultProviderManager,
+  settingsDir as defaultSettingsDir,
 } from "./helpers";
 
 const TurnBody = z.object({
@@ -58,6 +59,8 @@ export type TurnRoutesOptions = FastifyPluginOptions & {
   /** Injectable seam, like every other route plugin: a test points these routes at a temp
    *  directory so nothing it does can reach the real records. */
   dataDir?: string;
+  settingsDir?: string;
+  manager?: ProviderManager;
 };
 
 export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
@@ -65,6 +68,8 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
   options = {},
 ) => {
   const dataDir = options.dataDir ?? defaultDataDir;
+  const settingsDir = options.settingsDir ?? defaultSettingsDir;
+  const providerManager = options.manager ?? defaultProviderManager;
 
   app.post("/api/turn", async (request, reply) => {
     const body = TurnBody.parse(request.body);

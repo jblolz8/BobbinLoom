@@ -100,6 +100,9 @@ function LorebookLibraryInner({
     id: string;
     name: string;
   } | null>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [confirmDiscardDialogClose, setConfirmDiscardDialogClose] =
+    useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -534,6 +537,7 @@ function LorebookLibraryInner({
           onSaveLorebook={handleSaveLorebook}
           onExportLorebook={downloadLorebookJson}
           onBackToLibrary={clearToLibrary}
+          onDirtyChange={setEditorDirty}
         />
       ) : null}
 
@@ -581,6 +585,22 @@ function LorebookLibraryInner({
         />
       ) : null}
 
+      {confirmDiscardDialogClose ? (
+        <ConfirmModal
+          title="Discard unsaved lorebook changes?"
+          message="You have unsaved edits in this lorebook. Closing now will discard them."
+          confirmLabel="Discard & Close"
+          cancelLabel="Keep Editing"
+          danger
+          onCancel={() => setConfirmDiscardDialogClose(false)}
+          onConfirm={() => {
+            setConfirmDiscardDialogClose(false);
+            setEditorDirty(false);
+            onClose?.();
+          }}
+        />
+      ) : null}
+
       <input
         ref={fileInputRef}
         type="file"
@@ -591,11 +611,19 @@ function LorebookLibraryInner({
     </Stack>
   );
 
+  function handleRequestDialogClose() {
+    if (editorOpen && editorDirty) {
+      setConfirmDiscardDialogClose(true);
+      return;
+    }
+    onClose?.();
+  }
+
   if (resolvedVariant === "dialog") {
     return (
       <Modal
         open
-        onClose={() => onClose?.()}
+        onClose={handleRequestDialogClose}
         size="wide"
         fullScreenMobile
         ariaLabel="Lorebook Library"
@@ -631,7 +659,11 @@ function LorebookLibraryInner({
                 </>
               ) : null}
               {onClose ? (
-                <Button variant="secondary" size="sm" onClick={onClose}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleRequestDialogClose}
+                >
                   Close
                 </Button>
               ) : null}
