@@ -55,67 +55,13 @@ export type DetailedCharacterEditorProps = {
   onClose: () => void;
 };
 
-type EditorForm = {
-  name: string;
-  storyRole: string;
-  summary: string;
-  inScene: boolean;
-  content: string;
-  clothing: ClothingItem[];
-  mood: string;
-  towardPlayer: string;
-  memorySummary: string;
-  conditions: string[];
-  flags: string[];
-};
-
-function instanceToForm(
-  char: CharacterInstance,
-  playthrough: Playthrough,
-  inSceneOverride?: boolean,
-): EditorForm {
-  const tpl = playthrough.characterTemplates.find(
-    (t) => t.id === char.templateId,
-  );
-  const activeInScene =
-    inSceneOverride ?? (playthrough.activeCharacters ?? []).includes(char.id);
-  return {
-    name: char.name,
-    storyRole: char.storyRole || "Stranger",
-    summary: tpl?.summary ?? char.description ?? "",
-    inScene: activeInScene,
-    content: tpl?.content ?? "",
-    clothing: [...(char.clothing ?? [])],
-    mood: char.mood ?? "",
-    towardPlayer: char.towardPlayer ?? "",
-    memorySummary: char.memorySummary ?? "",
-    conditions: [...(char.conditions ?? [])],
-    flags: [...(char.flags ?? [])],
-  };
-}
-
-function formToPayload(form: EditorForm): CharacterEditPayload {
-  const trimmedName = form.name.trim();
-  const trimmedRole = form.storyRole.trim();
-  const trimmedSummary = form.summary.trim();
-  const trimmedMood = form.mood.trim();
-  const trimmedToward = form.towardPlayer.trim();
-  const trimmedMemory = form.memorySummary.trim();
-
-  return {
-    name: trimmedName || undefined,
-    storyRole: trimmedRole || undefined,
-    summary: trimmedSummary || undefined,
-    description: trimmedSummary || undefined,
-    inScene: form.inScene,
-    content: form.content || undefined,
-    mood: trimmedMood || undefined,
-    towardPlayer: trimmedToward || undefined,
-    memorySummary: trimmedMemory || undefined,
-    conditions: form.conditions,
-    flags: form.flags,
-  };
-}
+import {
+  detailedCharacterFormToPayload,
+  instanceToDetailedCharacterForm,
+  normalizeDetailedCharacterForm,
+  type DetailedCharacterEditorForm,
+  type EditorStatus,
+} from "../../../../engine/editorDrafts";
 
 /**
  * A main-cast character's full sheet: the sheet as the story has grown it, and the editor for it.
@@ -149,18 +95,17 @@ export function DetailedCharacterEditor({
   );
   // CCv2-backed sheets are read-only in play (D9): content + clothing are locked.
   const isReadOnlySheet = template?.format === "ccv2";
-  const initialForm = useRef<EditorForm>(
-    instanceToForm(character, playthrough, inScene),
+  const initialForm = useRef<DetailedCharacterEditorForm>(
+    instanceToDetailedCharacterForm(liveCharacter, playthrough, inScene),
   );
-  const [form, setForm] = useState<EditorForm>(initialForm.current);
+  const [form, setForm] = useState<DetailedCharacterEditorForm>(
+    initialForm.current,
+  );
 
   const [mode, setMode] = useState<"view" | "edit">(initialMode);
   const [sheetVariant, setSheetVariant] = useState<"prose" | "badges">("prose");
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<{
-    text: string;
-    isError: boolean;
-  } | null>(null);
+  const [status, setStatus] = useState<EditorStatus | null>(null);
   const [saveToLib, setSaveToLib] = useState(false);
   const [libMode, setLibMode] = useState<"update" | "newVersion">("update");
   const [overwriteLibPortrait, setOverwriteLibPortrait] = useState(false);
@@ -172,9 +117,17 @@ export function DetailedCharacterEditor({
   const [showDiff, setShowDiff] = useState(false);
 
   const isDirty = JSON.stringify(form) !== JSON.stringify(initialForm.current);
+  const lastOpenedKeyRef = useRef(`${playthrough.id}:${liveCharacter.id}`);
 
   useEffect(() => {
-    initialForm.current = instanceToForm(character, playthrough, inScene);
+    const nextKey = `${playthrough.id}:${liveCharacter.id}`;
+    if (lastOpenedKeyRef.current === nextKey) return;
+    lastOpenedKeyRef.current = nextKey;
+    initialForm.current = instanceToDetailedCharacterForm(
+      liveCharacter,
+      playthrough,
+      inScene,
+    );
     setForm(initialForm.current);
     setMode(initialMode);
     setStatus(null);
@@ -184,7 +137,7 @@ export function DetailedCharacterEditor({
     setPendingDiscard(null);
     setShowRaw(false);
     setShowDiff(false);
-  }, [character.id, character.updatedAt, initialMode, inScene, playthrough.id]);
+  }, [liveCharacter, playthrough, inScene, initialMode]);
 
   // ── The sheet's own history ────────────────────────────────────────────────────────────────
   /** What the story changed, per section — read from the turn log, never stored a second time. */
@@ -284,17 +237,13 @@ export function DetailedCharacterEditor({
     setSaving(true);
     setStatus(null);
     try {
-      const payload = formToPayload(form);
-      if (isReadOnlySheet) {
-        // CCv2 sheets are read-only (D9): never submit the sheet blob or clothing.
-        delete payload.content;
-        delete payload.clothing;
-      } else {
-        // The content field is authoritative: the [Clothing] section IS the
-        // current outfit. Re-derive structured clothing from it on save so the
-        // prompt's derived Clothing line stays honest.
-        payload.clothing = parseClothingFromContent(form.content);
-      }
+      const parsedClothing = isReadOnlySheet
+        ? undefined
+        : parseClothingFromContent(form.content);
+      const payload = detailedCharacterFormToPayload(form, {
+        readOnlySheet: isReadOnlySheet,
+        parsedClothing,
+      });
       await onSave(payload);
 
       let libMsg = "";
@@ -307,12 +256,9 @@ export function DetailedCharacterEditor({
           : " + library card updated";
       }
 
-      initialForm.current = {
-        ...form,
-        clothing: [...form.clothing],
-        conditions: [...form.conditions],
-        flags: [...form.flags],
-      };
+      const normalized = normalizeDetailedCharacterForm(form, parsedClothing);
+      initialForm.current = normalized;
+      setForm(normalized);
       setStatus({ text: `"${trimmedName}" updated${libMsg}.`, isError: false });
 
       if (closeAfter) {

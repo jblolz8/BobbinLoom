@@ -344,7 +344,12 @@ function personaSlugs(dir: string): Set<string> {
   try {
     return new Set(
       readdirSync(dir, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && !e.name.endsWith(".bak"))
+        .filter(
+          (e) =>
+            e.isDirectory() &&
+            !isBackupEntryName(e.name) &&
+            !isTempEntryName(e.name),
+        )
         .map((e) => e.name),
     );
   } catch {
@@ -472,10 +477,18 @@ export function listPersonas(dir: string = PERSONAS_DIR): PlayerPersona[] {
   return loadPersonas(dir);
 }
 
+export type CreatePersonaInitial = Partial<
+  Pick<
+    PlayerPersona,
+    "description" | "bodyType" | "appearance" | "initialClothing" | "isDefault"
+  >
+>;
+
 export function createPersonaRecord(
   name: string,
   cloneFromId?: string,
   dir: string = PERSONAS_DIR,
+  initial?: CreatePersonaInitial,
 ): PlayerPersona {
   const personas = loadPersonas(dir);
   const source = cloneFromId
@@ -488,19 +501,30 @@ export function createPersonaRecord(
     candidateTimestamp += 1;
   }
 
+  const wantDefault = Boolean(initial?.isDefault) || personas.length === 0;
   const persona: PlayerPersona = {
     id: `persona_${candidateTimestamp}`,
     name,
-    description: source?.description ?? "",
-    bodyType: source?.bodyType ?? "",
-    appearance: source?.appearance ?? "",
-    initialClothing: source ? structuredClone(source.initialClothing) : [],
-    isDefault: personas.length === 0,
+    description: initial?.description ?? source?.description ?? "",
+    bodyType: initial?.bodyType ?? source?.bodyType ?? "",
+    appearance: initial?.appearance ?? source?.appearance ?? "",
+    initialClothing:
+      initial?.initialClothing !== undefined
+        ? structuredClone(initial.initialClothing)
+        : source
+          ? structuredClone(source.initialClothing)
+          : [],
+    isDefault: wantDefault,
   };
 
   const slug = uniqueSlug(slugify(name), personaSlugs(dir));
   ensureStoreDir(personaFolderPath(dir, slug));
   savePersona(persona, dir, slug);
+  if (wantDefault) {
+    saveAppSettings(settingsDirForPersonasDir(dir), {
+      defaultPersonaId: persona.id,
+    });
+  }
   return loadPersonas(dir).find((p) => p.id === persona.id) ?? persona;
 }
 
@@ -749,7 +773,12 @@ function characterSlugs(dir: string): Set<string> {
   try {
     return new Set(
       readdirSync(dir, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && !e.name.endsWith(".bak"))
+        .filter(
+          (e) =>
+            e.isDirectory() &&
+            !isBackupEntryName(e.name) &&
+            !isTempEntryName(e.name),
+        )
         .map((e) => e.name),
     );
   } catch {
@@ -822,7 +851,12 @@ export function listCharacterTemplates(
   let folders: string[];
   try {
     folders = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && !e.name.endsWith(".bak"))
+      .filter(
+        (e) =>
+          e.isDirectory() &&
+          !isBackupEntryName(e.name) &&
+          !isTempEntryName(e.name),
+      )
       .map((e) => e.name)
       .sort();
   } catch {
@@ -1124,25 +1158,68 @@ export function removeCharacterProfileAvatar(
   return updateCharacterTemplateRecord(id, updates, dir);
 }
 
+export type CreateCharacterInitial = Partial<
+  Pick<
+    CharacterTemplate,
+    | "title"
+    | "creator"
+    | "cardVersion"
+    | "parentId"
+    | "content"
+    | "creatorNotes"
+    | "tags"
+    | "startingClothing"
+  >
+>;
+
 export function createCharacterTemplateRecord(
   name: string,
   dir: string = CHARACTERS_DIR,
-  title?: string,
+  titleOrInitial?: string | CreateCharacterInitial,
 ): CharacterTemplate {
+  const initial: CreateCharacterInitial =
+    typeof titleOrInitial === "string"
+      ? { title: titleOrInitial }
+      : (titleOrInitial ?? {});
   const now = new Date().toISOString();
-  const normalizedTitle = title?.trim() ? title.trim() : undefined;
+  const existingIds = new Set(listCharacterTemplates(dir).map((t) => t.id));
+  let candidateTs = Date.now();
+  while (existingIds.has(`char_${candidateTs}`)) {
+    candidateTs += 1;
+  }
+  const normalizedTitle = initial.title?.trim()
+    ? initial.title.trim()
+    : undefined;
+  const normalizedCreator = initial.creator?.trim()
+    ? initial.creator.trim()
+    : undefined;
+  const normalizedCardVersion = initial.cardVersion?.trim()
+    ? initial.cardVersion.trim()
+    : undefined;
+  const normalizedParentId = initial.parentId?.trim()
+    ? initial.parentId.trim()
+    : undefined;
   const template: CharacterTemplate = {
-    id: `char_${Date.now()}`,
+    id: `char_${candidateTs}`,
     name,
     ...(normalizedTitle ? { title: normalizedTitle } : {}),
+    ...(normalizedCreator ? { creator: normalizedCreator } : {}),
+    ...(normalizedCardVersion ? { cardVersion: normalizedCardVersion } : {}),
+    ...(normalizedParentId ? { parentId: normalizedParentId } : {}),
+    ...(initial.creatorNotes !== undefined
+      ? { creatorNotes: initial.creatorNotes }
+      : {}),
     version: 1,
     summary: "",
-    startingClothing: [],
+    startingClothing: initial.startingClothing
+      ? structuredClone(initial.startingClothing)
+      : [],
     spec: "bobbinloom_chara",
     specVersion: "1.0",
-    tags: [],
+    tags: initial.tags ? [...initial.tags] : [],
     extensions: {},
     content:
+      initial.content ??
       "[Species]: (unknown)\\n[Gender]: (unknown)\\n\\n[Body]\\n(no details recorded yet)\\n\\n[Personality]\\n(no details recorded yet)\\n\\n[Communication]\\n(no details recorded yet)\\n\\n[Likes]\\n(not established)\\n\\n[Dislikes]\\n(not established)",
     createdAt: now,
     updatedAt: now,

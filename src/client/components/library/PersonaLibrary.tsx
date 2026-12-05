@@ -268,9 +268,26 @@ function PersonaLibraryInner({
     }
   }
 
+  const editorUnsavedGuardRef = useRef<
+    ((afterDiscard?: () => void) => boolean) | null
+  >(null);
+
   function closePersonaEditor() {
     setPersonaEditorOpen(false);
     setEditingPersona(null);
+  }
+
+  function handleDialogClose() {
+    if (
+      personaEditorOpen &&
+      editorUnsavedGuardRef.current?.(() => {
+        closePersonaEditor();
+        onClose?.();
+      })
+    ) {
+      return;
+    }
+    onClose?.();
   }
 
   async function refreshPersonasList() {
@@ -296,7 +313,7 @@ function PersonaLibraryInner({
     }
   }
 
-  async function handleSetDefault(id: string) {
+  async function handleSetDefault(id: string): Promise<boolean> {
     try {
       const updated = await setDefaultPersona(id);
       const refreshed = await listPersonas();
@@ -311,11 +328,13 @@ function PersonaLibraryInner({
         text: `"${updated.name}" is now your default persona.`,
         isError: false,
       });
+      return true;
     } catch (e) {
       setPersonaStatus({
         text: e instanceof Error ? e.message : String(e),
         isError: true,
       });
+      return false;
     }
   }
 
@@ -801,6 +820,7 @@ function PersonaLibraryInner({
         <PersonaEditor
           persona={editingPersona}
           characterFormat={characterFormat}
+          unsavedGuardRef={editorUnsavedGuardRef}
           onSaved={async (statusText) => {
             setPersonaStatus({ text: statusText, isError: false });
             await refreshPersonasList();
@@ -857,7 +877,7 @@ function PersonaLibraryInner({
     return (
       <Modal
         open
-        onClose={() => onClose?.()}
+        onClose={handleDialogClose}
         size="wide"
         fullScreenMobile
         ariaLabel="Persona Library"
@@ -892,7 +912,11 @@ function PersonaLibraryInner({
                 </>
               ) : null}
               {onClose ? (
-                <Button variant="secondary" size="sm" onClick={onClose}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleDialogClose}
+                >
                   Close
                 </Button>
               ) : null}

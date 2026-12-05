@@ -18,6 +18,7 @@ import {
 } from "../../schemas";
 import {
   loadPresets,
+  parseRouteBody,
   savePresets,
   loadAppSettings,
   saveAppSettings,
@@ -27,6 +28,7 @@ import {
 import { DEFAULT_APP_SETTINGS } from "../appSettingsStore";
 import { promptConfigFromPreset } from "../promptConfigStore";
 import { importSillyTavernPreset } from "../../engine/stPresetImport";
+import { tryImportNativePromptPreset } from "../../engine/promptEditorState";
 import { parseStRegexArray } from "../../engine/regexEngine";
 
 const CreatePresetBody = z.object({
@@ -82,7 +84,13 @@ export async function presetRoutes(
   });
 
   app.post("/api/prompt-presets", async (request, reply) => {
-    const body = CreatePresetBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      CreatePresetBody,
+      request.body ?? {},
+      reply,
+      "preset create request",
+    );
+    if (!body) return;
     const presets = loadPresets(settingsDir);
 
     let clonedConfig: ReturnType<typeof promptConfigFromPreset> = {
@@ -109,7 +117,13 @@ export async function presetRoutes(
 
   app.put("/api/prompt-presets/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = UpdatePresetBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      UpdatePresetBody,
+      request.body ?? {},
+      reply,
+      "preset update request",
+    );
+    if (!body) return;
     const presets = loadPresets(settingsDir);
     const index = presets.findIndex((p) => p.id === params.id);
     if (index === -1)
@@ -170,20 +184,27 @@ export async function presetRoutes(
       presets.find((p) => p.id === "default");
 
     try {
-      const { preset, report } = importSillyTavernPreset(
-        parsed.data.contents,
-        parsed.data.filename,
-        {
-          id: `preset_${randomUUID()}`,
-          characterFormat:
-            settings.promptConfig?.characterFormat ??
-            fallbackPreset?.characterFormat,
-          imageGeneration:
-            settings.promptConfig?.imageGeneration ??
-            fallbackPreset?.imageGeneration,
-          regexIdGenerator: () => `rx_${randomUUID()}`,
-        },
-      );
+      const importOptions = {
+        id: `preset_${randomUUID()}`,
+        characterFormat:
+          settings.promptConfig?.characterFormat ??
+          fallbackPreset?.characterFormat,
+        imageGeneration:
+          settings.promptConfig?.imageGeneration ??
+          fallbackPreset?.imageGeneration,
+        regexIdGenerator: () => `rx_${randomUUID()}`,
+      };
+      const { preset, report } =
+        tryImportNativePromptPreset(
+          parsed.data.contents,
+          parsed.data.filename,
+          importOptions,
+        ) ??
+        importSillyTavernPreset(
+          parsed.data.contents,
+          parsed.data.filename,
+          importOptions,
+        );
       presets.push(preset);
       savePresets(presets, settingsDir);
       return reply.code(201).send({ preset, report });
@@ -257,8 +278,14 @@ export async function presetRoutes(
     };
   });
 
-  app.put("/api/settings/tag-taxonomy", async (request) => {
-    const body = TagTaxonomyConfigSchema.parse(request.body ?? {});
+  app.put("/api/settings/tag-taxonomy", async (request, reply) => {
+    const body = parseRouteBody(
+      TagTaxonomyConfigSchema,
+      request.body ?? {},
+      reply,
+      "tag taxonomy config",
+    );
+    if (!body) return;
     const updated = saveAppSettings(settingsDir, { tagTaxonomy: body });
     return {
       tagTaxonomy: updated.tagTaxonomy ?? {

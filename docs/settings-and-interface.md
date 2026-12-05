@@ -18,8 +18,8 @@ first visit so switching tabs never discards an in-progress draft.
 | **Tags & Taxonomy** | Shared custom tag categories, colors, and tag overrides with **Characters** and **Playthroughs** built-in reference tabs, live dual-theme previews, and automatic library namespace discovery (reachable directly from any `TagSidebar` gear button) |
 | **Chat** | The switches and auto-scroll behaviour that control what the chat displays and how turns run |
 | **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, card display density, and narrow-screen panel swipe |
-| **Appearance** | Theme mode, 5 paired Dark ↔ Light Theme Presets, live theme & typography preview, and the active token showcase |
-| **Files & Storage** | Default card export format (WebP / PNG / JSON), data directory breakdown, and manual orphaned image sweep |
+| **Appearance** | Theme mode, 5 paired Dark ↔ Light Theme Presets, Smart Light-Mode Adaptation for Display-Only HTML, live theme & typography preview, and the active token showcase |
+| **Files & Storage** | Default card export format (WebP / PNG / JSON), Always Ask Export Format toggle, data directory breakdown, manual orphaned image sweep, and `.bak` backup cleanup |
 
 ## Chat
 
@@ -54,11 +54,9 @@ does not ask and does not replace anything: that is a save, and it leaves the im
   that controls how much horizontal screen space the Home workspace tabs (**Playthroughs**,
   **Characters**, **Lorebooks**, **Personas**, and **Documentation**) occupy on wide screens
   (`> 1100px`). Below `1100px`, workspace pages automatically expand to `100%` of the viewport.
-- **Avatar Badge Shape** — How entity identity badges are framed across the Player tab, Main Cast
-  compact roster, Background NPCs, and Persona selectors: *Square* (`2px`), *Rounded Corner Square*
-  (`8px`, default), or *Circle* (`50%`).
-- **Cover Art** — The frame aspect ratio of every cover on the playthrough shelf: *Landscape*
-  (`16:9`, default), *1:1 Square*, or *Portrait* (`2:3`).
+- **Avatar Badge Shape** — How entity identity badges are framed across the Player tab, Detailed Character compact roster, Simple Characters, and Persona selectors: *Square* (`2px`), *Rounded Corner Square* (`8px`, default), or *Circle* (`50%`).
+- **Cover Art** — The frame aspect ratio of every cover on the playthrough shelf: *Landscape* (`16:9`, default), *1:1 Square*, or *Portrait* (`2:3`).
+- **Shelf Card Display & Library Controls** — Per-library toggles for card density/truncation (playthrough description/tag truncation, character library card fields, and CCv2 auto-convert preferences).
 - **Mobile Panels** — **Swipe Between Panels**, whether a horizontal drag moves between the play
   view's panels on narrow screens (`<= 1100px`). On by default, and offered only on viewports where
   the single-panel layout is active; the bottom tab bar works either way.
@@ -84,7 +82,8 @@ does not ask and does not replace anything: that is a save, and it leaves the im
   emphasis, italics, `"spoken dialogue"`, and UI badges using the active Theme Preset.
 - **Theme Color Palette (Active Tokens)** — An always-visible read-only reference of all active theme
   tokens grouped by functional category, each with a full-width preview stage.
-- **First-Frame Server Paint** — Theme tokens, `data-theme`, `data-avatar-shape`,
+- **Adapt Display-Only HTML in Light Mode** — Enabled by default in Light Theme Presets; softens harsh dark `text-shadow` halos and recalibrates low-contrast foreground hues emitted by Display-Only Regex Scripts while sparing self-painted dark HUD cards.
+- **First-Frame Server Paint** — Theme tokens, `data-theme`, `data-adapt-display-light`, `data-avatar-shape`,
   `data-cover-aspect`, and `--workspace-max-width` are compiled through `src/engine/theme.ts` and
   injected into `index.html` (`#theme-first-paint`) on every request, so reloads paint the exact
   active theme and layout width on the very first frame without flicker.
@@ -94,8 +93,9 @@ does not ask and does not replace anything: that is a save, and it leaves the im
 Preferences on the PlayView's Chars tab are saved per profile and remembered across sessions:
 
 - **Cast view mode** — Portrait card view or Compact profile view
-- **Context scope** — Story context fed to the Character Manager (`Current Chapter (All)`, `Timeline Highlights`, or `Recent Messages`)
+- **Context scope** — Story context fed to the Character Manager (`Current Chapter (All)`, `Event Log`, or `Recent Messages`)
 - **Recent message count** — When using the *Recent Messages* scope, how many recent messages to include (default: 8, up to 50)
+- **Review fleshed-out sheet & Auto-generate portrait** — Controls whether promoting a Simple Character pauses for sheet review and whether newly generated/fleshed-out characters automatically kick off a portrait render
 
 Everything here applies immediately and is stored with your other runtime settings.
 

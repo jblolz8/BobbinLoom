@@ -858,14 +858,12 @@ export function truncateChat(
     return { ok: false, status: 404, error: "Playthrough not found" };
   }
 
-  const index = playthrough.messages.findIndex(
-    (message) => message.id === messageId,
-  );
-  if (index === -1) {
+  const plan = planDeletion(playthrough, messageId);
+  if (!plan) {
     return { ok: false, status: 404, error: "Message not found" };
   }
 
-  const next = deleteFrom(playthrough, index);
+  const next = deleteFrom(playthrough, plan.truncationIndex);
   reconcileChaptersAfterTruncation(next);
   updatePlaythroughRecord(dataDir, next);
 

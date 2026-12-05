@@ -309,10 +309,10 @@ export function InterfaceSettingsPanel() {
           title="Avatar Badge Shape"
           badge={
             <Badge variant="neutral" size="xs">
-              Cast, NPCs &amp; Personas
+              Characters &amp; Personas
             </Badge>
           }
-          subtitle="Choose the shape for entity identity badges across the Player tab, Main Cast compact roster, Background NPCs, and Persona selectors."
+          subtitle="Choose the shape for entity identity badges across the Player tab, Detailed Character compact roster, Simple Characters, and Persona selectors."
         />
 
         <FormGrid cols={3} gap="xs">
@@ -348,7 +348,7 @@ export function InterfaceSettingsPanel() {
                           Mira Vane
                         </Text>
                         <Text as="span" variant="caption" tone="muted">
-                          Main Cast · In Scene
+                          Detailed Character · In Scene
                         </Text>
                       </Stack>
                     </Stack>

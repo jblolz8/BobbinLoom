@@ -1,8 +1,15 @@
 {
   "schemaVersion": 1,
-  "defaultPresetId": "default",
+  "activePresetId": "default",
   "avatarShape": "rounded",
+  "coverAspect": "landscape",
+  "workspaceWidthPercent": 80,
   "themeMode": "dark",
   "themePreset": "default-dark",
-  "customThemeColors": {}
+  "customThemeColors": {},
+  "adaptDisplayHtmlLightMode": true,
+  "chapterOpeningMode": "continuation",
+  "brainstormIncludeOriginalCard": false,
+  "brainstormAllowNewSections": true,
+  "paneSwipeEnabled": true
 }

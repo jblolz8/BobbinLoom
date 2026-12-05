@@ -45,6 +45,18 @@ import {
   type RevertTarget,
 } from "../../engine/chapterRevert";
 import { ApiError } from "../api/client";
+import {
+  advancePlaythroughSession,
+  beginPlaythroughLoad,
+  beginSlotRequest,
+  createPlaythroughSession,
+  isImageActionBusy,
+  isLoadCurrent,
+  isRequestCurrent,
+  isSessionCurrent,
+  resolveContinueTurn,
+  resolveDraftToFlushOnSwitch,
+} from "../engine/playthroughSession";
 
 function toRawError(e: unknown): string {
   if (e instanceof ApiError) return e.rawBody || e.message;
@@ -52,13 +64,6 @@ function toRawError(e: unknown): string {
 }
 
 const DRAFT_KEY_PREFIX = "bobbinloom_draft_";
-
-/** Hidden continuation instruction: sent (with hideUserMessage) when the user
- *  hits Continue after a trailing user message, so the model replies to the
- *  player's last visible message without an empty bubble in the chat. */
-const CONTINUE_INSTRUCTION =
-  "Continue the story from the player's last message. Write the next scene as the " +
-  "world and its characters; do not take actions on behalf of the player.";
 
 /** One generated image queued for removal: the thumbnail's X sets it, PlayView's
  *  ConfirmModal renders it, `confirmDeleteImage` consumes it. `prompt` is only the
@@ -109,6 +114,8 @@ type ChatSettings = {
 export type ImageGenerationOverrides = {
   promptOverride?: string;
   negativeOverride?: string;
+  /** Optional per-render seed override from ImagePromptModal (`0` is a valid seed). */
+  seed?: number;
   imageProviderId?: string;
   promptDurationMs?: number;
   writerPrompt?: string;
@@ -460,6 +467,9 @@ export function usePlaythrough() {
   const [imageDeletingId, setImageDeletingId] = useState<string | null>(null);
   const [imagePromptRequest, setImagePromptRequest] =
     useState<ImagePromptRequest | null>(null);
+  const imagePromptRequestRef = useRef<ImagePromptRequest | null>(null);
+  imagePromptRequestRef.current = imagePromptRequest;
+  const [imagePromptError, setImagePromptError] = useState<string | null>(null);
   const imageAbortRef = useRef<AbortController | null>(null);
   // Live sampling progress while an a1111 generation renders. `null` reads as
   // "nothing to show" — only a dialect that can report progress ever fills it.
@@ -505,9 +515,30 @@ export function usePlaythrough() {
   const [viewingChapterId, setViewingChapterId] = useState<string | null>(null);
 
   const activePlaythroughId = playthrough?.id ?? null;
-  const activePlaythroughIdRef = useRef<string | null>(activePlaythroughId);
-  activePlaythroughIdRef.current = activePlaythroughId;
+  const sessionRef = useRef(createPlaythroughSession(activePlaythroughId));
   const contextUsageSeqRef = useRef(0);
+
+  /** Guarded same-playthrough state updater exposed to views (InfoPanel / ChatPanel).
+   *  Never allows switching IDs or clearing to `null` — use `resetTurnState` for switches
+   *  so in-flight requests are always aborted and fenced cleanly (`BUG-059`). */
+  function updateActivePlaythrough(
+    updater:
+      | Playthrough
+      | null
+      | ((prev: Playthrough | null) => Playthrough | null),
+  ) {
+    setPlaythrough((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      if (next === null) return prev;
+      if (
+        sessionRef.current.activePlaythroughId !== null &&
+        next.id !== sessionRef.current.activePlaythroughId
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     if (!activePlaythroughId) return;
@@ -517,7 +548,7 @@ export function usePlaythrough() {
       .then((usage) => {
         if (
           cancelled ||
-          activePlaythroughIdRef.current !== activePlaythroughId ||
+          sessionRef.current.activePlaythroughId !== activePlaythroughId ||
           contextUsageSeqRef.current !== seq
         ) {
           return;
@@ -544,24 +575,20 @@ export function usePlaythrough() {
     return () => window.clearTimeout(timer);
   }, [input, activePlaythroughId, loading]);
 
-  /** True when the last visible message is a user message — the input box is
-   *  "awaiting the AI's response", so an empty input may Continue instead of
-   *  being disabled. */
-  const canContinue = (() => {
-    if (!playthrough) return false;
-    for (let i = playthrough.messages.length - 1; i >= 0; i -= 1) {
-      const message = playthrough.messages[i];
-      if (!message.hidden) return message.role === "user";
-    }
-    return false;
-  })();
+  /** Continue resolution for the last visible message (`user`, truncated `assistant`,
+   *  or normal `assistant`), or `null` when the transcript has no visible turns. */
+  const continueTurn = playthrough
+    ? resolveContinueTurn(playthrough.messages)
+    : null;
+  const canContinue = continueTurn !== null;
+  const continueTooltip = continueTurn?.tooltip;
 
   function refreshContextUsage(playthroughId: string) {
     const seq = ++contextUsageSeqRef.current;
     getContextUsage(playthroughId, choicesEnabled)
       .then((usage) => {
         if (
-          activePlaythroughIdRef.current !== playthroughId ||
+          sessionRef.current.activePlaythroughId !== playthroughId ||
           contextUsageSeqRef.current !== seq
         ) {
           return;
@@ -582,6 +609,7 @@ export function usePlaythrough() {
     setBranchTarget(null);
     setResummarizingChapterId(null);
     setImagePromptRequest(null);
+    setImagePromptError(null);
     setCancelledNotice(null);
     setFailedNotice(null);
     setRawInput(null);
@@ -592,45 +620,64 @@ export function usePlaythrough() {
     }
   }
 
+  /** Abort all in-flight turn/image controllers and clear every transient loading
+   *  or modal state when switching away from a playthrough (`BUG-059`). */
+  function abortAndClearInFlight() {
+    const turnController = abortControllerRef.current;
+    abortControllerRef.current = null;
+    turnController?.abort();
+
+    const imgController = imageAbortRef.current;
+    imageAbortRef.current = null;
+    imgController?.abort();
+
+    stopImageProgress();
+    setLoading(false);
+    setSendingMessage(null);
+    setRetryingTarget(null);
+    setActionLoading(false);
+    setResummarizingChapterId(null);
+    setImageGeneratingId(null);
+    setImagePreviewMessageId(null);
+    setImagePromptStartedAt(null);
+    setImageGeneratingStartedAt(null);
+    setImageDeletingId(null);
+    setDeleteImageTarget(null);
+    setRetryImageTarget(null);
+    setImageRequestEditor(null);
+    setImageSaving(false);
+    setImagePromptError(null);
+  }
+
   async function loadPlaythrough(id: string) {
+    const loadSeq = beginPlaythroughLoad(sessionRef.current);
     try {
       const found = await getPlaythrough(id);
+      if (!isLoadCurrent(sessionRef.current, loadSeq)) return;
       if (found) {
-        const oldId = playthrough?.id ?? null;
-        if (oldId && oldId !== found.id) void persistDraft(oldId, input);
-        activePlaythroughIdRef.current = found.id;
-        setPlaythrough(found);
-        setChoices([]);
-        // Patch feedback is never re-injected into the prompt (stateless by design),
-        // so the Debug panel is the only view of it. Seeding from the newest message
-        // that recorded one keeps the last turn's applied/rejected lists visible
-        // across a reload instead of silently showing an empty panel.
-        const lastPatched = [...(found.messages ?? [])]
-          .reverse()
-          .find((m) => m.role === "assistant" && m.patchInfo);
-        setLastPatchInfo(
-          lastPatched?.patchInfo ?? { applied: [], rejected: [], warnings: [] },
-        );
-        clearTransientViewState({ clearTokenUsage: oldId !== found.id });
-        const { text, localWins } = resolveDraft(found);
-        setInput(text);
-        if (localWins && text && text !== found.draft)
-          void persistDraft(found.id, text);
+        resetTurnState(found);
       }
     } catch (e) {
+      if (!isLoadCurrent(sessionRef.current, loadSeq)) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }
 
   async function handleSend() {
     if (!playthrough || loading) return;
-    const isContinue = canContinue && !input.trim();
-    if (!input.trim() && !isContinue) return;
-    // Continue sends a hidden instruction so the model replies to the player's
-    // last visible message; nothing is shown as a user bubble.
-    const currentInput = input.trim() ? input : CONTINUE_INSTRUCTION;
+    const trimmedInput = input.trim();
+    const isContinue = !trimmedInput && continueTurn !== null;
+    if (!trimmedInput && !isContinue) return;
+    // Continue sends a hidden instruction so the model replies to or extends the
+    // last visible message without rendering a synthetic user bubble.
+    const currentInput = trimmedInput
+      ? input
+      : (continueTurn?.instruction ?? "");
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "turn");
+
     setInput("");
-    setSendingMessage(input.trim() ? currentInput : null);
+    setSendingMessage(trimmedInput ? currentInput : null);
     setLoading(true);
     setError(null);
     setCancelledNotice(null);
@@ -642,12 +689,13 @@ export function usePlaythrough() {
 
     try {
       const response = await sendTurn(
-        playthrough.id,
+        targetPlaythroughId,
         currentInput,
         choicesEnabled,
         controller.signal,
         isContinue ? { hideUserMessage: true } : undefined,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(response.state);
       setChoices(response.choices ?? []);
       setLastPatchInfo({
@@ -658,12 +706,15 @@ export function usePlaythrough() {
       setTokenUsage(response.tokenUsage ?? null);
       setRawInput(response.rawInput ?? null);
       setRawOutput(response.rawOutput ?? null);
-      if (!isContinue) void persistDraft(playthrough.id, "");
+      if (!isContinue) void persistDraft(targetPlaythroughId, "");
       // Continuations included; chapter openings are excluded in the guard.
       void maybeAutoGenerateImage(
         response.state.messages[response.state.messages.length - 1],
+        targetPlaythroughId,
+        ticket.sessionEpoch,
       );
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       const durationMs = Math.round(performance.now() - startTime);
       if (!isContinue) setInput(currentInput);
       if (e instanceof DOMException && e.name === "AbortError") {
@@ -684,9 +735,13 @@ export function usePlaythrough() {
         });
       }
     } finally {
-      setLoading(false);
-      setSendingMessage(null);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setLoading(false);
+        setSendingMessage(null);
+      }
     }
   }
 
@@ -738,28 +793,21 @@ export function usePlaythrough() {
     message: ChatMessage,
     overrides?: ImageGenerationOverrides,
   ) {
-    // The abort ref is part of the guard, not just the state: the registry read
-    // below happens BEFORE either in-flight marker is set, so state alone would
-    // let a double-click start two generations.
-    if (
-      !playthrough ||
-      imageGeneratingId ||
-      imagePreviewMessageId ||
-      imageAbortRef.current
-    )
-      return;
+    // Use the single authoritative image-busy guard across generate, preview,
+    // delete, save, and abort refs so no two operations contend on the image slot.
+    if (!playthrough || imageActionBusy()) return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "image");
     const needsPromptCall =
       !hasPromptOverrides(overrides) && !hasRawRequest(overrides);
+    const fromReviewModal = hasPromptOverrides(overrides);
     const priorPromptRequest =
       imagePromptRequest?.message.id === message.id ? imagePromptRequest : null;
-    // Accepting the review modal hands the prompt straight to the renderer, and
-    // the message itself already shows the progress bar and the Cancel control —
-    // so the modal has nothing left to say and closes now, rather than sitting
-    // there until the render finishes. (The modal's own close ABORTS a preview;
-    // this path must not touch the abort ref: the render is the point. Same for
-    // a re-send, which can only start from behind the editor.)
-    if (hasPromptOverrides(overrides) || hasRawRequest(overrides))
-      setImagePromptRequest(null);
+    // Re-send originates behind the request-body editor, so clear any stale review
+    // modal upfront. Review-modal generates stay open with `generating={true}`
+    // until success so any error surfaces inline inside the modal (`BUG-061`).
+    if (hasRawRequest(overrides)) setImagePromptRequest(null);
+    setImagePromptError(null);
     setCancelledNotice(null);
     setFailedNotice(null);
 
@@ -772,10 +820,11 @@ export function usePlaythrough() {
     // One registry read per generation, and a failure here costs only the
     // dialect-specific extras — never the generation.
     const connection = await resolveImageConnection(overrides?.imageProviderId);
-    if (controller.signal.aborted) {
-      // Cancelled during that read: leave no in-flight marker behind, or every
-      // later Generate press would be swallowed by the guard above.
-      imageAbortRef.current = null;
+    if (
+      controller.signal.aborted ||
+      !isRequestCurrent(sessionRef.current, ticket)
+    ) {
+      if (imageAbortRef.current === controller) imageAbortRef.current = null;
       return;
     }
 
@@ -786,19 +835,24 @@ export function usePlaythrough() {
       setImagePromptStartedAt(performance.now());
       try {
         const preview = await previewImagePrompt(
-          playthrough.id,
+          targetPlaythroughId,
           message.id,
           overrides?.imageProviderId,
           controller.signal,
         );
-        // A preview the user cancelled must not pop the modal open or start a render.
-        if (controller.signal.aborted) {
-          setImagePreviewMessageId(null);
-          setImagePromptStartedAt(null);
-          imageAbortRef.current = null;
+        if (
+          controller.signal.aborted ||
+          !isRequestCurrent(sessionRef.current, ticket)
+        ) {
+          if (imageAbortRef.current === controller) imageAbortRef.current = null;
+          if (isRequestCurrent(sessionRef.current, ticket)) {
+            setImagePreviewMessageId(null);
+            setImagePromptStartedAt(null);
+          }
           return;
         }
         if (imagePromptPreview) {
+          setImagePromptError(null);
           setImagePromptRequest({
             message,
             prompt: preview.prompt,
@@ -814,12 +868,9 @@ export function usePlaythrough() {
           });
           setImagePreviewMessageId(null);
           setImagePromptStartedAt(null);
-          imageAbortRef.current = null;
+          if (imageAbortRef.current === controller) imageAbortRef.current = null;
           return;
         }
-        // Preview OFF: transition directly from the text phase ("Writing image
-        // prompt…") to the render phase ("Generating image…") so the live timer
-        // resets for the actual image render and the server skips a second text call.
         effectiveOverrides = {
           ...overrides,
           promptOverride: preview.prompt,
@@ -833,6 +884,8 @@ export function usePlaythrough() {
         setImagePreviewMessageId(null);
         setImagePromptStartedAt(null);
       } catch (e) {
+        if (imageAbortRef.current === controller) imageAbortRef.current = null;
+        if (!isRequestCurrent(sessionRef.current, ticket)) return;
         if (e instanceof DOMException && e.name === "AbortError") {
           setCancelledNotice("Image prompt cancelled.");
         } else {
@@ -844,7 +897,6 @@ export function usePlaythrough() {
         }
         setImagePreviewMessageId(null);
         setImagePromptStartedAt(null);
-        imageAbortRef.current = null;
         return;
       }
     }
@@ -856,12 +908,8 @@ export function usePlaythrough() {
     const usePriorPrompt =
       hasPromptOverrides(effectiveOverrides) && priorPromptRequest !== null;
     try {
-      const res = await generateMessageImage(playthrough.id, message.id, {
+      const res = await generateMessageImage(targetPlaythroughId, message.id, {
         ...effectiveOverrides,
-        // The reviewed / two-phase path: the prompt was written by the dry run,
-        // so THIS request makes no text call and can measure nothing — hand the
-        // measured time, writer answer, and prompt-call provenance back so the
-        // stored ref can report both halves accurately.
         promptDurationMs:
           effectiveOverrides?.promptDurationMs ??
           (usePriorPrompt ? priorPromptRequest.promptDurationMs : undefined),
@@ -879,13 +927,20 @@ export function usePlaythrough() {
           (usePriorPrompt ? priorPromptRequest.promptResponse : undefined),
         signal: controller.signal,
       });
-      // The response carries the authoritative record — set it exactly like
-      // `handleSend` does with `response.state`.
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(res.playthrough);
       setImagePromptRequest(null);
+      setImagePromptError(null);
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       if (e instanceof DOMException && e.name === "AbortError") {
         setCancelledNotice("Image generation cancelled.");
+      } else if (fromReviewModal && imagePromptRequestRef.current) {
+        setImagePromptError(
+          e instanceof Error
+            ? e.message
+            : "Image generation failed — nothing was changed.",
+        );
       } else {
         reportImageFailure(
           e,
@@ -894,42 +949,39 @@ export function usePlaythrough() {
         );
       }
     } finally {
-      // Settled — success, failure or cancel — so the readout goes with it.
-      stopImageProgress();
-      setImageGeneratingId(null);
-      setImageGeneratingStartedAt(null);
-      imageAbortRef.current = null;
+      if (imageAbortRef.current === controller) {
+        imageAbortRef.current = null;
+      }
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        stopImageProgress();
+        setImageGeneratingId(null);
+        setImageGeneratingStartedAt(null);
+      }
     }
   }
 
   /**
    * Opt-in auto-image: fire the image flow for the answer a turn just produced.
-   *
-   * Silent by construction — this runs after EVERY turn, so anything it cannot
-   * do it must skip without a word. A missing image connection is the common
-   * case (the user has no image provider configured), and reporting it would
-   * spray a failure notice after every single turn; the manual Generate button
-   * still reports it, which is where the user is actually looking.
-   *
-   * Review ON still wins: this is the ordinary entry point, so the review modal
-   * appears for confirmation exactly as it does for a manual press.
    */
-  async function maybeAutoGenerateImage(message: ChatMessage | undefined) {
+  async function maybeAutoGenerateImage(
+    message: ChatMessage | undefined,
+    expectedPlaythroughId: string,
+    expectedSessionEpoch: number,
+  ) {
     if (!autoImageAfterTurn || !playthrough) return;
     if (!message || message.role !== "assistant" || message.chapterOpening)
       return;
-    // Already has an image (a re-run, a branch copy) — one answer, one image.
     if (message.images?.length) return;
-    // Never fight a manual press or another phase.
+    if (imageActionBusy()) return;
+    if (!(await resolveImageConnection())) return;
     if (
-      imageGeneratingId ||
-      imagePreviewMessageId ||
-      imageDeletingId ||
-      imageAbortRef.current
+      !isSessionCurrent(
+        sessionRef.current,
+        expectedPlaythroughId,
+        expectedSessionEpoch,
+      )
     )
       return;
-    // Resolved before anything is touched: no state, no notice, no marker.
-    if (!(await resolveImageConnection())) return;
     await handleGenerateImage(message);
   }
 
@@ -996,7 +1048,9 @@ export function usePlaythrough() {
    *  the per-message spinner can never be left stuck — the hook owns the
    *  in-flight state, the modal only owns the prompt text. */
   function closeImagePrompt() {
+    if (imageGeneratingId) return;
     setImagePromptRequest(null);
+    setImagePromptError(null);
     if (imagePreviewMessageId) imageAbortRef.current?.abort();
   }
 
@@ -1005,21 +1059,28 @@ export function usePlaythrough() {
     const request = imagePromptRequest;
     if (!playthrough || !request || imageGeneratingId || imagePreviewMessageId)
       return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "image");
     const controller = new AbortController();
     imageAbortRef.current = controller;
     setImagePreviewMessageId(request.message.id);
     setImagePromptStartedAt(performance.now());
+    setImagePromptError(null);
     setCancelledNotice(null);
     setFailedNotice(null);
-    const startTime = performance.now();
     try {
       const preview = await previewImagePrompt(
-        playthrough.id,
+        targetPlaythroughId,
         request.message.id,
         undefined,
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (
+        controller.signal.aborted ||
+        !isRequestCurrent(sessionRef.current, ticket)
+      )
+        return;
+      setImagePromptError(null);
       setImagePromptRequest({
         ...request,
         prompt: preview.prompt,
@@ -1033,19 +1094,24 @@ export function usePlaythrough() {
         context: preview.context,
       });
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       if (e instanceof DOMException && e.name === "AbortError") {
         setCancelledNotice("Image prompt cancelled.");
       } else {
-        reportImageFailure(
-          e,
-          startTime,
-          "Image generation failed — nothing was changed.",
+        setImagePromptError(
+          e instanceof Error
+            ? e.message
+            : "Failed to re-run image prompt — nothing was changed.",
         );
       }
     } finally {
-      setImagePreviewMessageId(null);
-      setImagePromptStartedAt(null);
-      imageAbortRef.current = null;
+      if (imageAbortRef.current === controller) {
+        imageAbortRef.current = null;
+      }
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setImagePreviewMessageId(null);
+        setImagePromptStartedAt(null);
+      }
     }
   }
 
@@ -1078,19 +1144,23 @@ export function usePlaythrough() {
   async function confirmDeleteImage() {
     const target = deleteImageTarget;
     if (!playthrough || !target || imageDeletingId) return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "image");
     setCancelledNotice(null);
     setFailedNotice(null);
     setImageDeletingId(target.messageId);
     const startTime = performance.now();
     try {
       const res = await deleteMessageImage(
-        playthrough.id,
+        targetPlaythroughId,
         target.messageId,
         target.file,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(res.playthrough);
       setDeleteImageTarget(null);
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setDeleteImageTarget(null);
       reportImageFailure(
         e,
@@ -1098,19 +1168,28 @@ export function usePlaythrough() {
         "Removing the image failed — nothing was changed.",
       );
     } finally {
-      setImageDeletingId(null);
+      if (
+        isSessionCurrent(
+          sessionRef.current,
+          targetPlaythroughId,
+          ticket.sessionEpoch,
+        )
+      ) {
+        setImageDeletingId(null);
+      }
     }
   }
 
   /** True while ANY image request is in flight for this playthrough — one
-   *  generation at a time, and a re-send also waits for a removal in flight. */
+   *  generation, preview, delete, or save at a time. */
   function imageActionBusy(): boolean {
-    return Boolean(
-      imageGeneratingId ||
-      imagePreviewMessageId ||
-      imageDeletingId ||
-      imageAbortRef.current,
-    );
+    return isImageActionBusy({
+      imageGeneratingId,
+      imagePreviewMessageId,
+      imageDeletingId,
+      imageSaving,
+      hasImageAbort: Boolean(imageAbortRef.current),
+    });
   }
 
   /**
@@ -1169,7 +1248,17 @@ export function usePlaythrough() {
     if (!playthrough || imageActionBusy()) return;
     const image = (message.images ?? []).find((i) => i.file === file);
     if (!image?.request) return;
+    const targetPlaythroughId = playthrough.id;
+    const expectedEpoch = sessionRef.current.sessionEpoch;
     const connection = await resolveImageOwner(image.providerId);
+    if (
+      !isSessionCurrent(
+        sessionRef.current,
+        targetPlaythroughId,
+        expectedEpoch,
+      )
+    )
+      return;
     setImageRequestEditor({
       message,
       file: image.file,
@@ -1229,25 +1318,35 @@ export function usePlaythrough() {
     if (!editor || !playthrough || imageActionBusy()) return null;
     const check = checkImageRequestBody(body);
     if (!check.ok) return check.error;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "image");
     setImageSaving(true);
     setCancelledNotice(null);
     setFailedNotice(null);
     try {
-      // Serialized from the parsed object, exactly like every other request
-      // stored on a ref, so the saved value has ONE shape on disk.
       const res = await saveMessageImageRequest(
-        playthrough.id,
+        targetPlaythroughId,
         editor.message.id,
         editor.file,
         JSON.stringify(check.value),
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return null;
       setPlaythrough(res.playthrough);
       setImageRequestEditor(null);
       return null;
     } catch (error) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return null;
       return error instanceof Error ? error.message : String(error);
     } finally {
-      setImageSaving(false);
+      if (
+        isSessionCurrent(
+          sessionRef.current,
+          targetPlaythroughId,
+          ticket.sessionEpoch,
+        )
+      ) {
+        setImageSaving(false);
+      }
     }
   }
 
@@ -1263,27 +1362,42 @@ export function usePlaythrough() {
     const check = checkImageRequestBody(body);
     if (!check.ok) return check.error;
     const serialized = JSON.stringify(check.value);
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "image");
     setImageSaving(true);
     setCancelledNotice(null);
     setFailedNotice(null);
     let updatedMessage = editor.message;
+    let savedOk = false;
     try {
       const res = await saveMessageImageRequest(
-        playthrough.id,
+        targetPlaythroughId,
         editor.message.id,
         editor.file,
         serialized,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return null;
       setPlaythrough(res.playthrough);
       updatedMessage =
         res.playthrough.messages.find((m) => m.id === editor.message.id) ??
         editor.message;
       setImageRequestEditor(null);
+      savedOk = true;
     } catch (error) {
-      setImageSaving(false);
+      if (!isRequestCurrent(sessionRef.current, ticket)) return null;
       return error instanceof Error ? error.message : String(error);
+    } finally {
+      if (
+        isSessionCurrent(
+          sessionRef.current,
+          targetPlaythroughId,
+          ticket.sessionEpoch,
+        )
+      ) {
+        setImageSaving(false);
+      }
     }
-    setImageSaving(false);
+    if (!savedOk) return null;
 
     if (alwaysDiscardOldImage) {
       void runImageRetry(updatedMessage, editor.file, serialized);
@@ -1333,37 +1447,35 @@ export function usePlaythrough() {
 
   async function saveEdit() {
     if (!playthrough || !editingMessageId || actionLoading) return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "action");
     setActionLoading(true);
     setError(null);
     try {
       const updated = await editMessage(
-        playthrough.id,
+        targetPlaythroughId,
         editingMessageId,
         editDraft,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(updated);
       cancelEdit();
       refreshContextUsage(updated.id);
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setActionLoading(false);
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setActionLoading(false);
+      }
     }
   }
 
-  /**
-   * The confirmed half of a Retry: closes the dialog and runs the turn INLINE, the way a Send runs —
-   * the composer locks, its own Cancel aborts, and the panels stay usable.
-   *
-   * Deliberately NOT optimistic. Nothing leaves the play view's state until the server returns the
-   * rewritten document, so a failure or a cancel costs nothing and the old response is exactly where
-   * it was — which is why the failure notice does not put anything back in the input box the way a
-   * send's does. The confirm dialog has already said what will go, and the chat marks it while it
-   * waits.
-   */
   async function startRetry() {
     if (!playthrough || !retryTarget || loading) return;
     const target = retryTarget;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "turn");
     setRetryTarget(null);
     setLoading(true);
     setRetryingTarget({ messageId: target.id });
@@ -1376,11 +1488,12 @@ export function usePlaythrough() {
     const startTime = performance.now();
     try {
       const response = await retryTurn(
-        playthrough.id,
+        targetPlaythroughId,
         target.id,
         choicesEnabled,
         controller.signal,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(response.state);
       setChoices(response.choices ?? []);
       setLastPatchInfo({
@@ -1394,21 +1507,20 @@ export function usePlaythrough() {
       cancelEdit();
       void maybeAutoGenerateImage(
         response.state.messages[response.state.messages.length - 1],
+        targetPlaythroughId,
+        ticket.sessionEpoch,
       );
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       const durationMs = Math.round(performance.now() - startTime);
       if (e instanceof DOMException && e.name === "AbortError") {
-        // A cancel can LOSE THE RACE: the abort may reach the server after it has already run the
-        // turn and written it, and our own abort tells us nothing about which happened. So ask the
-        // record — adopt it when the response being replaced is gone, and only claim "nothing was
-        // deleted" when it is still there. Saying "nothing was deleted" over a record that says
-        // otherwise is the one thing this notice must never do.
         let latest: Playthrough | null = null;
         try {
-          latest = await getPlaythrough(playthrough.id);
+          latest = await getPlaythrough(targetPlaythroughId);
         } catch {
           latest = null;
         }
+        if (!isRequestCurrent(sessionRef.current, ticket)) return;
         if (
           latest &&
           !latest.messages.some((message) => message.id === target.id)
@@ -1429,30 +1541,37 @@ export function usePlaythrough() {
         });
       }
     } finally {
-      setRetryingTarget(null);
-      setLoading(false);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setRetryingTarget(null);
+        setLoading(false);
+      }
     }
   }
 
   async function confirmTruncate() {
     if (!playthrough || !truncateTarget || actionLoading) return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "action");
     setActionLoading(true);
     setError(null);
     setFailedNotice(null);
     setCancelledNotice(null);
     try {
       const updated = await truncatePlaythrough(
-        playthrough.id,
+        targetPlaythroughId,
         truncateTarget.id,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(updated);
       clearTransientViewState();
       setChoices([]);
       setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
-      // The story is shorter now; refresh the meter just like confirmRevert does (BUG-003).
       refreshContextUsage(updated.id);
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       const rawErr = toRawError(e);
       setTruncateTarget(null);
       setFailedNotice({
@@ -1460,36 +1579,33 @@ export function usePlaythrough() {
         rawError: rawErr,
       });
     } finally {
-      setActionLoading(false);
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setActionLoading(false);
+      }
     }
   }
 
-  /**
-   * Reverts to an archived chapter or response. Nothing generates, so the only thing that can go
-   * wrong is the write itself — and then nothing changed.
-   *
-   * Leaving the transcript view is part of the operation, not a nicety: the chapter that just
-   * came back is the RUNNING chapter, so its messages no longer carry a `chapterId` and the
-   * read-only view would render an empty chat.
-   */
   async function confirmRevert() {
     if (!playthrough || !revertTarget || actionLoading) return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "action");
     setActionLoading(true);
     setError(null);
     setFailedNotice(null);
     setCancelledNotice(null);
     try {
       const updated = await revertToAnchor(
-        playthrough.id,
+        targetPlaythroughId,
         toRevertRequestAnchor(revertTarget),
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(updated);
       clearTransientViewState();
       setChoices([]);
       setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
-      // The story is shorter now; the meter must not keep measuring the old one.
       refreshContextUsage(updated.id);
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       const rawErr = toRawError(e);
       setRevertTarget(null);
       setFailedNotice({
@@ -1497,23 +1613,29 @@ export function usePlaythrough() {
         rawError: rawErr,
       });
     } finally {
-      setActionLoading(false);
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setActionLoading(false);
+      }
     }
   }
 
   async function confirmBranch(branchName?: string) {
     if (!playthrough || !branchTarget || actionLoading) return;
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "action");
     setActionLoading(true);
     setError(null);
     try {
       const branched = await branchPlaythrough(
-        playthrough.id,
+        targetPlaythroughId,
         branchTarget.id,
         branchName,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setBranchTarget(null);
       resetTurnState(branched);
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       const rawErr = toRawError(e);
       setBranchTarget(null);
       setFailedNotice({
@@ -1521,27 +1643,32 @@ export function usePlaythrough() {
         rawError: rawErr,
       });
     } finally {
-      setActionLoading(false);
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setActionLoading(false);
+      }
     }
   }
 
   async function handleResummarizeChapter(chapterId: string) {
     if (!playthrough || actionLoading) return;
     const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "action");
     setActionLoading(true);
     setError(null);
     setResummarizingChapterId(chapterId);
     try {
       const updated = await resummarizeChapter(targetPlaythroughId, chapterId);
-      if (activePlaythroughIdRef.current !== targetPlaythroughId) return;
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setPlaythrough(updated);
       refreshContextUsage(updated.id);
     } catch (e) {
-      if (activePlaythroughIdRef.current !== targetPlaythroughId) return;
+      if (!isRequestCurrent(sessionRef.current, ticket)) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setActionLoading(false);
-      setResummarizingChapterId(null);
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setActionLoading(false);
+        setResummarizingChapterId(null);
+      }
     }
   }
 
@@ -1552,45 +1679,71 @@ export function usePlaythrough() {
     description?: string,
   ): Promise<string | null> {
     if (!playthrough || actionLoading) return "Another action is in progress.";
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(sessionRef.current, "action");
     setActionLoading(true);
     setError(null);
     try {
-      setPlaythrough(
-        await worldStateAction(
-          playthrough.id,
-          worldStateId,
-          action,
-          name,
-          description,
-        ),
+      const updated = await worldStateAction(
+        targetPlaythroughId,
+        worldStateId,
+        action,
+        name,
+        description,
       );
+      if (!isRequestCurrent(sessionRef.current, ticket)) return null;
+      setPlaythrough(updated);
       return null;
     } catch (e) {
+      if (!isRequestCurrent(sessionRef.current, ticket)) return null;
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
       return msg;
     } finally {
-      setActionLoading(false);
+      if (isRequestCurrent(sessionRef.current, ticket)) {
+        setActionLoading(false);
+      }
     }
   }
 
   function resetTurnState(
     newPlaythrough: Playthrough | null,
     initialChoices: string[] = [],
+    options?: { skipDraftFlush?: boolean },
   ) {
-    // Flush the current playthrough's draft before switching away.
-    const oldId = playthrough?.id ?? null;
+    // Flush the current playthrough's draft (preserving an in-flight `sendingMessage`)
+    // before switching away, unless the playthrough was just deleted or a Continue turn is running.
+    const oldId = sessionRef.current.activePlaythroughId;
     const nextId = newPlaythrough?.id ?? null;
-    if (oldId && oldId !== nextId) void persistDraft(oldId, input);
-    activePlaythroughIdRef.current = nextId;
+    if (oldId && oldId !== nextId) {
+      const draftToFlush = resolveDraftToFlushOnSwitch({
+        input,
+        sendingMessage,
+        loading,
+        skipDraftFlush: options?.skipDraftFlush,
+      });
+      if (draftToFlush !== null) {
+        void persistDraft(oldId, draftToFlush);
+      }
+    }
+    // Invalidate any pending loadPlaythrough and fence out all in-flight work.
+    beginPlaythroughLoad(sessionRef.current);
+    advancePlaythroughSession(sessionRef.current, nextId);
+    abortAndClearInFlight();
     setPlaythrough(newPlaythrough);
     setChoices(initialChoices);
-    setLastPatchInfo({ applied: [], rejected: [], warnings: [] });
+    const lastPatched = newPlaythrough
+      ? [...(newPlaythrough.messages ?? [])]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.patchInfo)
+      : undefined;
+    setLastPatchInfo(
+      lastPatched?.patchInfo ?? { applied: [], rejected: [], warnings: [] },
+    );
     clearTransientViewState({ clearTokenUsage: oldId !== nextId });
     if (newPlaythrough) {
       const { text, localWins } = resolveDraft(newPlaythrough);
       setInput(text);
-      // Sync a newer local draft up to the server even if the user never types again.
       if (localWins && text && text !== newPlaythrough.draft)
         void persistDraft(newPlaythrough.id, text);
     } else {
@@ -1600,12 +1753,13 @@ export function usePlaythrough() {
 
   return {
     playthrough,
-    setPlaythrough,
+    setPlaythrough: updateActivePlaythrough,
     resetTurnState,
     refreshContextUsage,
     input,
     setInput,
     canContinue,
+    continueTooltip,
     choicesEnabled,
     setChoicesEnabled,
     showDebug,
@@ -1673,6 +1827,8 @@ export function usePlaythrough() {
     messageFontSize,
     setMessageFontSize,
     imagePromptRequest,
+    imagePromptError,
+    setImagePromptError,
     imageProgress,
     handleGenerateImage,
     handleCancelImage,

@@ -25,7 +25,7 @@ import {
   importCharacterPackage,
   tryExtractBobbinLoomCharacterPackage,
 } from "../characterCards/characterPackage";
-import { ExportFormatSchema } from "../../schemas";
+import { ClothingItemSchema, ExportFormatSchema } from "../../schemas";
 import {
   deleteBrainstormSession,
   readBrainstormSession,
@@ -47,6 +47,7 @@ import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
   loadAppSettings,
+  parseRouteBody,
   providerManager as defaultProviderManager,
   sendAiRouteError,
   settingsDir as defaultSettingsDir,
@@ -55,7 +56,7 @@ import type { ProviderManager } from "../providerManager";
 import type { CharacterFormat } from "../../schemas";
 
 const UpdateCharacterBody = z.object({
-  name: z.string().min(1).optional(),
+  name: z.string().trim().min(1).optional(),
   title: z.string().optional(),
   creator: z.string().optional(),
   cardVersion: z.string().optional(),
@@ -63,15 +64,11 @@ const UpdateCharacterBody = z.object({
   content: z.string().optional(),
   creatorNotes: z.string().optional(),
   tags: z.array(z.string()).optional(),
-  startingClothing: z
-    .array(
-      z.object({
-        slot: z.string(),
-        name: z.string(),
-        state: z.string().optional(),
-      }),
-    )
-    .optional(),
+  startingClothing: z.array(ClothingItemSchema).optional(),
+});
+
+const CreateCharacterBody = UpdateCharacterBody.extend({
+  name: z.string().trim().min(1),
 });
 
 const EditCharacterBody = z.object({
@@ -80,28 +77,13 @@ const EditCharacterBody = z.object({
   memorySummary: z.string().optional(),
   conditions: z.array(z.string()).optional(),
   flags: z.array(z.string()).optional(),
-  clothing: z
-    .array(
-      z.object({
-        slot: z.string(),
-        name: z.string(),
-      }),
-    )
-    .optional(),
+  clothing: z.array(ClothingItemSchema).optional(),
   storyRole: z.string().optional(),
   description: z.string().optional(),
-  name: z.string().min(1).optional(),
+  name: z.string().trim().min(1).optional(),
   content: z.string().optional(),
   summary: z.string().optional(),
-  startingClothing: z
-    .array(
-      z.object({
-        slot: z.string(),
-        name: z.string(),
-        state: z.string().optional(),
-      }),
-    )
-    .optional(),
+  startingClothing: z.array(ClothingItemSchema).optional(),
   inScene: z.boolean().optional(),
 });
 
@@ -132,14 +114,18 @@ export const characterRoutes: FastifyPluginAsync<
   });
 
   app.post("/api/characters", async (request, reply) => {
-    const body = z
-      .object({ name: z.string().min(1), title: z.string().optional() })
-      .parse(request.body ?? {});
-    const template = createCharacterTemplateRecord(
-      body.name,
-      charactersDir,
-      body.title,
+    const body = parseRouteBody(
+      CreateCharacterBody,
+      request.body ?? {},
+      reply,
+      "character create request",
     );
+    if (!body) return;
+    const { name, parentId, ...rest } = body;
+    const template = createCharacterTemplateRecord(name, charactersDir, {
+      ...rest,
+      ...(parentId !== undefined ? { parentId: parentId ?? undefined } : {}),
+    });
     return reply.code(201).send(template);
   });
 
@@ -166,7 +152,13 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.put("/api/characters/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = UpdateCharacterBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      UpdateCharacterBody,
+      request.body ?? {},
+      reply,
+      "character update request",
+    );
+    if (!body) return;
     const { parentId, ...rest } = body;
     const updated = updateCharacterTemplateRecord(
       params.id,
@@ -191,13 +183,17 @@ export const characterRoutes: FastifyPluginAsync<
   // in .webp, .png, or .json format.
   app.get("/api/characters/:id/export", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const query = z
-      .object({
+    const query = parseRouteBody(
+      z.object({
         format: ExportFormatSchema.optional(),
         includeCcv2: z.enum(["true", "false"]).optional(),
         includeFamily: z.enum(["true", "false"]).optional(),
-      })
-      .parse(request.query ?? {});
+      }),
+      request.query ?? {},
+      reply,
+      "character export query",
+    );
+    if (!query) return;
     const requestedFormat = query.format ?? "webp";
     const exported = await exportCharacterPackage(
       params.id,
@@ -231,12 +227,16 @@ export const characterRoutes: FastifyPluginAsync<
     "/api/characters/import",
     { bodyLimit: 25 * 1024 * 1024 },
     async (request, reply) => {
-      const body = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           fileName: z.string().min(1),
           dataBase64: z.string().min(1), // base64 of the raw WebP, PNG, or JSON file
-        })
-        .parse(request.body ?? {});
+        }),
+        request.body ?? {},
+        reply,
+        "character import request",
+      );
+      if (!body) return;
       const bytes = Buffer.from(body.dataBase64, "base64");
       try {
         // First check if this is a BobbinLoom character package (`spec: "bobbinloom_chara"`)
@@ -286,9 +286,13 @@ export const characterRoutes: FastifyPluginAsync<
   // Serve character avatar (portrait / profile / original)
   app.get("/api/characters/:id/avatar", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const query = z
-      .object({ type: z.enum(["portrait", "profile", "original"]).optional() })
-      .parse(request.query ?? {});
+    const query = parseRouteBody(
+      z.object({ type: z.enum(["portrait", "profile", "original"]).optional() }),
+      request.query ?? {},
+      reply,
+      "character avatar query",
+    );
+    if (!query) return;
     const file = getCharacterAvatarPath(
       params.id,
       query.type ?? "portrait",
@@ -317,7 +321,13 @@ export const characterRoutes: FastifyPluginAsync<
     { bodyLimit: 10 * 1024 * 1024 },
     async (request, reply) => {
       const params = z.object({ id: z.string() }).parse(request.params);
-      const body = UploadAvatarBody.parse(request.body ?? {});
+      const body = parseRouteBody(
+        UploadAvatarBody,
+        request.body ?? {},
+        reply,
+        "character avatar upload",
+      );
+      if (!body) return;
       const bytes = Buffer.from(body.dataBase64, "base64");
       const rawExt = body.fileName?.split(".").pop() || "png";
       const transcoded = await transcodeToWebp(bytes, rawExt);
@@ -362,7 +372,13 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.post("/api/characters/:id/convert", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = ConvertActionBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      ConvertActionBody,
+      request.body ?? {},
+      reply,
+      "character convert request",
+    );
+    if (!body) return;
 
     if (body.action === "apply" && !body.content) {
       return reply
@@ -429,7 +445,13 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.post("/api/characters/:id/reformat", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = ReformatActionBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      ReformatActionBody,
+      request.body ?? {},
+      reply,
+      "character reformat request",
+    );
+    if (!body) return;
 
     if (body.action === "apply" && !body.content) {
       return reply
@@ -491,7 +513,13 @@ export const characterRoutes: FastifyPluginAsync<
   });
 
   app.post("/api/characters/suggest-tags", async (request, reply) => {
-    const body = SuggestTagsBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      SuggestTagsBody,
+      request.body ?? {},
+      reply,
+      "tag suggestion request",
+    );
+    if (!body) return;
     const controller = abortOnClientDisconnect(reply);
     const provider = body.providerId
       ? providerManager.getProvider(body.providerId)
@@ -551,11 +579,15 @@ export const characterRoutes: FastifyPluginAsync<
 
   app.put("/api/characters/:id/brainstorm", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = z
-      .object({
+    const body = parseRouteBody(
+      z.object({
         messages: z.array(z.unknown()).max(BRAINSTORM_MESSAGE_LIMIT * 2),
-      })
-      .parse(request.body ?? {});
+      }),
+      request.body ?? {},
+      reply,
+      "brainstorm session",
+    );
+    if (!body) return;
     // Unusable messages are dropped rather than refused — one bad entry must not cost the reader the
     // whole conversation — while the cap keeps a runaway thread out of the file.
     const saved = writeBrainstormSession(
@@ -574,7 +606,13 @@ export const characterRoutes: FastifyPluginAsync<
   });
 
   app.post("/api/characters/brainstorm", async (request, reply) => {
-    const body = BrainstormCharacterBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      BrainstormCharacterBody,
+      request.body ?? {},
+      reply,
+      "brainstorm request",
+    );
+    if (!body) return;
     const controller = abortOnClientDisconnect(reply);
     // The chosen connection, or the saved brainstorm override, or the active one.
     const effectiveProviderId =
@@ -606,12 +644,16 @@ export const characterRoutes: FastifyPluginAsync<
       const params = z
         .object({ id: z.string(), characterId: z.string() })
         .parse(request.params);
-      const body = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           mode: z.enum(["update", "newVersion"]).optional(),
           overwritePortrait: z.boolean().optional(),
-        })
-        .parse(request.body ?? {});
+        }),
+        request.body ?? {},
+        reply,
+        "save-to-library request",
+      );
+      if (!body) return;
       const result = saveToLibraryAction(
         dataDir,
         params.id,
@@ -632,7 +674,13 @@ export const characterRoutes: FastifyPluginAsync<
       const params = z
         .object({ id: z.string(), characterId: z.string() })
         .parse(request.params);
-      const body = EditCharacterBody.parse(request.body ?? {});
+      const body = parseRouteBody(
+        EditCharacterBody,
+        request.body ?? {},
+        reply,
+        "character edit request",
+      );
+      if (!body) return;
 
       const playthrough = getPlaythroughRecord(dataDir, params.id);
       if (!playthrough)

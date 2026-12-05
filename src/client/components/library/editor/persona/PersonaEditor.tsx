@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import type { CharacterFormat } from "../../../../../schemas";
 import {
   createPersona,
   deletePersonaPortraitAvatar,
   deletePersonaProfileAvatar,
   getPersonaAvatarUrl,
-  setDefaultPersona,
   updatePersona,
   uploadPersonaAvatar,
   type Persona,
@@ -14,6 +19,7 @@ import {
   formatClothingToText,
   parseClothingFromText,
 } from "../../../../../engine/guidedSectionHelpers";
+import { isPersonaFormDirty } from "../../../../engine/editorDrafts";
 import {
   Badge,
   Button,
@@ -25,7 +31,11 @@ import {
   TextArea,
   TextInput,
 } from "../../../base";
-import { CharacterPortraitDrawer, GuidedTextArea } from "../../../common";
+import {
+  CharacterPortraitDrawer,
+  ConfirmModal,
+  GuidedTextArea,
+} from "../../../common";
 
 export type PersonaEditorProps = {
   /** Existing persona to edit, or `null` when creating a new persona. */
@@ -35,8 +45,13 @@ export type PersonaEditorProps = {
   onSaved: (statusText: string) => Promise<void> | void;
   /** Called when an avatar or default status is updated in-place so the parent list stays in sync. */
   onRefreshList?: () => Promise<void> | void;
-  /** Called when the user sets an existing persona as default from inside the editor. */
-  onSetDefault?: (id: string) => Promise<void>;
+  /** Called when the user sets an existing persona as default from inside the editor.
+   *  Returns `false` if the request failed so the editor can roll back optimistic UI state. */
+  onSetDefault?: (id: string) => Promise<boolean | void>;
+  /** Parent dialog close guard ref: returns true if a discard confirmation modal was opened. */
+  unsavedGuardRef?: MutableRefObject<
+    ((afterDiscard?: () => void) => boolean) | null
+  >;
   onCancel: () => void;
   onError: (errorText: string) => void;
 };
@@ -59,6 +74,7 @@ export function PersonaEditor({
   onSaved,
   onRefreshList,
   onSetDefault,
+  unsavedGuardRef,
   onCancel,
   onError,
 }: PersonaEditorProps) {
@@ -79,8 +95,26 @@ export function PersonaEditor({
     persona ? formatClothingToText(persona.initialClothing) : "",
   );
   const [personaSaving, setPersonaSaving] = useState(false);
+  const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
+  const lastPersonaKeyRef = useRef<string>(persona?.id ?? "new");
 
   useEffect(() => {
+    const nextKey = persona?.id ?? "new";
+    if (lastPersonaKeyRef.current === nextKey) {
+      // Same persona updated in-place (e.g. set-default): keep unsaved edits intact.
+      if (persona) {
+        setEditingWasDefault(persona.isDefault);
+        setPersonaForm((prev) => ({
+          ...prev,
+          isDefault: persona.isDefault,
+          customPortrait: persona.customPortrait,
+          profileImage: persona.profileImage,
+          avatarUpdatedAt: persona.avatarUpdatedAt,
+        }));
+      }
+      return;
+    }
+    lastPersonaKeyRef.current = nextKey;
     const nextForm = persona ?? emptyPersonaForm();
     const formattedClothing = persona
       ? formatClothingToText(persona.initialClothing)
@@ -90,29 +124,48 @@ export function PersonaEditor({
     setClothingText(formattedClothing);
     setInitialClothingText(formattedClothing);
     setEditingWasDefault(persona?.isDefault ?? false);
+    setDiscardAction(null);
   }, [persona]);
 
-  const isPersonaDirty = useMemo(() => {
-    if (!editingPersonaId) {
-      return Boolean(personaForm.name.trim());
+  const isPersonaDirty = useMemo(
+    () =>
+      isPersonaFormDirty(
+        personaForm,
+        initialPersonaForm,
+        clothingText,
+        initialClothingText,
+        !editingPersonaId,
+      ),
+    [
+      editingPersonaId,
+      personaForm,
+      initialPersonaForm,
+      clothingText,
+      initialClothingText,
+    ],
+  );
+
+  useEffect(() => {
+    if (!unsavedGuardRef) return;
+    unsavedGuardRef.current = (afterDiscard?: () => void) => {
+      if (isPersonaDirty) {
+        setDiscardAction(() => afterDiscard ?? onCancel);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      unsavedGuardRef.current = null;
+    };
+  }, [unsavedGuardRef, isPersonaDirty, onCancel]);
+
+  function requestCancel() {
+    if (isPersonaDirty) {
+      setDiscardAction(() => onCancel);
+    } else {
+      onCancel();
     }
-    return (
-      personaForm.name.trim() !== initialPersonaForm.name.trim() ||
-      personaForm.description !== initialPersonaForm.description ||
-      personaForm.bodyType !== initialPersonaForm.bodyType ||
-      personaForm.appearance !== initialPersonaForm.appearance ||
-      clothingText.trim() !== initialClothingText.trim()
-    );
-  }, [
-    editingPersonaId,
-    personaForm.name,
-    personaForm.description,
-    personaForm.bodyType,
-    personaForm.appearance,
-    initialPersonaForm,
-    clothingText,
-    initialClothingText,
-  ]);
+  }
 
   async function savePersona() {
     if (!personaForm.name.trim() || personaSaving) return;
@@ -132,12 +185,14 @@ export function PersonaEditor({
         const updated = await updatePersona(editingPersonaId, updates);
         await onSaved(`"${updated.name}" saved.`);
       } else {
-        const created = await createPersona(personaForm.name.trim());
-        const updated = await updatePersona(created.id, updates);
-        if (wantDefault) {
-          await setDefaultPersona(updated.id);
-        }
-        await onSaved(`"${updated.name}" created.`);
+        const created = await createPersona(personaForm.name.trim(), {
+          description: personaForm.description,
+          bodyType: personaForm.bodyType,
+          appearance: personaForm.appearance,
+          initialClothing: parsedClothing,
+          isDefault: wantDefault,
+        });
+        await onSaved(`"${created.name}" created.`);
       }
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));
@@ -156,7 +211,7 @@ export function PersonaEditor({
               variant="ghost"
               size="sm"
               leftIcon="ArrowLeft"
-              onClick={onCancel}
+              onClick={requestCancel}
               disabled={personaSaving}
             >
               Back to List
@@ -344,9 +399,27 @@ export function PersonaEditor({
               const checked = e.target.checked;
               if (editingPersonaId) {
                 if (checked && onSetDefault) {
+                  const prevWasDefault = editingWasDefault;
+                  const prevFormDefault = personaForm.isDefault;
                   setEditingWasDefault(true);
                   setPersonaForm((f) => ({ ...f, isDefault: true }));
-                  void onSetDefault(editingPersonaId);
+                  void Promise.resolve(onSetDefault(editingPersonaId))
+                    .then((ok) => {
+                      if (ok === false) {
+                        setEditingWasDefault(prevWasDefault);
+                        setPersonaForm((f) => ({
+                          ...f,
+                          isDefault: prevFormDefault,
+                        }));
+                      }
+                    })
+                    .catch(() => {
+                      setEditingWasDefault(prevWasDefault);
+                      setPersonaForm((f) => ({
+                        ...f,
+                        isDefault: prevFormDefault,
+                      }));
+                    });
                 }
               } else {
                 setPersonaForm((f) => ({
@@ -372,7 +445,7 @@ export function PersonaEditor({
             </Button>
             <Button
               variant="secondary"
-              onClick={onCancel}
+              onClick={requestCancel}
               disabled={personaSaving}
             >
               Cancel
@@ -380,6 +453,22 @@ export function PersonaEditor({
           </Stack>
         </Stack>
       </Stack>
+
+      {discardAction ? (
+        <ConfirmModal
+          title="Discard unsaved persona edits?"
+          message="You have unsaved changes to this persona. Leaving now will discard them."
+          confirmLabel="Discard changes"
+          cancelLabel="Keep editing"
+          danger
+          onConfirm={() => {
+            const action = discardAction;
+            setDiscardAction(null);
+            action();
+          }}
+          onCancel={() => setDiscardAction(null)}
+        />
+      ) : null}
     </Card>
   );
 }

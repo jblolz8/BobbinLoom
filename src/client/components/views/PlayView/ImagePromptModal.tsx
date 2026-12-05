@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../../../../engine/imageDefaults";
 import type { ImageApiStyle, ImageInstructionMode } from "../../../../schemas";
 import { formatDuration } from "../../../engine/displayFormat";
+import { parseOptionalSeed } from "../../../engine/editorDrafts";
 import {
   CLIP_CHUNK_TOKENS,
   chunkWarning,
@@ -18,6 +19,7 @@ import {
   StatusMessage,
   Text,
   TextArea,
+  TextInput,
 } from "../../base";
 
 /**
@@ -65,7 +67,12 @@ export type ImagePromptModalProps = {
    *  adds the CLIP chunk estimate — the other dialects have no equivalent
    *  published limit to warn about. */
   apiStyle?: ImageApiStyle;
-  onGenerate: (prompt: string, negativePrompt: string) => void;
+  /** Optional connection-level default seed (shown as placeholder/helper). */
+  defaultSeed?: number;
+  /** Inline error surfaced when Generate or Re-run fails while the modal stays open (`BUG-061`). */
+  error?: string | null;
+  onDismissError?: () => void;
+  onGenerate: (prompt: string, negativePrompt: string, seed?: number) => void;
   onRerun: () => void;
   onClose: () => void;
 };
@@ -84,6 +91,9 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
     promptDurationMs,
     context,
     apiStyle,
+    defaultSeed,
+    error = null,
+    onDismissError,
     onGenerate,
     onRerun,
     onClose,
@@ -91,6 +101,7 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
 
   const [promptDraft, setPromptDraft] = useState(prompt);
   const [negativeDraft, setNegativeDraft] = useState(negativePrompt);
+  const [seedDraft, setSeedDraft] = useState("");
 
   // Adopt a fresh draft (a re-run, or the first preview landing after open)
   // without clobbering keystrokes in between.
@@ -114,8 +125,10 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
   // numbers track edits as they are typed; never blocking, the prompt still
   // generates exactly as written.
   const a1111 = apiStyle === "a1111";
+  const openai = apiStyle === "openai";
   const estimate = a1111 ? estimatePromptChunks(promptDraft) : null;
   const estimateWarning = a1111 ? chunkWarning(promptDraft) : null;
+  const parsedSeed = parseOptionalSeed(seedDraft);
 
   return (
     <Modal
@@ -136,6 +149,7 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
             icon="X"
             label="Close without generating"
             title="Close without generating"
+            disabled={generating}
             onClick={onClose}
           />
         }
@@ -144,6 +158,17 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
       <Modal.Body>
         <Modal.Content>
           <Stack direction="column" align="stretch" gap="md" fullWidth>
+            {error ? (
+              <StatusMessage
+                variant="banner"
+                tone="err"
+                role="alert"
+                onDismiss={onDismissError}
+              >
+                {error}
+              </StatusMessage>
+            ) : null}
+
             {/* Advisory, never blocking: the text below is editable and still
                 Generates. Surfaced here so a refusal or a key-less JSON answer is
                 seen BEFORE the image call is paid for. */}
@@ -225,6 +250,28 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
               }
             />
 
+            <TextInput
+              label="Seed (optional)"
+              value={seedDraft}
+              onChange={(e) => setSeedDraft(e.target.value)}
+              placeholder={
+                defaultSeed !== undefined
+                  ? `Connection default (${defaultSeed})`
+                  : "Random (leave blank)"
+              }
+              disabled={generating}
+              error={parsedSeed.error ?? undefined}
+              helperText={
+                parsedSeed.error
+                  ? undefined
+                  : openai
+                    ? "Ignored by the OpenAI-compatible dialect, which has no seed parameter."
+                    : a1111
+                      ? "Whole integer to pin this render (0 is a valid seed; -1 or blank = random)."
+                      : "Whole integer to pin this render (leave blank for random / connection default)."
+              }
+            />
+
             {caption ? (
               <Text size="xs" tone="muted">
                 Image provider: {caption}
@@ -261,8 +308,10 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
           <Button
             size="sm"
             variant="primary"
-            onClick={() => onGenerate(promptDraft, negativeDraft)}
-            disabled={busy || !promptDraft.trim()}
+            onClick={() =>
+              onGenerate(promptDraft, negativeDraft, parsedSeed.value)
+            }
+            disabled={busy || !promptDraft.trim() || Boolean(parsedSeed.error)}
             isLoading={generating}
             leftIcon={<Icon name="Image" size={13} />}
           >

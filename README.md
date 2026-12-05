@@ -1,6 +1,6 @@
 # BobbinLoom 🧵
 
-A local-first AI-Roleplay Story Engine. Story-first characters with thin runtime state, SillyTavern-compatible lorebooks, OpenAI-compatible providers, and a prompt-module preset system.
+A local-first AI-Roleplay Story Engine. Story-first characters with thin runtime state, SillyTavern-compatible lorebooks, OpenAI-compatible providers, and a **Prompt Preset** & Regex Script system.
 
 ## Run
 
@@ -12,11 +12,18 @@ A local-first AI-Roleplay Story Engine. Story-first characters with thin runtime
 
 ## Documentation
 
+Start with [`docs/index.md`](docs/index.md) for the full feature map, [`docs/GLOSSARY.md`](docs/GLOSSARY.md) for canonical terms, and [`docs/ROADMAP.md`](docs/ROADMAP.md) for planned phases. Key references:
+
+- [`docs/playthroughs.md`](docs/playthroughs.md) — playthrough creation, scenario generation, timelines, and `.blplay.zip` archives
+- [`docs/turns-and-chat.md`](docs/turns-and-chat.md) — turn loop, message actions, Display-Only HTML, debug panel, and context meter
+- [`docs/chapters-and-memory.md`](docs/chapters-and-memory.md) — chapter save points, Event Log curation, Author's Note, and memory retrieval
 - [`docs/character-format.md`](docs/character-format.md) — character sheet, instance, and runtime-state format
 - [`docs/character-library.md`](docs/character-library.md) — Booru-style library, tags/taxonomy, CCv2 import, AI tag suggestion & brainstorming
-- [`docs/prompt-modules.md`](docs/prompt-modules.md) — the prompt-module preset system
-- [`docs/provider-setup.md`](docs/provider-setup.md) — provider connections, API keys, and the provider interface surface
-- [`docs/image-generation.md`](docs/image-generation.md) — image providers and dialects, the generation pipeline, content-addressed storage, and the preset image-prompt config
+- [`docs/lorebooks.md`](docs/lorebooks.md) — SillyTavern-compatible World Info lorebooks
+- [`docs/prompt-architecture.md`](docs/prompt-architecture.md) & [`docs/prompt-modules.md`](docs/prompt-modules.md) — Prompt Presets, Prompt Entries, Engine Markers, macros, and token budgeting
+- [`docs/provider-setup.md`](docs/provider-setup.md) — text/image provider connections, overrides, API keys, and the provider interface surface
+- [`docs/image-generation.md`](docs/image-generation.md) — image providers and dialects, the generation pipeline, storage, and preset image-prompt config
+- [`docs/settings-and-interface.md`](docs/settings-and-interface.md) — settings tabs, Theme Presets, taxonomy, and responsive layout
 
 ### Termux (Android) setup
 

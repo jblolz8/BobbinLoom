@@ -981,7 +981,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     const html = renderToStaticMarkup(createElement(InterfaceSettingsPanel));
 
     expect(html).toContain("base-header base-header--section");
-    expect(html).toContain("Cast, NPCs &amp; Personas");
+    expect(html).toContain("Characters &amp; Personas");
     expect(html).toContain("Playthrough Library");
     expect(html).toContain("Narrow Screens");
     expect(html).toContain("base-separator base-separator--horizontal");

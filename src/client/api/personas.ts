@@ -1,5 +1,10 @@
 import type { ExportFormat } from "../../schemas";
 import { parseApiErrorMessage, request } from "./client";
+import {
+  downloadBlob,
+  parseContentDispositionFilename,
+  sanitizeFilenameSlug,
+} from "../utils/download";
 
 export type Persona = {
   id: string;
@@ -29,13 +34,24 @@ export function getPersona(id: string): Promise<Persona> {
   return request<Persona>(`/api/personas/${id}`);
 }
 
+export type PersonaCreateOptions = Omit<PersonaUpdate, "name"> & {
+  cloneFromId?: string;
+  isDefault?: boolean;
+};
+
 export function createPersona(
   name: string,
-  cloneFromId?: string,
+  cloneFromIdOrOptions?: string | PersonaCreateOptions,
 ): Promise<Persona> {
+  const payload: Record<string, unknown> = { name };
+  if (typeof cloneFromIdOrOptions === "string") {
+    payload.cloneFromId = cloneFromIdOrOptions;
+  } else if (cloneFromIdOrOptions) {
+    Object.assign(payload, cloneFromIdOrOptions);
+  }
   return request<Persona>("/api/personas", {
     method: "POST",
-    body: JSON.stringify({ name, cloneFromId }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -115,28 +131,14 @@ export async function downloadPersonaExport(
   }
   const actualFormat = (res.headers.get("X-Export-Format") ||
     format) as ExportFormat;
-  const disposition = res.headers.get("Content-Disposition") ?? "";
-  const filenameMatch = disposition.match(/filename="([^"]+)"/);
-  const fallbackSlug =
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "persona";
-  const filename =
-    filenameMatch?.[1] ?? `${fallbackSlug}.persona.${actualFormat}`;
+  const fallbackSlug = sanitizeFilenameSlug(name, "persona");
+  const filename = parseContentDispositionFilename(
+    res.headers.get("Content-Disposition"),
+    `${fallbackSlug}.persona.${actualFormat}`,
+  );
 
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  try {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  downloadBlob(blob, filename);
 }
 
 export function importPersonaData(

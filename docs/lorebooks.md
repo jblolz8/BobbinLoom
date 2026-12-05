@@ -21,7 +21,7 @@ data/lorebooks/<id>.json    one file per lorebook
 
 A playthrough references lorebooks **by id** rather than copying them. Editing a lorebook
 therefore affects every playthrough using it, immediately, and the same book can back several
-stories. Which books a playthrough uses is chosen at setup and stored on the playthrough.
+stories. Initial lorebooks are chosen at setup, and you can attach or detach lorebooks mid-story at any time from the **Journal** tab's Live Story Context card (which updates `lorebookIds` and prunes orphaned timing states).
 
 ## Entry fields
 
@@ -34,7 +34,7 @@ stories. Which books a playthrough uses is chosen at setup and stored on the pla
 | `content` | The text inserted into the prompt |
 | `constant` | Always active, regardless of keywords |
 | `order` | Activation and injection priority — lower goes first |
-| `position` | Where the entry lands: `0` before chat (`worldInfoBefore`), `1` after character info (`worldInfoAfter`), `2` or `4` (SillyTavern `@Depth`) spliced into `Chat History` at `depth` (`0..7` preserved via `.passthrough()`) |
+| `position` | Where the entry lands: `0` or `3` before character info (`worldInfoBefore`), `1` or `5`/`6`/`7` after character info (`worldInfoAfter`), `2` or `4` (SillyTavern `@Depth`) spliced into `Chat History` at `depth` (`0..7` preserved via `.passthrough()`) |
 | `depth` | For position `2` / `4`, how far up from the latest message (`0` = after current player input, `1` = before it) to inject |
 | `scanDepth` | How many recent messages to search (overrides the file's default) |
 | `caseSensitive`, `matchWholeWords`, `useRegex` | How the keys are matched |

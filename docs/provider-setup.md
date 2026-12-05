@@ -87,15 +87,11 @@ In **Settings → Provider → Add connection**, provide:
   from the dropdown — it fills the field automatically. The list is also loaded
   automatically when you edit an existing connection or after a successful
   **Test connection**. The field stays free-text if you'd rather type the id.
-- **Temperature / Max Tokens / Context Window** — generation defaults.
+- **Text Source** — optional provider profile (`openai_compatible`, OpenRouter, DeepSeek, etc.) that tailors which optional sampling parameters are shown and sent.
+- **Temperature / Max Tokens / Context Window** — core generation defaults, plus optional sampling controls (`topP`, `topK`, `minP`, `frequencyPenalty`, `presencePenalty`, `repetitionPenalty`, `seed`) when supported by the selected source.
+- **JSON Mode** — controls structured JSON output enforcement (`auto` / `json_object` / `off`). When set to `off`, `assistantPrefill` entries in Prompt Presets are sent as-is without JSON-mode conflict warnings; under `auto`, BobbinLoom requests `response_format: { "type": "json_object" }` and retries once without it if the server rejects that parameter.
 
-Click **Test connection** to verify reachability + auth: BobbinLoom issues a
-`GET <baseUrl>/models` request and reports success/failure and latency. This is a
-lightweight check that does **not** spend a generation turn.
-
-JSON output is handled automatically: every generation request asks the model for
-JSON (`response_format`), and if the server rejects that parameter, BobbinLoom
-retries the request once without it — no configuration needed.
+Click **Test connection** to verify reachability + auth (`GET <baseUrl>/models` with latency, without spending a generation turn), or **Test response** (`POST /api/settings/providers/test-response`) to run a short live completion probe against the selected model.
 
 Press **Save** to store it, then **Activate** to make it the active connection.
 
@@ -253,8 +249,8 @@ process**, not from the browser, so the WebUI never sees a cross-origin request 
 port or a bad key surfaces there before anything is generated.
 
 **The WebUI keeps its own copy of every image.** BobbinLoom stores the bytes it receives,
-content-addressed, under `data/images/` — and it deliberately does **not** send
-`do_not_save_samples`, so one render leaves a file in both `data/images/` and the WebUI's own
+content-addressed, under `data/playthroughs/<id>/images/` (with legacy read fallback to `data/images/`) — and it deliberately does **not** send
+`do_not_save_samples`, so one render leaves a file in both BobbinLoom's playthrough folder and the WebUI's own
 output folder. Removing an image from a message (or the orphan sweep) only ever touches
 BobbinLoom's copy; delete freely on either side.
 
@@ -336,9 +332,9 @@ The provider asks the model to return JSON:
   "narrative": "Story text shown to the user.",
   "choices": ["Optional choice"],
   "statePatch": {
-    "flagsAdd": [],
-    "inventoryAdd": [],
-    "questUpdate": []
+    "worldStateAdd": [],
+    "playerFlagsAdd": [],
+    "inventoryAdd": []
   }
 }
 ```
@@ -371,7 +367,7 @@ opening `generateTurn` run on the Text Provider field's choice (see
 | `suggestCharacterTags` | **AI tag suggestion** in the character library (`POST /api/characters/suggest-tags`) |
 | `suggestPlaythroughTags` | **AI story tag suggestion** on playthrough cards and Scene Overview (`POST /api/playthroughs/:id/suggest-tags`) |
 | `brainstormCharacter` | **AI brainstorming assistant** for character cards (`POST /api/characters/brainstorm`) |
-| `generateNewCharacter` | **New character generation** (simple NPC or detailed sheet) in the Character Manager (`POST /api/playthroughs/:id/characters/generate`) |
+| `generateNewCharacter` | **New character generation** (Simple Character or Detailed Character) in the Character Manager (`POST /api/playthroughs/:id/characters/generate`) |
 
 Per-workflow connection overrides live in **Settings → Providers → Provider Overrides** (`ProviderOverridesPanel`): **New Story Setup** (`generationTextProviderId`), **Close Chapter & Summary** (`chapterTextProviderId`), **Character Creator & NPCs** (`characterTextProviderId`), **AI Brainstorm Assistant** (`brainstorm.textProviderId`), **AI Tagging (Playthroughs & Characters)** (`tagTextProviderId`), **Memory Embeddings** (`embeddingTextProviderId`, defaulting to **Disabled — Keyword Only**), and **Image Prompt Writer** (per image connection). Both brainstorm and tag-suggestion routes also accept a per-request `providerId` override before falling back to their configured override slot or the active connection.
 
@@ -412,5 +408,4 @@ library card is reused as the lead rather than cloned.
 - no image inputs (vision input; image *generation* is an output feature — see
   [`image-generation.md`](image-generation.md))
 - one active connection per kind — one text, one image. A **new playthrough** can be
-  generated with any text connection; choosing a connection per *playthrough*, for the turns
-  after its opening, is still a future feature
+  generated with any text connection; optional per-playthrough provider & Prompt Preset bindings are planned for **Phase 9** (see [`ROADMAP.md`](ROADMAP.md))

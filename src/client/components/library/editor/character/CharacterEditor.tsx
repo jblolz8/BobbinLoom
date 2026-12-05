@@ -26,6 +26,7 @@ import {
   sortTags,
   type TagTaxonomyConfig,
 } from "../../../../../engine/tagTaxonomy";
+import type { EditorStatus } from "../../../../engine/editorDrafts";
 import {
   Badge,
   Button,
@@ -281,9 +282,15 @@ export function CharacterEditor({
     template ? templateToCharacterForm(template) : blankCharacterForm(),
   );
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<string | null>(initialStatus);
+  const [status, setStatus] = useState<EditorStatus | null>(() =>
+    initialStatus ? { text: initialStatus, isError: false } : null,
+  );
   const [viewTab, setViewTab] = useState<"bl" | "original" | "both">("bl");
   const [discardConfirm, setDiscardConfirm] = useState<boolean>(false);
+  /** Captures a newly created ID before `commitSession`/`onSaved` finishes so a
+   *  retry after a secondary error updates the existing card instead of minting
+   *  a duplicate stub (`BUG-062`). */
+  const createdIdRef = useRef<string | null>(null);
 
   // Sync form when an external conversion or reformat updates the same character template.
   // Preserves any unrelated dirty draft fields (`form[k] !== initialForm[k]`) when updating content.
@@ -334,13 +341,21 @@ export function CharacterEditor({
         setForm(next);
         setInitialForm(next);
         setViewTab("bl");
-        setStatus(initialStatus);
+        createdIdRef.current = null;
+        // Preserve the post-create confirmation banner when transitioning
+        // directly from `"new"` -> `savedId` (`BUG-062`).
+        if (prevId !== "new") {
+          setStatus(
+            initialStatus ? { text: initialStatus, isError: false } : null,
+          );
+        }
       }
     } else {
       const blank = blankCharacterForm();
       setForm(blank);
       setInitialForm(blank);
       setViewTab("bl");
+      createdIdRef.current = null;
       setStatus(null);
     }
   }, [template, initialStatus]);
@@ -470,10 +485,11 @@ export function CharacterEditor({
       const canonicalTags = sortTags(form.tags, taxonomyConfig);
       const update = characterFormToUpdate({ ...form, tags: canonicalTags });
       const effectiveLabel = update.title || form.name.trim();
+      const effectiveTargetId = editingId ?? createdIdRef.current;
       let savedId: string;
-      if (editingId) {
+      if (effectiveTargetId) {
         await updateCharacter(
-          editingId,
+          effectiveTargetId,
           editingIsCcv2
             ? {
                 name: update.name,
@@ -483,12 +499,14 @@ export function CharacterEditor({
               }
             : update,
         );
-        savedId = editingId;
+        savedId = effectiveTargetId;
         await commitSession(savedId);
-        setStatus(`"${effectiveLabel}" saved successfully.`);
+        setStatus({
+          text: `"${effectiveLabel}" saved successfully.`,
+          isError: false,
+        });
       } else {
-        const created = await createCharacter(form.name, update.title);
-        await updateCharacter(created.id, {
+        const created = await createCharacter(form.name.trim(), {
           title: update.title,
           creator: update.creator,
           cardVersion: update.cardVersion,
@@ -496,10 +514,14 @@ export function CharacterEditor({
           creatorNotes: form.creatorNotes,
           tags: canonicalTags,
         });
+        createdIdRef.current = created.id;
         savedId = created.id;
         // Await brainstorm session commit BEFORE onSaved updates editingId, avoiding GET/PUT wipe race.
         await commitSession(created.id);
-        setStatus(`"${effectiveLabel}" created and saved successfully.`);
+        setStatus({
+          text: `"${effectiveLabel}" created and saved successfully.`,
+          isError: false,
+        });
       }
       const nextForm = {
         ...form,
@@ -508,11 +530,14 @@ export function CharacterEditor({
         cardVersion: update.cardVersion ?? "",
         tags: canonicalTags,
       };
+      await onSaved(savedId);
       setForm(nextForm);
       setInitialForm(nextForm);
-      await onSaved(savedId);
     } catch (e) {
-      setStatus(e instanceof Error ? e.message : String(e));
+      setStatus({
+        text: e instanceof Error ? e.message : String(e),
+        isError: true,
+      });
     } finally {
       setSaving(false);
     }
@@ -528,12 +553,6 @@ export function CharacterEditor({
     template?.ccv2Tags ??
     (template?.format === "ccv2" ? (template.tags ?? []) : []) ??
     [];
-
-  const isStatusError = Boolean(
-    status &&
-      (status.toLowerCase().includes("error") ||
-        status.toLowerCase().includes("fail")),
-  );
 
   const aiTagsButton = !editingIsCcv2 ? (
     <Button
@@ -574,12 +593,12 @@ export function CharacterEditor({
           badge={
             status ? (
               <Badge
-                variant={isStatusError ? "danger" : "success"}
+                variant={status.isError ? "danger" : "success"}
                 size="xs"
                 pill
-                leftIcon={isStatusError ? "AlertCircle" : "Check"}
+                leftIcon={status.isError ? "AlertCircle" : "Check"}
               >
-                {status}
+                {status.text}
               </Badge>
             ) : undefined
           }

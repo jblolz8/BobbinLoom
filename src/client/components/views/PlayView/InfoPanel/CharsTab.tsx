@@ -904,14 +904,14 @@ export function CharsTab({
               checked={reviewFleshOut}
               onChange={(e) => setReviewFleshOut(e.target.checked)}
               title="Review fleshed-out sheet before committing"
-              description="Inspect, edit, or re-roll the generated character sheet in a modal before promoting the Simple NPC."
+              description="Inspect, edit, or re-roll the generated character sheet in a modal before promoting the Simple Character."
             />
 
             <CheckboxRow
               checked={autoPortraitOnFleshOut}
               onChange={(e) => setAutoPortraitOnFleshOut(e.target.checked)}
               title="Auto-generate portrait on flesh out"
-              description="Automatically start background portrait generation as soon as a Simple NPC is fleshed out into a Detailed Character."
+              description="Automatically start background portrait generation as soon as a Simple Character is fleshed out into a Detailed Character."
             />
           </Stack>
         </Accordion>
@@ -1028,34 +1028,46 @@ export function CharsTab({
         )}
       </Accordion>
 
-      {editingChar && editingChar.templateId ? (
-        <DetailedCharacterEditor
-          character={editingChar}
-          playthrough={playthrough}
-          inLibrary={library.some((t) => t.id === editingChar.templateId)}
-          originalSheet={
-            library.find((t) => t.id === editingChar.templateId)?.content ??
-            null
-          }
-          initialMode="view"
-          inScene={activeCharIds.has(editingChar.id)}
-          imagePromptPreview={imagePromptPreview}
-          onPlaythroughChange={onPlaythroughChange}
-          onSave={(payload) => handleEditSave(payload)}
-          onSaveToLibrary={(mode, overwritePortrait) =>
-            handleEditorSaveToLibrary(mode, overwritePortrait)
-          }
-          onClose={() => setEditingChar(null)}
-        />
-      ) : editingChar ? (
-        <SimpleCharacterEditor
-          character={editingChar}
-          inScene={activeCharIds.has(editingChar.id)}
-          onSave={(payload) => handleEditSave(payload)}
-          onFleshOut={() => void handleFleshOut(editingChar.id)}
-          onClose={() => setEditingChar(null)}
-        />
-      ) : null}
+      {(() => {
+        const liveEditingChar = editingChar
+          ? (playthrough.characters.find((c) => c.id === editingChar.id) ??
+            editingChar)
+          : null;
+        if (!liveEditingChar) return null;
+        if (liveEditingChar.templateId) {
+          return (
+            <DetailedCharacterEditor
+              character={liveEditingChar}
+              playthrough={playthrough}
+              inLibrary={library.some(
+                (t) => t.id === liveEditingChar.templateId,
+              )}
+              originalSheet={
+                library.find((t) => t.id === liveEditingChar.templateId)
+                  ?.content ?? null
+              }
+              initialMode="view"
+              inScene={activeCharIds.has(liveEditingChar.id)}
+              imagePromptPreview={imagePromptPreview}
+              onPlaythroughChange={onPlaythroughChange}
+              onSave={(payload) => handleEditSave(payload)}
+              onSaveToLibrary={(mode, overwritePortrait) =>
+                handleEditorSaveToLibrary(mode, overwritePortrait)
+              }
+              onClose={() => setEditingChar(null)}
+            />
+          );
+        }
+        return (
+          <SimpleCharacterEditor
+            character={liveEditingChar}
+            inScene={activeCharIds.has(liveEditingChar.id)}
+            onSave={(payload) => handleEditSave(payload)}
+            onFleshOut={() => void handleFleshOut(liveEditingChar.id)}
+            onClose={() => setEditingChar(null)}
+          />
+        );
+      })()}
 
       {portraitModalChar ? (
         <CharacterPortraitModal
@@ -1253,7 +1265,7 @@ export function CharsTab({
                   <Stack direction="row" align="center" gap="xs">
                     <Icon name="User" size={14} />
                     <Text size="xs" weight="semibold">
-                      Simple NPC
+                      Simple Character
                     </Text>
                   </Stack>
                   <Text size="xs" tone="muted" leading="snug">
@@ -1411,7 +1423,7 @@ export function SimpleCharacterCard(props: {
               title="Basic story character. Click 'Flesh Out' to generate full lore & sheet."
               leftIcon="Sparkles"
             >
-              Simple NPC
+              Simple Character
             </Badge>
           </Stack>
         </Stack>
@@ -2045,7 +2057,7 @@ export function CharacterCard(props: {
               isLoading={isRevertingToSimple}
               disabled={isRevertingToSimple}
               onClick={onRevertToSimple}
-              title="Revert this character back to a Simple NPC (available during the turn it was fleshed out)"
+              title="Revert this character back to a Simple Character (available during the turn it was fleshed out)"
             >
               Revert to Simple
             </Button>

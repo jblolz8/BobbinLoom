@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../../../engine/imageDefaults";
 import {
+  buildExportablePromptPreset,
   cloneCharacterFormat,
   formatEqual,
   imageEqual,
@@ -13,6 +14,7 @@ import {
   resolveImageSettings,
   type PromptEntryFilter,
 } from "../../../engine/promptEditorState";
+import { downloadJson } from "../../utils/download";
 import {
   isEngineMarker,
   isNonDeletableMarker,
@@ -564,6 +566,20 @@ export function PromptEditorPanel({
     }
   }
 
+  function handleExportPreset() {
+    if (!configRef.current || saving) return;
+    const { filename, preset } = buildExportablePromptPreset(
+      activePreset,
+      configRef.current,
+    );
+    downloadJson(filename, preset);
+    reportStatus(
+      dirty
+        ? `Exported "${preset.name}" with current Working Prompt Config edits (${filename}).`
+        : `Exported "${preset.name}" (${filename}).`,
+    );
+  }
+
   function renamePreset() {
     if (activePresetReadonly || saving) return;
     setDialog({ kind: "renamePreset", value: activePresetName });
@@ -1113,9 +1129,23 @@ export function PromptEditorPanel({
                   leftIcon="Upload"
                   onClick={() => importFileRef.current?.click()}
                   disabled={saving}
-                  title="Import a SillyTavern Chat Completion preset JSON file"
+                  title="Import a BobbinLoom Prompt Preset or SillyTavern Chat Completion JSON file"
                 >
-                  Import ST Preset
+                  Import Preset
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  leftIcon="Download"
+                  onClick={handleExportPreset}
+                  disabled={saving}
+                  title={
+                    dirty
+                      ? "Export the current Working Prompt Config (including unsaved edits) as a Prompt Preset JSON file"
+                      : "Export this Prompt Preset as a JSON file"
+                  }
+                >
+                  Export
                 </Button>
                 <Button
                   size="xs"

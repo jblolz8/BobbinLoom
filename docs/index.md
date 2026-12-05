@@ -71,7 +71,7 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 
 **Prompting**
 - [Prompt architecture](prompt-architecture.md) — the message array, the token budget, memory selection
-- [Prompt modules](prompt-modules.md) — preset-owned modules, the shipped presets, the sheet format
+- [Prompt modules](prompt-modules.md) — Prompt Presets, Prompt Entries, Engine Markers, macros, and the sheet format
 - Context meter — see [Prompt architecture](prompt-architecture.md#measuring-estimate-vs-measured)
 
 **Providers**

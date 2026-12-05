@@ -15,7 +15,22 @@ import {
 } from "../store";
 import { transcodeToWebp } from "../imageTranscode";
 import { exportPersonaPackage, importPersonaPackage } from "../personaCards";
-import { ExportFormatSchema } from "../../schemas";
+import { ClothingItemSchema, ExportFormatSchema } from "../../schemas";
+import { parseRouteBody } from "./helpers";
+
+const UpdatePersonaBody = z.object({
+  name: z.string().trim().min(1).optional(),
+  description: z.string().optional(),
+  bodyType: z.string().optional(),
+  appearance: z.string().optional(),
+  initialClothing: z.array(ClothingItemSchema).optional(),
+});
+
+const CreatePersonaBody = UpdatePersonaBody.extend({
+  name: z.string().trim().min(1),
+  cloneFromId: z.string().optional(),
+  isDefault: z.boolean().optional(),
+});
 
 export type PersonaRoutesOptions = FastifyPluginOptions & {
   personasDir?: string;
@@ -39,36 +54,27 @@ export const personaRoutes: FastifyPluginAsync<PersonaRoutesOptions> = async (
   });
 
   app.post("/api/personas", async (request, reply) => {
-    const body = z
-      .object({ name: z.string().min(1), cloneFromId: z.string().optional() })
-      .parse(request.body ?? {});
-    const persona = createPersonaRecord(
-      body.name,
-      body.cloneFromId,
-      personasDir,
+    const body = parseRouteBody(
+      CreatePersonaBody,
+      request.body ?? {},
+      reply,
+      "persona create request",
     );
+    if (!body) return;
+    const { name, cloneFromId, ...initial } = body;
+    const persona = createPersonaRecord(name, cloneFromId, personasDir, initial);
     return reply.code(201).send(persona);
   });
 
   app.put("/api/personas/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = z
-      .object({
-        name: z.string().min(1).optional(),
-        description: z.string().optional(),
-        bodyType: z.string().optional(),
-        appearance: z.string().optional(),
-        initialClothing: z
-          .array(
-            z.object({
-              slot: z.string(),
-              name: z.string(),
-              state: z.string().optional(),
-            }),
-          )
-          .optional(),
-      })
-      .parse(request.body ?? {});
+    const body = parseRouteBody(
+      UpdatePersonaBody,
+      request.body ?? {},
+      reply,
+      "persona update request",
+    );
+    if (!body) return;
 
     const updated = updatePersonaRecord(params.id, body, personasDir);
     if (!updated) return reply.code(404).send({ error: "Persona not found" });
@@ -97,9 +103,13 @@ export const personaRoutes: FastifyPluginAsync<PersonaRoutesOptions> = async (
   // Serve persona avatar (portrait / profile)
   app.get("/api/personas/:id/avatar", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const query = z
-      .object({ type: z.enum(["portrait", "profile"]).optional() })
-      .parse(request.query ?? {});
+    const query = parseRouteBody(
+      z.object({ type: z.enum(["portrait", "profile"]).optional() }),
+      request.query ?? {},
+      reply,
+      "persona avatar query",
+    );
+    if (!query) return;
     const file = getPersonaAvatarPath(
       params.id,
       query.type ?? "portrait",
@@ -128,7 +138,13 @@ export const personaRoutes: FastifyPluginAsync<PersonaRoutesOptions> = async (
     { bodyLimit: 10 * 1024 * 1024 },
     async (request, reply) => {
       const params = z.object({ id: z.string() }).parse(request.params);
-      const body = UploadAvatarBody.parse(request.body ?? {});
+      const body = parseRouteBody(
+        UploadAvatarBody,
+        request.body ?? {},
+        reply,
+        "persona avatar upload",
+      );
+      if (!body) return;
       const bytes = Buffer.from(body.dataBase64, "base64");
       const rawExt = body.fileName?.split(".").pop() || "png";
       const transcoded = await transcodeToWebp(bytes, rawExt);
@@ -164,9 +180,13 @@ export const personaRoutes: FastifyPluginAsync<PersonaRoutesOptions> = async (
   // Export persona in .webp, .png, or .json format
   app.get("/api/personas/:id/export", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const query = z
-      .object({ format: ExportFormatSchema.optional() })
-      .parse(request.query ?? {});
+    const query = parseRouteBody(
+      z.object({ format: ExportFormatSchema.optional() }),
+      request.query ?? {},
+      reply,
+      "persona export query",
+    );
+    if (!query) return;
     const requestedFormat = query.format ?? "webp";
     const exported = await exportPersonaPackage(
       params.id,
@@ -194,7 +214,13 @@ export const personaRoutes: FastifyPluginAsync<PersonaRoutesOptions> = async (
     "/api/personas/import",
     { bodyLimit: 15 * 1024 * 1024 },
     async (request, reply) => {
-      const body = ImportPersonaBody.parse(request.body ?? {});
+      const body = parseRouteBody(
+        ImportPersonaBody,
+        request.body ?? {},
+        reply,
+        "persona import request",
+      );
+      if (!body) return;
       const bytes = Buffer.from(body.dataBase64, "base64");
       try {
         const record = await importPersonaPackage(bytes, personasDir);

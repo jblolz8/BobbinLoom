@@ -17,6 +17,7 @@ import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
   loadAppSettings,
+  parseRouteBody,
   providerManager as defaultProviderManager,
   settingsDir as defaultSettingsDir,
 } from "./helpers";
@@ -72,7 +73,13 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
   const providerManager = options.manager ?? defaultProviderManager;
 
   app.post("/api/turn", async (request, reply) => {
-    const body = TurnBody.parse(request.body);
+    const body = parseRouteBody(
+      TurnBody,
+      request.body ?? {},
+      reply,
+      "turn request",
+    );
+    if (!body) return;
     const playthrough = getPlaythroughRecord(dataDir, body.playthroughId);
 
     if (!playthrough)
@@ -125,7 +132,13 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
 
   app.post("/api/playthroughs/:id/retry", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = RetryBody.parse(request.body);
+    const body = parseRouteBody(
+      RetryBody,
+      request.body ?? {},
+      reply,
+      "retry request",
+    );
+    if (!body) return;
     const controller = abortOnClientDisconnect(reply);
 
     const result = await retryAssistantTurn(
@@ -170,7 +183,13 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       const params = z
         .object({ id: z.string(), messageId: z.string() })
         .parse(request.params);
-      const body = EditMessageBody.parse(request.body);
+      const body = parseRouteBody(
+        EditMessageBody,
+        request.body ?? {},
+        reply,
+        "message edit request",
+      );
+      if (!body) return;
 
       const result = editChatMessage(
         dataDir,
@@ -187,7 +206,13 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
 
   app.post("/api/playthroughs/:id/truncate", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = TruncateBody.parse(request.body);
+    const body = parseRouteBody(
+      TruncateBody,
+      request.body ?? {},
+      reply,
+      "truncate request",
+    );
+    if (!body) return;
 
     const result = truncateChat(dataDir, params.id, body.messageId);
 
@@ -200,17 +225,15 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
    *  provider to resolve and no partial failure to clean up: the state comes back whole. */
   app.post("/api/playthroughs/:id/revert", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const parsedBody = RevertBody.safeParse(request.body ?? {});
-    if (!parsedBody.success) {
-      const reasons = parsedBody.error.issues
-        .map((issue) => issue.message)
-        .join("; ");
-      return reply
-        .code(400)
-        .send({ error: `Invalid revert request: ${reasons}` });
-    }
+    const body = parseRouteBody(
+      RevertBody,
+      request.body ?? {},
+      reply,
+      "revert request",
+    );
+    if (!body) return;
 
-    const { kind, id } = parsedBody.data.anchor;
+    const { kind, id } = body.anchor;
     // The wire shape is one generic `id`; the engine's anchor is two distinct fields, so the
     // discriminator is mapped here and nowhere else.
     const anchor: RevertAnchor =

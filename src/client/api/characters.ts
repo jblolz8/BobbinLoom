@@ -5,6 +5,11 @@ import type {
   Playthrough,
 } from "../../schemas";
 import { ApiError, parseApiErrorMessage, request } from "./client";
+import {
+  downloadBlob,
+  parseContentDispositionFilename,
+  sanitizeFilenameSlug,
+} from "../utils/download";
 import type { BrainstormSession } from "../../engine/brainstorm";
 
 export type CharacterTemplateUpdate = Partial<
@@ -94,10 +99,21 @@ export function clearBrainstormSession(
   });
 }
 
-export function createCharacter(name: string, title?: string): Promise<CharacterTemplate> {
+export type CharacterCreateOptions = Omit<CharacterTemplateUpdate, "name">;
+
+export function createCharacter(
+  name: string,
+  titleOrOptions?: string | CharacterCreateOptions,
+): Promise<CharacterTemplate> {
+  const payload: Record<string, unknown> = { name };
+  if (typeof titleOrOptions === "string") {
+    if (titleOrOptions.trim()) payload.title = titleOrOptions.trim();
+  } else if (titleOrOptions) {
+    Object.assign(payload, titleOrOptions);
+  }
   return request<CharacterTemplate>("/api/characters", {
     method: "POST",
-    body: JSON.stringify({ name, ...(title?.trim() ? { title: title.trim() } : {}) }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -150,25 +166,14 @@ export async function downloadCharacterExport(
   }
   const actualFormat = (res.headers.get("X-Export-Format") ||
     options.format) as "webp" | "png" | "json";
-  const disposition = res.headers.get("Content-Disposition") ?? "";
-  const filenameMatch = disposition.match(/filename="([^"]+)"/);
-  const fallbackSlug =
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "character";
-  const filename =
-    filenameMatch?.[1] ?? `${fallbackSlug}.chara.${actualFormat}`;
+  const fallbackSlug = sanitizeFilenameSlug(name, "character");
+  const filename = parseContentDispositionFilename(
+    res.headers.get("Content-Disposition"),
+    `${fallbackSlug}.chara.${actualFormat}`,
+  );
 
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadBlob(blob, filename);
   return actualFormat;
 }
 

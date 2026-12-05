@@ -16,9 +16,9 @@ Three tracks, by weight:
 
 | Track | Shape | Where it lives | Prompt treatment |
 |---|---|---|---|
-| **Main cast** | `CharacterTemplate` (static sheet) + `CharacterInstance` (runtime state) | Playthrough (templates also mirrored in the library `data/characters/<slug>/<slug>.json`, with older versions as `<slug>.v<N>.json`) | Full sheet when **present**, one-line when **absent** |
+| **Detailed Character** | `CharacterTemplate` (static sheet) + `CharacterInstance` (runtime state) | Playthrough (templates also mirrored in the library `data/characters/<slug>/<slug>.json`, with older versions as `<slug>.v<N>.json`) | Full sheet when **Active (In-Scene)**, one-line when **Off-Screen (Absent)** |
 | **Player** | `PlayerCharacter` (flat, no template/instance split) | Playthrough | Always full |
-| **Background NPCs** | `SimpleNPC` (one-liners) | Playthrough | One line each, always visible |
+| **Simple Character** | Lightweight `CharacterInstance` (no template sheet) | Playthrough | Compact profile when **Active (In-Scene)**, one-line when **Off-Screen (Absent)** |
 
 ---
 
@@ -140,7 +140,7 @@ A cast character is **present** iff their id is in `playthrough.activeCharacters
 - Off-screen evolution is **model-driven**: the system prompt permits the model to evolve absent characters' mood/conditions/flags via patches; no engine timers.
 - **The sheet's growth is legible in the Info panel.** Info → Chars → **Full Sheet** shows each section with the turn that last changed it, read back out of that turn's `patchInfo.applied` (`section item replaced: Mika → [Personality] …`) — nothing is stored a second time, so a reverted story takes its marks with it. Each section is also marked against the library card the character came from (`changed`/`new since the library`), with a two-pane comparison and a per-section **Restore the original**. A section the log doesn't mention simply carries no mark: an unparsed line never becomes a claim.
 - **A revert takes the sheets with it.** A turn snapshot holds `characterTemplates`, and a delete-and-rewind restores the snapshot of the first assistant message in the deleted block — so a sheet the story (or a hand edit) grew after that point goes back, and the confirm dialog says which characters it takes back (`N character sheets rewound to this point — Mika`), which ones were added after the point and therefore *go* (`added after this point, sheet and all`), and which come back. Those three are separate facts on purpose: a sheet that did not exist at the restore point does not "rewind". With no snapshot at the anchor (`approximate`) nothing is claimed about the sheets at all, and the dialog says the sheets stay as they are.
-- Background NPCs render one line each; stale ones (never named in a chapter's messages or memory events, never active in a scene) are pruned at chapter close with a visible "faded from the story" note. Simple background characters can be edited via the dedicated Simple Character Editor modal, or promoted to main cast with full format sheets via **Flesh Out** (or the `npcPromote` patch).
+- Simple Characters render compactly; stale ones (never named in a chapter's messages or memory events, never active in a scene) are pruned at chapter close with a visible "faded from the story" note. Simple Characters can be edited via the dedicated Simple Character Editor modal, or promoted into **Detailed Characters** with full format sheets via **Flesh Out** (or the `characterFleshOut` patch).
 
 ## 5. Memory model
 
@@ -159,14 +159,11 @@ library records keep the macros verbatim.
 
 | Macro | Resolves to | Where it resolves |
 |---|---|---|
-| `{{char}}` | the name of the character whose sheet this is | a character's sheet, that character's memory line, their absent one-liner |
-| `{{user}}` | the playthrough's player name | everything in the row above, plus turn prompt modules, lorebook entries, the player's own fields, and the image cast block |
-| `{{playthroughTags}}` | the playthrough's assigned tags sorted by category (e.g. `theme: dark romance, setting: modern day, and trope: femdom`), or `"determined by the scenario and story so far"` when untagged | turn prompt modules |
+| `{{char}}` | The owning character's name inside per-character surfaces, or the active cast names in turn-level prompts | Character sheets, character memory lines, off-screen one-liners, **Turn Prompt Entries**, and **Author's Note** |
+| `{{user}}` | The playthrough's player name | Everything above, plus lorebook entries, the player's own fields, and the image cast block |
+| `{{playthroughTags}}` | The playthrough's assigned tags sorted by category (e.g. `theme: dark romance, setting: modern day, and trope: femdom`), or `"determined by the scenario and story so far"` when untagged | Turn Prompt Entries |
 
-`{{char}}` is deliberately left **literal** wherever no single character owns the text — turn
-prompt modules, a lorebook entry, the player's block, an image frame, or the NPC-promotion
-context. Guessing an owner there would substitute a wrong name, so those surfaces never resolve
-`{{char}}`.
+`{{char}}` stays **literal** on surfaces where no single character or turn cast applies — such as lorebook entries, the player's own block, image frames, or character-flesh-out prompts. For the full sequential macro bus supported in Turn Prompt Entries and Author's Note (`{{group}}`, `{{description}}`, `{{persona}}`, `{{scenario}}`, `{{setvar}}`/`{{getvar}}`, `{{random}}`, `{{roll}}`), see [Prompt modules](prompt-modules.md#template-macros-).
 
 Expansion is case-insensitive and tolerates spaces inside the braces (`{{ user }}`). The sheet
 format's own rules tell the model to keep both macros exactly as written rather than resolving

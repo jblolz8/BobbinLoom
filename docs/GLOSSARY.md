@@ -15,7 +15,7 @@ A named, saved template containing turn prompt entries, marker order, character-
 _Avoid_: bare "preset" (ambiguous with Theme Preset and Style Preset)
 
 **Working Prompt Config**:
-The single live global copy of a Prompt Preset that every playthrough reads at generation time; edits apply immediately even before saving back to a named Prompt Preset.
+The single live global copy of a Prompt Preset that playthroughs read by default at generation time (and the fallback whenever an optional per-playthrough Prompt Preset override is unset or deleted); edits apply immediately even before saving back to a named Prompt Preset.
 _Avoid_: global preset, "Prompt Preset" on the live editor header
 
 **Prompt Entry**:

@@ -6,7 +6,7 @@ order: 50
 
 # World state
 
-The engine keeps the world as data: quests, items, flags, and the cast's own
+The engine keeps the world as data: world states, items, flags, conditions, and the cast's own
 tracked state. The model proposes changes to it every turn, and every change goes through the
 same patch pipeline — the engine applies what it can, records what it refused, and shows both
 to you in the chat's debug panel.
@@ -89,11 +89,11 @@ and a brief description, enough to populate a scene without a full sheet.
 - **Fleshing out**: The **Flesh Out** button uses an AI model to draft a complete character sheet from their description and story context. The specific connection used is managed in the **Character Manager** toolbar at the top of the Chars tab, defaulting to your active text connection.
 - **Story Context Scope**: You can customize how much story context the Character Manager receives when fleshing out or generating characters:
   - **Current Chapter (All)** (default): Includes complete dialogue, actions, and events from the active chapter.
-  - **Timeline Highlights**: Feeds key milestone summaries from the story timeline.
+  - **Event Log**: Feeds key milestone summaries from the story's Event Log.
   - **Recent Messages**: Uses the last *N* messages of dialogue (user-configurable count, default 8).
 - **Manual Generation**: The **Generate Character** button in the Character Manager toolbar allows you to prompt the AI to invent a brand-new character on the fly:
   - Specify an optional concept or role (e.g. *"A suspicious dockmaster named Orson who recognizes the player"*), or leave it empty to invent someone contextually grounded.
-  - Choose between creating a full **Detailed Character** (complete format sheet, personality, and clothing) or a **Simple NPC** note card.
+  - Choose between creating a full **Detailed Character** (complete format sheet, personality, and clothing) or a **Simple Character** note card.
   - Option to place them in the active scene immediately.
 
 A promoted or newly generated character gets a sheet local to the playthrough. Nothing is written to your character

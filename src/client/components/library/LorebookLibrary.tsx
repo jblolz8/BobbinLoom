@@ -28,6 +28,7 @@ import {
   saveLorebook,
 } from "../../api";
 import { LorebookEditor } from "./editor";
+import { downloadJson } from "../../utils/download";
 
 export type LorebookLibraryVariant = "page" | "dialog";
 export type LorebookSortBy = "name" | "entryCount";
@@ -55,15 +56,9 @@ const LOREBOOK_SORT_OPTIONS: SortSelectOption<LorebookSortBy>[] = [
 ];
 
 export function downloadLorebookJson(lorebook: LorebookFile): void {
-  const blob = new Blob([JSON.stringify(lorebook, null, 2)], {
-    type: "application/json",
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${lorebook.name.replace(/[^a-zA-Z0-9_\- ]/g, "_") || "lorebook"}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const safeName =
+    lorebook.name.replace(/[^a-zA-Z0-9_\- ]/g, "_") || "lorebook";
+  downloadJson(`${safeName}.json`, lorebook);
 }
 
 export function LorebookLibrary(props: LorebookLibraryProps) {

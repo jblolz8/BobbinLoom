@@ -11,6 +11,11 @@ import type {
 } from "../../schemas";
 import type { RevertRequestAnchor } from "../../engine/chapterRevert";
 import { parseApiErrorMessage, request } from "./client";
+import {
+  downloadBlob,
+  parseContentDispositionFilename,
+  sanitizeFilenameSlug,
+} from "../utils/download";
 
 export type TokenBreakdown = {
   modules: number;
@@ -732,28 +737,16 @@ export async function downloadPlaythroughExport(
     );
   }
 
-  const disposition = res.headers.get("Content-Disposition") ?? "";
-  const filenameMatch = disposition.match(/filename="([^"]+)"/);
-  const fallbackSlug =
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "playthrough";
-  const filename =
-    filenameMatch?.[1] ??
-    (options?.includeTimelines
+  const fallbackSlug = sanitizeFilenameSlug(name, "playthrough");
+  const filename = parseContentDispositionFilename(
+    res.headers.get("Content-Disposition"),
+    options?.includeTimelines
       ? `${fallbackSlug}.timelines.blplay.zip`
-      : `${fallbackSlug}.blplay.zip`);
+      : `${fallbackSlug}.blplay.zip`,
+  );
 
   const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadBlob(blob, filename);
 }
 
 /**

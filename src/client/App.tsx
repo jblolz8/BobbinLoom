@@ -377,6 +377,7 @@ export default function App() {
         <PlayView
           playthrough={playthroughHook.playthrough!}
           setPlaythrough={playthroughHook.setPlaythrough}
+          resetTurnState={playthroughHook.resetTurnState}
           onGoHome={() => setView("home")}
           onOpenSetup={openSetup}
           choicesEnabled={playthroughHook.choicesEnabled}
@@ -424,6 +425,7 @@ export default function App() {
           branchTarget={playthroughHook.branchTarget}
           setBranchTarget={playthroughHook.setBranchTarget}
           canContinue={playthroughHook.canContinue}
+          continueTooltip={playthroughHook.continueTooltip}
           actionLoading={playthroughHook.actionLoading}
           resummarizingChapterId={playthroughHook.resummarizingChapterId}
           viewingChapterId={playthroughHook.viewingChapterId}
@@ -442,6 +444,8 @@ export default function App() {
           imageGeneratingStartedAt={playthroughHook.imageGeneratingStartedAt}
           imageProgress={playthroughHook.imageProgress}
           imagePromptRequest={playthroughHook.imagePromptRequest}
+          imagePromptError={playthroughHook.imagePromptError}
+          setImagePromptError={playthroughHook.setImagePromptError}
           handleGenerateImage={playthroughHook.handleGenerateImage}
           handleCancelImage={playthroughHook.handleCancelImage}
           closeImagePrompt={playthroughHook.closeImagePrompt}

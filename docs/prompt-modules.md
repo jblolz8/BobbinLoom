@@ -6,11 +6,10 @@ order: 100
 
 # Prompt modules
 
-Prompt behaviour is configured through **presets**: named collections of modules that can be
-toggled, reordered and edited. What generation actually reads is the **global prompt
-configuration** — a working copy of a preset's modules, character format and image block that
-lives in your settings and applies to every playthrough. Editing the configuration in Settings
-applies immediately, saved or not; a preset is a named save/load point for it.
+Prompt behaviour is configured through **Prompt Presets**: named collections of **Prompt Entries** and **Engine Markers** that can be
+toggled, reordered and edited. What generation actually reads is the **Working Prompt Config** — a live working copy of a preset's Prompt Entries, character format, image block, and preset regex scripts that
+lives in your settings and applies by default to every playthrough. Editing the configuration in Settings
+applies immediately, saved or not; a Prompt Preset is a named save/load point for it.
 
 One thing is not configurable: scenario generation, character-sheet generation and chapter
 summarization run on fixed prompts, so the only module surface is the turn.
@@ -51,9 +50,9 @@ type PromptPresetModule = {
 
 Modules belong to the turn's unified timeline. Each entry has a `role` (`system`, `user`, or `assistant`), can be relative (`injectionPosition: 0`) or spliced into `Chat History` at a specific depth (`injectionPosition: 1`), and interleaves with built-in **Engine Markers** (`World Info (Before)`, `Persona Description`, `Character Description`, `Scenario`, `World Info (After)`, `Chat History`, `World & Runtime State`, and `Output Format`). `Chat History`, `World & Runtime State`, and `Output Format` are non-deletable Engine Markers.
 
-### Importing SillyTavern presets
+### Importing & exporting Prompt Presets
 
-Use **Import ST Preset** in **Settings → Prompts** to import a SillyTavern Chat Completion JSON preset directly:
+Use **Import Preset** in **Settings → Prompts** to import either a native BobbinLoom `.prompt-preset.json` (exported via **Export**, preserving Working Prompt Config entries, `characterFormat`, `imageGeneration`, and Preset Regex Scripts) or a SillyTavern Chat Completion JSON preset directly:
 
 - Reads `prompts[]` and `prompt_order` (selecting `character_id === 100001`, falling back to `100000` then last).
 - Preserves entry roles, enabled states, Engine Markers, in-chat `@Depth` positions, `squash_system_messages`, and `assistant_prefill`.
@@ -64,17 +63,16 @@ Use **Import ST Preset** in **Settings → Prompts** to import a SillyTavern Cha
 
 Two readonly presets ship with the app:
 
-| Preset | Turn modules | Character format |
+| Prompt Preset | Turn Prompt Entries | Character format |
 |---|---|---|
-| **Default** | Core narrative and style modules; explicit content modules off | Ten sections |
-| **Default (NSFW)** | The same core modules plus *Gritty Style*, *Mature Content*, and *Explicit Content* | The same ten plus `[Sexual Capabilities]` |
+| **Default** | Core narrative and style entries; explicit content entries off | Ten sections |
+| **Default (NSFW)** | The same core entries plus *Gritty Style*, *Mature Content*, and *Explicit Content* | The same ten plus `[Sexual Capabilities]` |
 
-Read-only means they can't be *overwritten* — every field is editable as your working
-configuration, and **Save as New…** keeps your version under its own name. The preset you use
-is the content control: its turn modules and sheet format decide what every playthrough is
+Read-only means they can't be *overwritten* — every field is editable as your **Working Prompt Config**, and **Save as New…** keeps your version under its own name. The Prompt Preset you use
+is the content control: its Prompt Entries and sheet format decide what every playthrough is
 asked to write. Their image blocks differ too; see [Image generation](image-generation.md).
 
-### Default's turn modules
+### Default's Turn Prompt Entries
 
 | Module | Purpose |
 |---|---|

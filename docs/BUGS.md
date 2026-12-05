@@ -1,12 +1,56 @@
 # Known Bugs
 
-**Next ID:** BUG-059
+**Next ID:** BUG-070
 
 ## Open
 
-_(None currently tracked — all Phase 5.5 bugs `BUG-034`–`BUG-058` are resolved.)_
+_(None currently tracked — all Phase 5.6 bugs `BUG-059`–`BUG-069` are resolved.)_
 
 ## Resolved
+
+### BUG-069 — `parseOptionalSeed("-0")` Returned Negative Zero (`-0`) Instead of Canonical `0` (Resolved in Phase 5.6)
+- **Location:** `src/client/engine/editorDrafts.ts`
+- **Resolution:** Normalized `parsed === 0 ? 0 : parsed` so `parseOptionalSeed("-0")` returns positive `0` (`Object.is(value, 0) === true`).
+
+### BUG-068 — `parseContentDispositionFilename` Trimmed Before Stripping NUL/CR/LF, Leaking Whitespace Filenames (Resolved in Phase 5.6)
+- **Location:** `src/client/utils/download.ts`
+- **Resolution:** Updated `stripPathSeparators` to strip `[\r\n\0]` before calling `.trim()`, so control-character-wrapped whitespace falls back cleanly to the default filename.
+
+### BUG-067 — `personaSlugs` / `characterSlugs` / `listCharacterTemplates` Scanned Timestamped `.bak.<ts>` Quarantine Folders (Resolved in Phase 5.6)
+- **Location:** `src/server/store.ts`
+- **Resolution:** Replaced `!e.name.endsWith(".bak")` with `!isBackupEntryName(e.name) && !isTempEntryName(e.name)` across `personaSlugs`, `characterSlugs`, and `listCharacterTemplates` so repeated delete-and-recreate cycles never scan `.bak.<timestamp>` folders.
+
+### BUG-066 — `createPersonaRecord` Allowed Alphabetical Default Hijack When Sole Persona Passed `isDefault: false` (Resolved in Phase 5.6)
+- **Location:** `src/server/store.ts`
+- **Resolution:** Changed `wantDefault` to `Boolean(initial?.isDefault) || personas.length === 0` so the first/sole persona always persists `defaultPersonaId` in `user-settings.json`.
+
+### BUG-065 — `truncateChat` Bypassed `planDeletion` and Left Synthetic Hidden Continue AI Prompts Dangling (Resolved in Phase 5.6)
+- **Location:** `src/server/turnActions.ts`
+- **Resolution:** Wired `planDeletion(playthrough, messageId)` into `truncateChat` (`deleteFrom(playthrough, plan.truncationIndex)`) so truncating a Continue AI assistant bubble also folds in its paired synthetic `hidden: true` user instruction.
+
+### BUG-064 — `GET /api/characters/:id/avatar?type=bogus` Used Unwrapped Zod `.parse()`, Returning HTTP 500 (Resolved in Phase 5.6)
+- **Location:** `src/server/routes/characters.ts`
+- **Resolution:** Migrated query validation onto shared `parseRouteBody(..., "character avatar query")` so invalid `type` values return HTTP `400`.
+
+### BUG-063 — `PersonaLibrary` / `PersonaEditor` Discarded Unsaved Edits Without Confirmation (Resolved in Phase 5.6)
+- **Location:** `src/client/components/library/editor/persona/PersonaEditor.tsx`, `src/client/components/library/PersonaLibrary.tsx`, `src/client/engine/editorDrafts.ts`
+- **Resolution:** Extracted full-field `isPersonaFormDirty`, wired `unsavedGuardRef` + `<ConfirmModal>` across Back to List, Cancel, Dialog Close, and Escape, keyed editor resets on `persona?.id ?? "new"`, and added rollback on failed default-persona toggles.
+
+### BUG-062 — `CharacterEditor` Error Badge Misclassification, Creation Banner Wipe & Non-Atomic Create Stubs (Resolved in Phase 5.6)
+- **Location:** `src/client/components/library/editor/character/CharacterEditor.tsx`, `src/client/components/library/editor/persona/PersonaEditor.tsx`, `src/server/store.ts`, `src/server/routes/characters.ts`, `src/server/routes/personas.ts`
+- **Resolution:** Replaced `isStatusError` substring checks with structured `EditorStatus`, preserved post-create banners across `"new"` → `savedId`, deferred `setInitialForm` until after `await onSaved`, and extended `POST /api/characters` & `POST /api/personas` (with `ClothingItemSchema` + `parseRouteBody`) into atomic single-request creates.
+
+### BUG-061 — Image Generation & Prompt Re-Run Errors Hidden Behind Open `ImagePromptModal` (Resolved in Phase 5.6)
+- **Location:** `src/client/components/views/PlayView/ImagePromptModal.tsx`, `src/client/components/views/PlayView/InfoPanel/CharacterPortraitModal.tsx`, `src/client/components/views/PlayView/ChatPanel.tsx`, `src/client/hooks/usePlaythrough.ts`
+- **Resolution:** Added inline `<StatusMessage tone="err">` + `disabled={generating}` close guard to `ImagePromptModal`, kept the modal open during modal-triggered generation until success, split `promptError` from parent error state in `CharacterPortraitModal`, and aborted in-flight portrait prompt re-runs on modal close.
+
+### BUG-060 — `DetailedCharacterEditor` Silently Discarded Cleared Fields (Resolved in Phase 5.6)
+- **Location:** `src/client/components/views/PlayView/InfoPanel/DetailedCharacterEditor.tsx`, `src/client/components/views/PlayView/InfoPanel/CharsTab.tsx`, `src/client/engine/editorDrafts.ts`, `src/server/routes/characters.ts`
+- **Resolution:** Extracted `detailedCharacterFormToPayload` emitting explicit `""` for cleared optional fields, removed `"Stranger"` re-injection on empty `storyRole`, re-baselined `initialForm` with normalized fields & derived clothing, resolved `liveEditingChar` in `CharsTab`, and reused `ClothingItemSchema` on `EditCharacterBody.clothing` so `state` is preserved.
+
+### BUG-059 — Cross-Playthrough Async Overwrite & Unaborted Turn/Image Requests on Switch (Resolved in Phase 5.6)
+- **Location:** `src/client/engine/playthroughSession.ts`, `src/client/hooks/usePlaythrough.ts`, `src/client/components/views/PlayView/ChatPanel.tsx`, `src/client/components/views/PlayView/PlayView.tsx`
+- **Resolution:** Introduced a monotonic `sessionEpoch` + per-slot (`turn`/`image`/`action`) + `loadSeq` fence, aborted all in-flight controllers and cleared transient/modal state in `resetTurnState`/`loadPlaythrough`, preserved in-flight `sendingMessage` drafts via `resolveDraftToFlushOnSwitch`, unified `isImageActionBusy` across all image actions, fenced `ChatPanel` local overlays, and routed `PlayView`'s last-playthrough delete through `resetTurnState(null, [], { skipDraftFlush: true })`.
 
 ### BUG-058 — `POST /api/playthroughs/:id/suggest-tags` Transcript Budget Bypass (`<= 4` Messages) & Spurious Omission Banner (Resolved in Phase 5.5)
 - **Location:** `src/server/routes/playthroughs.ts`

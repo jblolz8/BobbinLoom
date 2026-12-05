@@ -103,10 +103,14 @@ export type ChatPanelProps = {
   /** Live a1111 sampling progress while `imageGeneratingId` is running. */
   imageProgress?: ImageGenerationProgress | null;
   imagePromptRequest?: ImagePromptRequest | null;
+  imagePromptError?: string | null;
+  onDismissImagePromptError?: () => void;
+  imageDefaultSeed?: number;
   /** Soft character limit from the active playthrough's image settings (for the counter). */
   imageCharacterLimit?: number;
   imageProviderLabel?: string;
   imageProviderModel?: string;
+  continueTooltip?: string;
   onGenerateImage?: (msg: ChatMessage) => void;
   onCancelImage?: () => void;
   onDeleteImage?: (msg: ChatMessage, file: string) => void;
@@ -114,7 +118,11 @@ export type ChatPanelProps = {
   onRetryImage?: (msg: ChatMessage, file: string) => void;
   /** Open the JSON request-body editor for one image. */
   onEditImageRequest?: (msg: ChatMessage, file: string) => void;
-  onImagePromptGenerate?: (prompt: string, negativePrompt: string) => void;
+  onImagePromptGenerate?: (
+    prompt: string,
+    negativePrompt: string,
+    seed?: number,
+  ) => void;
   onImagePromptRerun?: () => void;
   onImagePromptClose?: () => void;
   /** Active Global + Preset Display-Only regex scripts (applied at display time only). */
@@ -141,6 +149,7 @@ export function ChatPanel(props: ChatPanelProps) {
     autoScrollBehavior = "start",
     messageFontSize = "standard",
     canContinue,
+    continueTooltip,
     onChoiceSelect,
     editingMessageId,
     editDraft,
@@ -176,6 +185,9 @@ export function ChatPanel(props: ChatPanelProps) {
     imageDeletingId = null,
     imageProgress = null,
     imagePromptRequest = null,
+    imagePromptError = null,
+    onDismissImagePromptError,
+    imageDefaultSeed,
     imageCharacterLimit,
     imageProviderLabel,
     imageProviderModel,
@@ -233,20 +245,25 @@ export function ChatPanel(props: ChatPanelProps) {
   const handleAttachImage = useCallback(
     async (payload: AttachMessageImagePayload) => {
       if (!attachTarget) return;
+      const capturedPlaythroughId = playthrough.id;
       setAttachingImage(true);
       setAttachError(null);
       try {
         const res = await attachMessageImage(
-          playthrough.id,
+          capturedPlaythroughId,
           attachTarget.id,
           payload,
         );
+        if (lastPlaythroughIdRef.current !== capturedPlaythroughId) return;
         onPlaythroughChange?.(res.playthrough);
         setAttachTarget(null);
       } catch (e) {
+        if (lastPlaythroughIdRef.current !== capturedPlaythroughId) return;
         setAttachError(e instanceof Error ? e.message : String(e));
       } finally {
-        setAttachingImage(false);
+        if (lastPlaythroughIdRef.current === capturedPlaythroughId) {
+          setAttachingImage(false);
+        }
       }
     },
     [attachTarget, playthrough.id, onPlaythroughChange],
@@ -321,6 +338,10 @@ export function ChatPanel(props: ChatPanelProps) {
       prevLoadingRef.current = loading;
       prevSendingRef.current = sendingMessage;
       prevMessagesLengthRef.current = playthrough.messages.length;
+      setViewerImage(null);
+      setAttachTarget(null);
+      setAttachingImage(false);
+      setAttachError(null);
       messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
       setShowScrollBottom(false);
       return;
@@ -666,11 +687,14 @@ export function ChatPanel(props: ChatPanelProps) {
           model={imageProviderModel}
           characterLimit={imageCharacterLimit}
           apiStyle={imagePromptRequest.apiStyle}
+          defaultSeed={imageDefaultSeed}
+          error={imagePromptError}
+          onDismissError={onDismissImagePromptError}
           context={imagePromptRequest.context}
           generating={imageGeneratingId === imagePromptRequest.message.id}
           rerunning={imagePreviewMessageId === imagePromptRequest.message.id}
-          onGenerate={(prompt, negativePrompt) =>
-            onImagePromptGenerate?.(prompt, negativePrompt)
+          onGenerate={(prompt, negativePrompt, seed) =>
+            onImagePromptGenerate?.(prompt, negativePrompt, seed)
           }
           onRerun={() => onImagePromptRerun?.()}
           onClose={() => onImagePromptClose?.()}
@@ -707,6 +731,7 @@ export function ChatPanel(props: ChatPanelProps) {
         onFocus={handleInputFocus}
         loading={loading}
         canContinue={canContinue}
+        sendTitle={continueTooltip}
         onCancel={onCancel}
         choicesEnabled={choicesEnabled}
         choices={choices}

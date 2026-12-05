@@ -88,6 +88,7 @@ export function CharacterPortraitModal({
   const [promptPreview, setPromptPreview] = useState<ImagePromptPreview | null>(
     null,
   );
+  const [promptError, setPromptError] = useState<string | null>(null);
   const [rerunningPrompt, setRerunningPrompt] = useState(false);
 
   // Active image provider metadata for the review modal
@@ -95,6 +96,7 @@ export function CharacterPortraitModal({
     label: string;
     model: string;
     apiStyle?: ImageApiStyle;
+    seed?: number;
   } | null>(null);
   const [characterLimit, setCharacterLimit] = useState<number | undefined>(
     undefined,
@@ -121,6 +123,7 @@ export function CharacterPortraitModal({
                 label: active.label,
                 model: active.model,
                 apiStyle: active.apiStyle,
+                seed: active.seed,
               }
             : null,
         );
@@ -154,12 +157,14 @@ export function CharacterPortraitModal({
   async function runGeneratePortrait(overrides?: {
     promptOverride: string;
     negativeOverride: string;
+    seed?: number;
   }) {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setGenerating(true);
     setError(null);
+    setPromptError(null);
     try {
       const res = await generateCharacterPortrait(
         playthrough.id,
@@ -171,6 +176,7 @@ export function CharacterPortraitModal({
             ? {
                 promptOverride: overrides.promptOverride,
                 negativeOverride: overrides.negativeOverride,
+                seed: overrides.seed,
                 promptDurationMs: promptPreview?.promptDurationMs,
                 writerPrompt: promptPreview?.writerPrompt,
                 writerNegative: promptPreview?.writerNegative,
@@ -184,15 +190,20 @@ export function CharacterPortraitModal({
       if (abortRef.current === controller) {
         onPlaythroughChange(res.playthrough);
         setPromptPreview(null);
+        setPromptError(null);
       }
     } catch (e) {
       if (
         !(e instanceof DOMException && e.name === "AbortError") &&
         abortRef.current === controller
       ) {
-        setError(
-          e instanceof Error ? e.message : "Failed to generate portrait",
-        );
+        const msg =
+          e instanceof Error ? e.message : "Failed to generate portrait";
+        if (overrides) {
+          setPromptError(msg);
+        } else {
+          setError(msg);
+        }
       }
     } finally {
       if (abortRef.current === controller) {
@@ -225,6 +236,7 @@ export function CharacterPortraitModal({
       );
       if (abortRef.current === controller) {
         setPromptPreview(preview);
+        setPromptError(null);
       }
     } catch (e) {
       if (
@@ -248,7 +260,7 @@ export function CharacterPortraitModal({
     const controller = new AbortController();
     abortRef.current = controller;
     setRerunningPrompt(true);
-    setError(null);
+    setPromptError(null);
     try {
       const preview = await previewCharacterPortraitPrompt(
         playthrough.id,
@@ -261,13 +273,14 @@ export function CharacterPortraitModal({
       );
       if (abortRef.current === controller) {
         setPromptPreview(preview);
+        setPromptError(null);
       }
     } catch (e) {
       if (
         !(e instanceof DOMException && e.name === "AbortError") &&
         abortRef.current === controller
       ) {
-        setError(
+        setPromptError(
           e instanceof Error ? e.message : "Failed to re-run portrait prompt",
         );
       }
@@ -752,22 +765,34 @@ export function CharacterPortraitModal({
           providerLabel={imageConnection?.label}
           model={imageConnection?.model}
           apiStyle={imageConnection?.apiStyle}
+          defaultSeed={imageConnection?.seed}
+          error={promptError}
+          onDismissError={() => setPromptError(null)}
           characterLimit={characterLimit}
           generating={generating}
           rerunning={rerunningPrompt}
           promptDurationMs={promptPreview.promptDurationMs}
           context={promptPreview.context}
-          onGenerate={(editedPrompt, editedNegative) => {
+          onGenerate={(editedPrompt, editedNegative, seed) => {
             void runGeneratePortrait({
               promptOverride: editedPrompt,
               negativeOverride: editedNegative,
+              seed,
             });
           }}
           onRerun={() => {
             void handleRerunPrompt();
           }}
           onClose={() => {
-            if (!generating) setPromptPreview(null);
+            if (generating) return;
+            if (rerunningPrompt && abortRef.current) {
+              const c = abortRef.current;
+              abortRef.current = null;
+              c.abort();
+              setRerunningPrompt(false);
+            }
+            setPromptPreview(null);
+            setPromptError(null);
           }}
         />
       ) : null}

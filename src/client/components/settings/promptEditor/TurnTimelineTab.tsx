@@ -338,7 +338,7 @@ export function TurnTimelineTab({
                 leftIcon="Plus"
                 onClick={onAddNewModule}
               >
-                Add Module
+                Add Prompt Entry
               </Button>
             </Stack>
           </Stack>

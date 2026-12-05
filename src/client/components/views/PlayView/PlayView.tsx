@@ -45,7 +45,17 @@ import { ScenePanel } from "./ScenePanel";
 
 export type PlayViewProps = {
   playthrough: Playthrough;
-  setPlaythrough: React.Dispatch<React.SetStateAction<Playthrough | null>>;
+  setPlaythrough: (
+    updater:
+      | Playthrough
+      | null
+      | ((prev: Playthrough | null) => Playthrough | null),
+  ) => void;
+  resetTurnState: (
+    newPlaythrough: Playthrough | null,
+    initialChoices?: string[],
+    options?: { skipDraftFlush?: boolean },
+  ) => void;
   onGoHome: () => void;
   onOpenSetup: () => void;
   choicesEnabled: boolean;
@@ -93,6 +103,7 @@ export type PlayViewProps = {
   revertTarget: RevertTarget | null;
   setRevertTarget: (target: RevertTarget | null) => void;
   canContinue: boolean;
+  continueTooltip?: string;
   actionLoading: boolean;
   resummarizingChapterId: string | null;
   viewingChapterId: string | null;
@@ -155,6 +166,8 @@ export type PlayViewProps = {
    *  report progress). */
   imageProgress?: ImageGenerationProgress | null;
   imagePromptRequest?: ImagePromptRequest | null;
+  imagePromptError?: string | null;
+  setImagePromptError?: (err: string | null) => void;
   handleGenerateImage?: (
     msg: ChatMessage,
     overrides?: ImageGenerationOverrides,
@@ -186,6 +199,7 @@ export function PlayView(props: PlayViewProps) {
   const {
     playthrough,
     setPlaythrough,
+    resetTurnState,
     onGoHome,
     onOpenSetup,
     choicesEnabled,
@@ -222,6 +236,7 @@ export function PlayView(props: PlayViewProps) {
     revertTarget,
     setRevertTarget,
     canContinue,
+    continueTooltip,
     actionLoading,
     resummarizingChapterId,
     viewingChapterId,
@@ -258,6 +273,8 @@ export function PlayView(props: PlayViewProps) {
     imageGeneratingStartedAt = null,
     imageProgress = null,
     imagePromptRequest = null,
+    imagePromptError = null,
+    setImagePromptError,
     handleGenerateImage,
     handleCancelImage,
     closeImagePrompt,
@@ -300,6 +317,7 @@ export function PlayView(props: PlayViewProps) {
   const [imageConnection, setImageConnection] = useState<{
     label: string;
     model: string;
+    seed?: number;
   } | null>(null);
 
   const refreshImageProvider = useCallback(async () => {
@@ -314,7 +332,9 @@ export function PlayView(props: PlayViewProps) {
         null;
       setHasImageProvider(imageConnections.length > 0);
       setImageConnection(
-        active ? { label: active.label, model: active.model } : null,
+        active
+          ? { label: active.label, model: active.model, seed: active.seed }
+          : null,
       );
     } catch {
       /* keep the last known state — the button must not flap on a failed read */
@@ -377,7 +397,7 @@ export function PlayView(props: PlayViewProps) {
     if (remainingIds.length > 0) {
       void loadPlaythrough(remainingIds[0]);
     } else {
-      setPlaythrough(null);
+      resetTurnState(null, [], { skipDraftFlush: true });
       onGoHome();
     }
   }
@@ -465,9 +485,13 @@ export function PlayView(props: PlayViewProps) {
           imageGeneratingStartedAt={imageGeneratingStartedAt}
           imageProgress={imageProgress}
           imagePromptRequest={imagePromptRequest}
+          imagePromptError={imagePromptError}
+          onDismissImagePromptError={() => setImagePromptError?.(null)}
+          imageDefaultSeed={imageConnection?.seed}
           imageCharacterLimit={imageCharacterLimit}
           imageProviderLabel={imageConnection?.label}
           imageProviderModel={imageConnection?.model}
+          continueTooltip={continueTooltip}
           onGenerateImage={(msg) => {
             void handleGenerateImage?.(msg);
           }}
@@ -477,12 +501,13 @@ export function PlayView(props: PlayViewProps) {
           onEditImageRequest={(msg, file) => {
             void openImageRequestEditor?.(msg, file);
           }}
-          onImagePromptGenerate={(prompt, negativePrompt) => {
+          onImagePromptGenerate={(prompt, negativePrompt, seed) => {
             const request = imagePromptRequest;
             if (!request) return;
             void handleGenerateImage?.(request.message, {
               promptOverride: prompt,
               negativeOverride: negativePrompt,
+              seed,
             });
           }}
           onImagePromptRerun={() => {

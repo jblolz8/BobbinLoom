@@ -16,7 +16,7 @@ Your message appears immediately as an optimistic bubble while the response gene
 it. The composer's text input dynamically adjusts its height based on your input — starting as a
 clean single line and expanding smoothly up to four lines before scrolling, saving vertical screen real estate.
 The Send button becomes a red **Cancel** for the duration; cancelling restores your text
-and marks the turn as cancelled rather than failing it.
+and marks the turn as cancelled rather than failing it. When the input box is empty and at least one visible message exists, the button switches to **Continue**, allowing you to ask the model to reply to a trailing player turn, seamlessly resume a `Truncated` (`finishReason: "length"`) response, or advance the scene from the last assistant message without sending a player bubble.
 
 A turn sends the assembled prompt (see [Prompt architecture](prompt-architecture.md)), applies
 whatever state patches the model returned, records the response, refreshes the context meter
@@ -59,7 +59,7 @@ and a **Retry** on the chapter's opening re-generates that opening with it still
 
 When enabled, each response can be followed by a short row of suggested next actions. Clicking
 one sends it as your turn. The row only appears when choices were actually produced, and the
-toggle lives in the chat's input area.
+toggle lives under **Settings → Chat → Show Choices**.
 
 ## Images in chat
 
@@ -69,7 +69,7 @@ From the chat you can:
 
 - generate an image for an assistant message, optionally editing the prompt first in the image prompt modal
 - attach an uploaded or gallery image to any user or assistant message
-- open any image in the viewer, or compare an image against its alternatives side by side
+- open any image in the viewer, retry generation, or inspect/edit and re-send its stored request body
 - delete a single image, or sweep orphaned files from **Settings → Files & Storage**
 
 Prompt construction, the provider dialects and the storage layout are covered in

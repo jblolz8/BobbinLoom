@@ -3,20 +3,22 @@
  * drag-index helpers for `PromptEditorPanel` and `RegexScriptsPanel` — testable
  * in pure Node Vitest.
  */
-import type {
-  CharacterFormat,
-  CharacterFormatSection,
-  ImageGenerationSettings,
-  PromptConfig,
-  PromptEntryRole,
-  PromptModuleSet,
-  PromptPreset,
-  PromptPresetModule,
-  RegexScript,
+import {
+  PromptPresetSchema,
+  type CharacterFormat,
+  type CharacterFormatSection,
+  type ImageGenerationSettings,
+  type PromptConfig,
+  type PromptEntryRole,
+  type PromptModuleSet,
+  type PromptPreset,
+  type PromptPresetModule,
+  type RegexScript,
 } from "../schemas";
 import { DEFAULT_CHARACTER_FORMAT } from "./characterFormat";
 import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "./imageDefaults";
 import { isEngineMarker, normalizeTimelineModules } from "./promptTimeline";
+import type { StPresetImportReport } from "./stPresetImport";
 
 function stringArraysEqual(
   a: readonly string[] | undefined,
@@ -339,4 +341,144 @@ export function resolveDropIndexByPointerY(
     }
   }
   return lastValid ?? firstValid;
+}
+
+/** Sanitize an arbitrary label into a lowercase ASCII filename slug. */
+export function sanitizeFilenameSlug(name: string, fallback: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || fallback
+  );
+}
+
+/**
+ * Build a shareable, non-readonly BobbinLoom `PromptPreset` JSON payload from
+ * the current Working Prompt Config and active preset metadata.
+ */
+export function buildExportablePromptPreset(
+  activePreset: Pick<PromptPreset, "id" | "name"> | null,
+  config: PromptConfig,
+): { filename: string; preset: PromptPreset } {
+  const name = activePreset?.name?.trim() || "Custom Prompt Preset";
+  const normalized = normalizePromptConfigForEditor(config);
+  const preset: PromptPreset = {
+    id: activePreset?.id || "exported_preset",
+    name,
+    readonly: false,
+    modules: {
+      turn: normalized.modules.turn.map((m) => ({ ...m })),
+    },
+    characterFormat: cloneCharacterFormat(normalized.characterFormat),
+    imageGeneration: resolveImageSettings(normalized.imageGeneration),
+    squashSystemMessages: normalized.squashSystemMessages ?? true,
+    ...(normalized.assistantPrefill !== undefined
+      ? { assistantPrefill: normalized.assistantPrefill }
+      : {}),
+    regexScripts: (normalized.regexScripts ?? []).map((s) => ({
+      ...s,
+      trimStrings: [...(s.trimStrings ?? [])],
+      placement: [...(s.placement ?? [])],
+    })),
+  };
+  return {
+    filename: `${sanitizeFilenameSlug(name, "prompt-preset")}.prompt-preset.json`,
+    preset,
+  };
+}
+
+export type NativePromptPresetImportOptions = {
+  id: string;
+  characterFormat?: CharacterFormat;
+  imageGeneration?: ImageGenerationSettings;
+  regexIdGenerator?: () => string;
+};
+
+/**
+ * Detect and validate a native BobbinLoom `PromptPreset` JSON file (exported by
+ * `buildExportablePromptPreset`). Returns `null` when `raw` does not look like
+ * a native BobbinLoom preset so callers can fall back to `importSillyTavernPreset`.
+ * Throws an actionable Error if the payload looks native (`modules.turn` present)
+ * but fails schema validation.
+ */
+export function tryImportNativePromptPreset(
+  raw: unknown,
+  filename: string,
+  options: NativePromptPresetImportOptions,
+): { preset: PromptPreset; report: StPresetImportReport } | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const rawModules = rec.modules;
+  if (
+    !rawModules ||
+    typeof rawModules !== "object" ||
+    Array.isArray(rawModules) ||
+    !Array.isArray((rawModules as Record<string, unknown>).turn)
+  ) {
+    return null;
+  }
+
+  const fallbackName =
+    filename
+      .replace(/\.prompt-preset\.json$/i, "")
+      .replace(/\.json$/i, "")
+      .trim() || "Imported Preset";
+  const resolvedName =
+    typeof rec.name === "string" && rec.name.trim()
+      ? rec.name.trim()
+      : fallbackName;
+
+  const candidate = {
+    ...rec,
+    id: options.id,
+    name: resolvedName,
+    readonly: false,
+    characterFormat:
+      rec.characterFormat ??
+      options.characterFormat ??
+      cloneCharacterFormat(DEFAULT_CHARACTER_FORMAT),
+    imageGeneration:
+      rec.imageGeneration ??
+      options.imageGeneration ??
+      resolveImageSettings(undefined),
+  };
+
+  const parsed = PromptPresetSchema.safeParse(candidate);
+  if (!parsed.success) {
+    const reason = parsed.error.issues
+      .map((i) => `${i.path.join(".") || "preset"}: ${i.message}`)
+      .join("; ");
+    throw new Error(`Invalid BobbinLoom Prompt Preset JSON: ${reason}`);
+  }
+
+  const normalizedTurn = normalizeTimelineModules(parsed.data.modules.turn);
+  const regexScripts = (parsed.data.regexScripts ?? []).map((script) => ({
+    ...script,
+    id: options.regexIdGenerator ? options.regexIdGenerator() : script.id,
+  }));
+
+  const preset: PromptPreset = {
+    ...parsed.data,
+    id: options.id,
+    name: resolvedName,
+    readonly: false,
+    modules: { turn: normalizedTurn },
+    regexScripts,
+  };
+
+  const report: StPresetImportReport = {
+    presetName: preset.name,
+    importedEntries: normalizedTurn.length,
+    enabledEntries: normalizedTurn.filter((e) => e.enabled).length,
+    inChatEntries: normalizedTurn.filter((e) => e.injectionPosition === 1)
+      .length,
+    importedRegexScripts: regexScripts.length,
+    skippedRegexScripts: 0,
+    ignoredSamplers: [],
+    hasAssistantPrefill: Boolean(preset.assistantPrefill?.trim()),
+    selectedOrderCharacterId: null,
+  };
+
+  return { preset, report };
 }

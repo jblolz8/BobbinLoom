@@ -151,7 +151,7 @@ You can also curate the **Event Log** directly in the Journal tab:
   turn number, and older saves without curated flags still self-heal on load against immutable
   assistant message turn logs.
 
-Tags are what make retrieval work — they carry the character names, location ids and quest ids the event belongs to, and the model is instructed to always include them. When a model specifies a character name in `characterInstanceId`, the engine automatically resolves it to the correct character ID.
+Tags are what make retrieval work — they carry the character names, locations, and active world states or story topics the event belongs to, and the model is instructed to always include them. When a model specifies a character name in `characterInstanceId`, the engine automatically resolves it to the correct character ID.
 
 Events are stored in two active layers (plus a deprecated read-only legacy slot), and older ones rotate down:
 
