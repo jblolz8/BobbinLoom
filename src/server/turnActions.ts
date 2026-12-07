@@ -38,6 +38,7 @@ import type {
 import {
   getLorebook,
   getPlaythroughRecord,
+  mutatePlaythroughAsync,
   updatePlaythroughRecord,
 } from "./store";
 import { buildFleshOutStoryContext } from "./stateActions";
@@ -155,21 +156,101 @@ export type TurnOptions = {
  *  CRUD/backfill saved to disk while an LLM turn was in flight, merge those
  *  concurrent changes into `nextState` before writing so neither operation
  *  clobbers the other. */
-export function mergeConcurrentCharacterPortraits(
-  dataDir: string,
+export function mergeConcurrentPlaythroughEdits(
+  onDisk: Playthrough,
   nextState: Playthrough,
   baseline?: Playthrough,
 ): void {
-  const onDisk = getPlaythroughRecord(dataDir, nextState.id);
-  if (!onDisk) return;
+  const baseCharMap = baseline
+    ? new Map(baseline.characters.map((c) => [c.id, c]))
+    : null;
 
-  for (const diskChar of onDisk.characters) {
+  for (const nextChar of nextState.characters) {
+    const diskChar = onDisk.characters.find((c) => c.id === nextChar.id);
+    if (!diskChar) continue;
+
+    if (baseCharMap) {
+      const baseChar = baseCharMap.get(nextChar.id);
+      if (!baseChar) continue;
+
+      const baseFiles = new Set((baseChar.avatars ?? []).map((a) => a.file));
+      const diskFiles = new Set((diskChar.avatars ?? []).map((a) => a.file));
+      const nextFiles = new Set((nextChar.avatars ?? []).map((a) => a.file));
+
+      // Only apply portrait additions/deletions that happened concurrently on disk vs baseline
+      // (avoids resurrecting portraits rewound by retryAssistantTurn or deleted mid-turn).
+      const addedOnDisk = (diskChar.avatars ?? []).filter(
+        (a) => !baseFiles.has(a.file) && !nextFiles.has(a.file),
+      );
+      const deletedOnDisk = new Set<string>();
+      for (const file of baseFiles) {
+        if (!diskFiles.has(file)) deletedOnDisk.add(file);
+      }
+
+      const avatarFileChangedOnDisk =
+        diskChar.avatarFile !== baseChar.avatarFile;
+
+      if (
+        addedOnDisk.length === 0 &&
+        deletedOnDisk.size === 0 &&
+        !avatarFileChangedOnDisk
+      ) {
+        continue;
+      }
+
+      const surviving = (nextChar.avatars ?? []).filter(
+        (a) => !deletedOnDisk.has(a.file),
+      );
+      const mergedAvatars = [...surviving, ...addedOnDisk];
+      if (mergedAvatars.length > 0) {
+        nextChar.avatars = mergedAvatars;
+      } else {
+        delete nextChar.avatars;
+      }
+
+      if (avatarFileChangedOnDisk) {
+        if (diskChar.avatarFile) {
+          nextChar.avatarFile = diskChar.avatarFile;
+        } else {
+          delete nextChar.avatarFile;
+        }
+      } else if (
+        nextChar.avatarFile &&
+        deletedOnDisk.has(nextChar.avatarFile)
+      ) {
+        const fallback = mergedAvatars[mergedAvatars.length - 1]?.file;
+        if (fallback) nextChar.avatarFile = fallback;
+        else delete nextChar.avatarFile;
+      }
+
+      const minTurn =
+        addedOnDisk.length > 0
+          ? Math.min(...addedOnDisk.map((a) => a.turn ?? nextState.turn))
+          : nextState.turn;
+
+      if (nextState.snapshots) {
+        for (const snap of Object.values(nextState.snapshots)) {
+          if (snap.turn >= minTurn) {
+            const snapChar = snap.characters.find((c) => c.id === nextChar.id);
+            if (snapChar) {
+              if (nextChar.avatarFile) snapChar.avatarFile = nextChar.avatarFile;
+              else delete snapChar.avatarFile;
+              if (nextChar.avatars && nextChar.avatars.length > 0) {
+                snapChar.avatars = structuredClone(nextChar.avatars);
+              } else {
+                delete snapChar.avatars;
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    // Fallback when no baseline is provided (legacy callers): additive portrait merge.
     if (!diskChar.avatarFile && !(diskChar.avatars && diskChar.avatars.length)) {
       continue;
     }
-    const nextChar = nextState.characters.find((c) => c.id === diskChar.id);
-    if (!nextChar) continue;
-
     const nextFiles = new Set((nextChar.avatars ?? []).map((a) => a.file));
     const addedFromDisk = (diskChar.avatars ?? []).filter(
       (a) => !nextFiles.has(a.file),
@@ -306,6 +387,87 @@ export function mergeConcurrentCharacterPortraits(
       }
     }
   }
+
+  // ── Merge concurrent non-conflicting metadata, gallery, draft & message image attachments ──
+  if (onDisk.name !== baseline.name) {
+    nextState.name = onDisk.name;
+  }
+
+  if (
+    JSON.stringify(onDisk.cover ?? null) !==
+    JSON.stringify(baseline.cover ?? null)
+  ) {
+    if (onDisk.cover !== undefined) {
+      nextState.cover = structuredClone(onDisk.cover);
+    } else {
+      delete nextState.cover;
+    }
+  }
+
+  if (
+    JSON.stringify(onDisk.tags ?? []) !== JSON.stringify(baseline.tags ?? [])
+  ) {
+    if (onDisk.tags !== undefined) {
+      nextState.tags = [...onDisk.tags];
+    } else {
+      delete nextState.tags;
+    }
+  }
+
+  if (
+    JSON.stringify(onDisk.galleryImages ?? []) !==
+    JSON.stringify(baseline.galleryImages ?? [])
+  ) {
+    if (onDisk.galleryImages !== undefined) {
+      nextState.galleryImages = structuredClone(onDisk.galleryImages);
+    } else {
+      delete nextState.galleryImages;
+    }
+  }
+
+  if (
+    onDisk.draft !== baseline.draft ||
+    onDisk.draftUpdatedAt !== baseline.draftUpdatedAt
+  ) {
+    if (onDisk.draft !== undefined) {
+      nextState.draft = onDisk.draft;
+    } else {
+      delete nextState.draft;
+    }
+    if (onDisk.draftUpdatedAt !== undefined) {
+      nextState.draftUpdatedAt = onDisk.draftUpdatedAt;
+    } else {
+      delete nextState.draftUpdatedAt;
+    }
+  }
+
+  const baseMsgMap = new Map(baseline.messages.map((m) => [m.id, m]));
+  const diskMsgMap = new Map(onDisk.messages.map((m) => [m.id, m]));
+  for (const nextMsg of nextState.messages) {
+    const baseMsg = baseMsgMap.get(nextMsg.id);
+    const diskMsg = diskMsgMap.get(nextMsg.id);
+    if (!baseMsg || !diskMsg) continue;
+    if (
+      JSON.stringify(diskMsg.images ?? []) !==
+      JSON.stringify(baseMsg.images ?? [])
+    ) {
+      if (diskMsg.images && diskMsg.images.length > 0) {
+        nextMsg.images = structuredClone(diskMsg.images);
+      } else {
+        delete nextMsg.images;
+      }
+    }
+  }
+}
+
+export function mergeConcurrentCharacterPortraits(
+  dataDir: string,
+  nextState: Playthrough,
+  baseline?: Playthrough,
+): void {
+  const onDisk = getPlaythroughRecord(dataDir, nextState.id);
+  if (!onDisk) return;
+  mergeConcurrentPlaythroughEdits(onDisk, nextState, baseline);
 }
 
 /**
@@ -442,7 +604,12 @@ export async function executeTurn(
         assistantTurn.statePatch,
         promptConfig?.characterFormat,
       )
-    : { state: playthrough, applied: [], rejected: [], warnings: [] };
+    : {
+        state: structuredClone(playthrough),
+        applied: [],
+        rejected: [],
+        warnings: [],
+      };
 
   const next = patchResult.state;
   const now = new Date().toISOString();
@@ -755,13 +922,46 @@ export async function retryAssistantTurn(
 
   // No snapshot pruning here any more: `deleteFrom` already dropped the snapshots of the messages it
   // deleted, and the regenerated turn brings its own.
-  mergeConcurrentCharacterPortraits(dataDir, result.state, playthrough);
-  updatePlaythroughRecord(dataDir, result.state);
+  const commitOutcome = await mutatePlaythroughAsync(
+    dataDir,
+    playthroughId,
+    (onDisk) => {
+      if (!onDisk) {
+        return {
+          result: {
+            ok: false as const,
+            status: 404,
+            error: "Playthrough not found",
+          },
+        };
+      }
+      if (
+        onDisk.turn !== playthrough.turn ||
+        onDisk.messages.at(-1)?.id !== playthrough.messages.at(-1)?.id
+      ) {
+        return {
+          result: {
+            ok: false as const,
+            status: 409,
+            error: "Playthrough timeline changed while retrying; please retry",
+          },
+        };
+      }
+      mergeConcurrentPlaythroughEdits(onDisk, result.state, playthrough);
+      return {
+        state: result.state,
+        result: { ok: true as const, state: result.state },
+      };
+    },
+  );
+  if (!commitOutcome.ok) {
+    return commitOutcome;
+  }
 
   // Same ordering rule as truncateChat and revertAction: record first, images second — and only on
   // the success path, because a retry that never landed has deleted nothing to sweep.
   sweepAfterDeleteForward(dataDir, playthroughId, imagesDir);
-  return { ok: true, ...result };
+  return { ok: true, ...result, state: commitOutcome.state };
 }
 
 /**

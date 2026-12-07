@@ -56,11 +56,11 @@ if [ ! -d node_modules ]; then
 fi
 
 # ------------------------------------------------------------------
-# 3. Build the client bundle
+# 3. Build the client bundle (skipped when dist/ is already up to date)
 # ------------------------------------------------------------------
 echo
-echo "Building client bundle..."
-npm run build || {
+echo "Checking client bundle..."
+node scripts/ensure-build.mjs "$@" || {
     echo
     echo "[FAIL] Client build failed — see the output above."
     echo "       Server was not started."

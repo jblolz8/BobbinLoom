@@ -38,12 +38,13 @@ import {
   getLorebook,
   getPlaythroughRecord,
   listCharacterTemplates,
+  mutatePlaythroughAsync,
   saveCharacterAvatar,
   saveCharacterTemplateRecord,
   updatePlaythroughRecord,
 } from "./store";
 import { buildLorebookContext, lorebookBudgetChars } from "./lorebookContext";
-import { executeTurn } from "./turnActions";
+import { executeTurn, mergeConcurrentPlaythroughEdits } from "./turnActions";
 import {
   buildChapterOpeningInstruction,
   chapterOpeningModeNeedsMessage,
@@ -384,31 +385,56 @@ export async function fleshOutCharacterAction(
   content = ensureAllSections(content, format);
   const memorySummary = seedMemorySummary(character.name, content);
 
-  // 3) Apply (single commit — no partial state)
-  const result = applyStatePatch(
-    loaded,
-    { characterFleshOut: { characterId, content, memorySummary } },
-    promptConfig?.characterFormat,
-  );
-  // Sync only a snapshot recorded AT the current turn (never mutate an earlier
-  // pre-turn snapshot, which must stay clean for retryAssistantTurn / revert).
-  const snapshotsList = Object.values(result.state.snapshots ?? {});
-  const headSnap = snapshotsList.find((s) => s.turn === result.state.turn);
-  if (headSnap) {
-    headSnap.characters = structuredClone(result.state.characters);
-    headSnap.characterTemplates = structuredClone(
-      result.state.characterTemplates,
+  // 3) Locked commit against fresh playthrough so concurrent edits/images aren't clobbered
+  return mutatePlaythroughAsync(dataDir, playthroughId, (fresh) => {
+    if (!fresh) {
+      return {
+        result: { ok: false as const, status: 404, error: "Playthrough not found" },
+      };
+    }
+    const freshChar = fresh.characters.find((c) => c.id === characterId);
+    if (!freshChar) {
+      return {
+        result: { ok: false as const, status: 404, error: "Character not found" },
+      };
+    }
+    if (freshChar.templateId) {
+      return {
+        result: {
+          ok: false as const,
+          status: 400,
+          error: "Character is already a detailed character",
+        },
+      };
+    }
+
+    const result = applyStatePatch(
+      fresh,
+      { characterFleshOut: { characterId, content, memorySummary } },
+      promptConfig?.characterFormat,
     );
-  }
-  result.state.updatedAt = new Date().toISOString();
-  updatePlaythroughRecord(dataDir, result.state);
-  return {
-    ok: true,
-    state: result.state,
-    applied: result.applied,
-    rejected: result.rejected,
-    warnings: result.warnings,
-  };
+    // Sync only a snapshot recorded AT the current turn (never mutate an earlier
+    // pre-turn snapshot, which must stay clean for retryAssistantTurn / revert).
+    const snapshotsList = Object.values(result.state.snapshots ?? {});
+    const headSnap = snapshotsList.find((s) => s.turn === result.state.turn);
+    if (headSnap) {
+      headSnap.characters = structuredClone(result.state.characters);
+      headSnap.characterTemplates = structuredClone(
+        result.state.characterTemplates,
+      );
+    }
+    result.state.updatedAt = new Date().toISOString();
+    return {
+      state: result.state,
+      result: {
+        ok: true as const,
+        state: result.state,
+        applied: result.applied,
+        rejected: result.rejected,
+        warnings: result.warnings,
+      },
+    };
+  });
 }
 
 export type FleshOutDraftOutcome =
@@ -648,20 +674,6 @@ export async function generateNewCharacterAction(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
-  // Ensure unique name if one already exists
-  const baseName = generated.name.trim();
-  let finalName = baseName;
-  const existingNames = new Set(
-    loaded.characters.map((c) => c.name.toLowerCase()),
-  );
-  if (existingNames.has(finalName.toLowerCase())) {
-    let suffix = 2;
-    while (existingNames.has(`${baseName} (${suffix})`.toLowerCase())) {
-      suffix += 1;
-    }
-    finalName = `${baseName} (${suffix})`;
-  }
-
   const sanitizedClothing: ClothingItem[] = (generated.clothing ?? [])
     .map((c) => ({
       slot: typeof c.slot === "string" ? c.slot.trim() : "",
@@ -672,10 +684,7 @@ export async function generateNewCharacterAction(
     }))
     .filter((c) => c.slot.length > 0 && c.name.length > 0);
 
-  const now = new Date().toISOString();
-  const charId = `inst_${randomUUID()}`;
-
-  let templateId: string | undefined = undefined;
+  let sheetContent: string | undefined;
   if (input.tier === "detailed") {
     const rawSheet = (generated.sheetContent ?? "").trim();
     if (!rawSheet || normalizedContentSectionNames(rawSheet).length === 0) {
@@ -686,54 +695,84 @@ export async function generateNewCharacterAction(
           "Failed to generate character: detailed sheet response was empty or contained no sections.",
       };
     }
-    templateId = `tmpl_${randomUUID()}`;
-    const sheetContent = ensureAllSections(rawSheet, format);
-    const template: CharacterTemplate = {
-      id: templateId,
+    sheetContent = ensureAllSections(rawSheet, format);
+  }
+
+  return mutatePlaythroughAsync(dataDir, playthroughId, (fresh) => {
+    if (!fresh) {
+      return {
+        result: { ok: false as const, status: 404, error: "Playthrough not found" },
+      };
+    }
+
+    // Deduplicate name against fresh cast so concurrent additions never collide.
+    const baseName = generated.name.trim();
+    let finalName = baseName;
+    const existingNames = new Set(
+      fresh.characters.map((c) => c.name.toLowerCase()),
+    );
+    if (existingNames.has(finalName.toLowerCase())) {
+      let suffix = 2;
+      while (existingNames.has(`${baseName} (${suffix})`.toLowerCase())) {
+        suffix += 1;
+      }
+      finalName = `${baseName} (${suffix})`;
+    }
+
+    const now = new Date().toISOString();
+    const charId = `inst_${randomUUID()}`;
+    let templateId: string | undefined;
+
+    if (input.tier === "detailed" && sheetContent !== undefined) {
+      templateId = `tmpl_${randomUUID()}`;
+      const template: CharacterTemplate = {
+        id: templateId,
+        name: finalName,
+        version: 1,
+        content: sheetContent,
+        summary: "",
+        startingClothing: sanitizedClothing.map((c) => ({
+          slot: c.slot,
+          name: c.name,
+          ...(c.state ? { state: c.state } : {}),
+        })),
+        createdAt: now,
+        updatedAt: now,
+      };
+      fresh.characterTemplates.push(template);
+    }
+
+    const newChar: CharacterInstance = {
+      id: charId,
+      templateId,
+      playthroughId,
+      branchId: fresh.branchId,
       name: finalName,
-      version: 1,
-      content: sheetContent,
-      summary: "",
-      startingClothing: sanitizedClothing.map((c) => ({
-        slot: c.slot,
-        name: c.name,
-        ...(c.state ? { state: c.state } : {}),
-      })),
+      storyRole: generated.storyRole || "Stranger",
+      description: generated.description,
+      mood: generated.mood || "neutral",
+      towardPlayer: generated.towardPlayer || "neutral",
+      memorySummary: `${finalName} has just entered the story.`,
+      conditions: [],
+      flags: [],
+      clothing: sanitizedClothing,
       createdAt: now,
       updatedAt: now,
     };
-    loaded.characterTemplates.push(template);
-  }
 
-  const newChar: CharacterInstance = {
-    id: charId,
-    templateId,
-    playthroughId,
-    branchId: loaded.branchId,
-    name: finalName,
-    storyRole: generated.storyRole || "Stranger",
-    description: generated.description,
-    mood: generated.mood || "neutral",
-    towardPlayer: generated.towardPlayer || "neutral",
-    memorySummary: `${finalName} has just entered the story.`,
-    conditions: [],
-    flags: [],
-    clothing: sanitizedClothing,
-    createdAt: now,
-    updatedAt: now,
-  };
+    fresh.characters.push(newChar);
 
-  loaded.characters.push(newChar);
+    const shouldBeInScene = input.inScene !== false;
+    if (shouldBeInScene && !fresh.activeCharacters.includes(charId)) {
+      fresh.activeCharacters.push(charId);
+    }
 
-  const shouldBeInScene = input.inScene !== false;
-  if (shouldBeInScene && !loaded.activeCharacters.includes(charId)) {
-    loaded.activeCharacters.push(charId);
-  }
-
-  loaded.updatedAt = now;
-  updatePlaythroughRecord(dataDir, loaded);
-
-  return { ok: true, state: loaded, character: newChar };
+    fresh.updatedAt = now;
+    return {
+      state: fresh,
+      result: { ok: true as const, state: fresh, character: newChar },
+    };
+  });
 }
 
 /** @deprecated Use fleshOutCharacterAction */
@@ -1046,6 +1085,7 @@ export async function closeChapterAction(
   }
   const loaded = load(dataDir, playthroughId);
   if (isFailure(loaded)) return loaded;
+  const archiveBaseline = structuredClone(loaded);
 
   const chapterStartTurn = loaded.currentChapterStartedAtTurn ?? 1;
   loaded.chapters = loaded.chapters ?? [];
@@ -1179,7 +1219,41 @@ export async function closeChapterAction(
     });
   }
 
-  updatePlaythroughRecord(dataDir, loaded);
+  const archiveCommit = await mutatePlaythroughAsync(
+    dataDir,
+    playthroughId,
+    (onDisk) => {
+      if (!onDisk) {
+        return {
+          result: {
+            ok: false as const,
+            status: 404,
+            error: "Playthrough not found",
+          },
+        };
+      }
+      if (
+        onDisk.turn !== archiveBaseline.turn ||
+        onDisk.messages.at(-1)?.id !== archiveBaseline.messages.at(-1)?.id
+      ) {
+        return {
+          result: {
+            ok: false as const,
+            status: 409,
+            error:
+              "Playthrough timeline changed while closing chapter; please retry",
+          },
+        };
+      }
+      mergeConcurrentPlaythroughEdits(onDisk, loaded, archiveBaseline);
+      return { state: loaded, result: { ok: true as const, state: loaded } };
+    },
+  );
+  if (!archiveCommit.ok) {
+    return archiveCommit;
+  }
+  const archivedState = archiveCommit.state;
+  const openingBaseline = structuredClone(archivedState);
 
   // ── Generate the opening assistant message for the new chapter ──
   // The synthetic user instruction is hidden (not deleted) so retryAssistantTurn
@@ -1188,7 +1262,7 @@ export async function closeChapterAction(
   // "Re-summarize previous chapter" action on it.
   try {
     const openingResult = await executeTurn(
-      loaded,
+      archivedState,
       buildChapterOpeningInstruction(openingMode, openingMessage),
       provider,
       suggestedChoicesEnabled,
@@ -1207,13 +1281,52 @@ export async function closeChapterAction(
       promptConfig,
     );
     if (signal?.aborted) {
-      return { ok: true, state: loaded };
+      return { ok: true, state: archivedState };
     }
-    updatePlaythroughRecord(dataDir, openingResult.state);
-    return { ok: true, state: openingResult.state };
+    const openingCommit = await mutatePlaythroughAsync(
+      dataDir,
+      playthroughId,
+      (onDisk) => {
+        if (!onDisk) {
+          return {
+            result: {
+              ok: false as const,
+              status: 404,
+              error: "Playthrough not found",
+            },
+          };
+        }
+        if (
+          onDisk.turn !== openingBaseline.turn ||
+          onDisk.messages.at(-1)?.id !== openingBaseline.messages.at(-1)?.id
+        ) {
+          return {
+            result: {
+              ok: false as const,
+              status: 409,
+              error:
+                "Playthrough timeline changed while opening new chapter; please retry",
+            },
+          };
+        }
+        mergeConcurrentPlaythroughEdits(
+          onDisk,
+          openingResult.state,
+          openingBaseline,
+        );
+        return {
+          state: openingResult.state,
+          result: { ok: true as const, state: openingResult.state },
+        };
+      },
+    );
+    if (!openingCommit.ok) {
+      return openingCommit;
+    }
+    return { ok: true, state: openingCommit.state };
   } catch (error) {
     if (signal?.aborted) {
-      return { ok: true, state: loaded };
+      return { ok: true, state: archivedState };
     }
     // The chapter was archived successfully even if the opening failed — the
     // caller still gets the archived state back so progress isn't lost. The
@@ -1227,7 +1340,7 @@ export async function closeChapterAction(
     );
     return {
       ok: true,
-      state: loaded,
+      state: archivedState,
       warnings: [
         `Chapter archived, but opening scene generation failed: ${message}`,
       ],
@@ -1290,24 +1403,31 @@ export async function resummarizeChapterAction(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
-  // Re-read fresh record after the awaited LLM call so concurrent turns/edits/reverts are never clobbered.
-  const fresh = load(dataDir, playthroughId);
-  if (isFailure(fresh)) return fresh;
-  const freshChapter = (fresh.chapters ?? []).find((ch) => ch.id === chapterId);
-  if (!freshChapter) {
-    return { ok: false, status: 404, error: "Chapter not found" };
-  }
+  // Re-read fresh record under lock after the awaited LLM call so concurrent turns/edits/reverts are never clobbered.
+  return mutatePlaythroughAsync(dataDir, playthroughId, (fresh) => {
+    if (!fresh) {
+      return {
+        result: { ok: false as const, status: 404, error: "Playthrough not found" },
+      };
+    }
+    const freshChapter = (fresh.chapters ?? []).find(
+      (ch) => ch.id === chapterId,
+    );
+    if (!freshChapter) {
+      return {
+        result: { ok: false as const, status: 404, error: "Chapter not found" },
+      };
+    }
 
-  const now = new Date().toISOString();
-  freshChapter.name = summary.name;
-  freshChapter.shortDescription = summary.shortDescription;
-  freshChapter.fullSummary = summary.fullSummary;
-  freshChapter.updatedAt = now;
-  freshChapter.summaryDurationMs = summaryDurationMs;
-  fresh.updatedAt = now;
-  updatePlaythroughRecord(dataDir, fresh);
-
-  return { ok: true, state: fresh };
+    const now = new Date().toISOString();
+    freshChapter.name = summary.name;
+    freshChapter.shortDescription = summary.shortDescription;
+    freshChapter.fullSummary = summary.fullSummary;
+    freshChapter.updatedAt = now;
+    freshChapter.summaryDurationMs = summaryDurationMs;
+    fresh.updatedAt = now;
+    return { state: fresh, result: { ok: true as const, state: fresh } };
+  });
 }
 
 /**
@@ -1488,55 +1608,61 @@ export async function recompactMetaSummaryAction(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
-  // Re-read fresh record after the awaited LLM call so concurrent turns/edits/reverts are never clobbered.
-  const fresh = load(dataDir, playthroughId);
-  if (isFailure(fresh)) return fresh;
-  fresh.storyMetaSummaries = fresh.storyMetaSummaries ?? [];
+  // Re-read fresh record under lock after the awaited LLM call so concurrent turns/edits/reverts are never clobbered.
+  return mutatePlaythroughAsync(dataDir, playthroughId, (fresh) => {
+    if (!fresh) {
+      return {
+        result: { ok: false as const, status: 404, error: "Playthrough not found" },
+      };
+    }
+    fresh.storyMetaSummaries = fresh.storyMetaSummaries ?? [];
 
-  // Guard against a concurrent revert/truncation dropping any chapter we just compacted (BUG-023).
-  const freshChapterIds = new Set((fresh.chapters ?? []).map((ch) => ch.id));
-  if (resolvedChapters.some((ch) => !freshChapterIds.has(ch.id))) {
-    return {
-      ok: false,
-      status: 409,
-      error: "Chapters changed while Earlier Story was compacting; please retry",
-    };
-  }
+    // Guard against a concurrent revert/truncation dropping any chapter we just compacted (BUG-023).
+    const freshChapterIds = new Set((fresh.chapters ?? []).map((ch) => ch.id));
+    if (resolvedChapters.some((ch) => !freshChapterIds.has(ch.id))) {
+      return {
+        result: {
+          ok: false as const,
+          status: 409,
+          error:
+            "Chapters changed while Earlier Story was compacting; please retry",
+        },
+      };
+    }
 
-  const freshLatest =
-    fresh.storyMetaSummaries.length > 0
-      ? fresh.storyMetaSummaries[fresh.storyMetaSummaries.length - 1]
-      : undefined;
+    const freshLatest =
+      fresh.storyMetaSummaries.length > 0
+        ? fresh.storyMetaSummaries[fresh.storyMetaSummaries.length - 1]
+        : undefined;
 
-  const mergedRange = mergeChapterTurnRange(
-    resolvedChapters,
-    hasUnbackedLegacyIds && latest ? latest.turnRange : undefined,
-  );
-  const completedAt = new Date().toISOString();
+    const mergedRange = mergeChapterTurnRange(
+      resolvedChapters,
+      hasUnbackedLegacyIds && latest ? latest.turnRange : undefined,
+    );
+    const completedAt = new Date().toISOString();
 
-  if (freshLatest) {
-    const mergedIds = hasUnbackedLegacyIds
-      ? [...targetIdSet]
-      : resolvedChapters.map((ch) => ch.id);
-    freshLatest.chapterIds = mergedIds;
-    freshLatest.turnRange = mergedRange;
-    freshLatest.summary = newSummary;
-    freshLatest.updatedAt = completedAt;
-  } else {
-    fresh.storyMetaSummaries.push({
-      id: `mch_${randomUUID()}`,
-      chapterIds: resolvedChapters.map((ch) => ch.id),
-      turnRange: mergedRange,
-      summary: newSummary,
-      createdAt: completedAt,
-      updatedAt: completedAt,
-    });
-  }
+    if (freshLatest) {
+      const mergedIds = hasUnbackedLegacyIds
+        ? [...targetIdSet]
+        : resolvedChapters.map((ch) => ch.id);
+      freshLatest.chapterIds = mergedIds;
+      freshLatest.turnRange = mergedRange;
+      freshLatest.summary = newSummary;
+      freshLatest.updatedAt = completedAt;
+    } else {
+      fresh.storyMetaSummaries.push({
+        id: `mch_${randomUUID()}`,
+        chapterIds: resolvedChapters.map((ch) => ch.id),
+        turnRange: mergedRange,
+        summary: newSummary,
+        createdAt: completedAt,
+        updatedAt: completedAt,
+      });
+    }
 
-  fresh.updatedAt = completedAt;
-  updatePlaythroughRecord(dataDir, fresh);
-
-  return { ok: true, state: fresh };
+    fresh.updatedAt = completedAt;
+    return { state: fresh, result: { ok: true as const, state: fresh } };
+  });
 }
 
 export interface PlaythroughContextPatch {

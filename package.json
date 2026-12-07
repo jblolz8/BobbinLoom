@@ -12,6 +12,7 @@
     "dev:server": "tsx watch src/server/index.ts",
     "dev:client": "vite",
     "build": "vite build",
+    "build:smart": "node scripts/ensure-build.mjs",
     "start": "tsx src/server/index.ts",
     "test": "vitest run",
     "test:node": "vitest run --project node",

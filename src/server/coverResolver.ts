@@ -19,7 +19,7 @@
  *  is unresolved, and a branch is excluded from the library list anyway. */
 import type { Playthrough, PlaythroughCoverView } from "../schemas";
 import { imageFilePath } from "./imageStore";
-import { resolveCharacterPortraits } from "./store";
+import { resolveCharacterPortraits } from "./stores/characters";
 
 /** How many present characters a collage tile grid holds before the rest are counted rather
  *  than drawn — a card is too small for readable art past four. */

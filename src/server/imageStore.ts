@@ -9,12 +9,16 @@ import {
 import { dirname, join } from "node:path";
 import type { Playthrough } from "../schemas";
 import { MIME_BY_EXT } from "./imageProvider/shared";
-import { atomicWriteFile } from "./persistence";
+import {
+  atomicWriteFile,
+  isBackupEntryName,
+  isTempEntryName,
+} from "./persistence";
+import { listPlaythroughRecords } from "./stores/playthroughs";
 import {
   collectPlaythroughImageRefs,
-  listPlaythroughRecords,
   playthroughImagesDir,
-} from "./store";
+} from "./stores/shared";
 
 /** Default fallback image store directory (`data/images`); primary storage is now
  *  per-playthrough (`data/playthroughs/<play_id>/images/<sha256>.<ext>`). */
@@ -88,7 +92,12 @@ export function imageFilePath(
     try {
       const entries = readdirSync(playthroughsRoot, { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name.endsWith(".bak")) continue;
+        if (
+          !entry.isDirectory() ||
+          isBackupEntryName(entry.name) ||
+          isTempEntryName(entry.name)
+        )
+          continue;
         const candidate = join(playthroughsRoot, entry.name, "images", file);
         if (existsSync(candidate)) return candidate;
       }
@@ -119,6 +128,29 @@ export function collectReferencedImages(
   return refs;
 }
 
+/** Ref-counted set of content-addressed filenames currently being saved while
+ *  their owning playthrough JSON commit is awaiting `atomicWriteJsonAsync`.
+ *  Orphan sweeps skip pinned files so concurrent sweeps never unlink a brand-new
+ *  image before its JSON reference lands on disk. */
+const pendingImageFiles = new Map<string, number>();
+
+export function pinPendingImage(file: string): void {
+  pendingImageFiles.set(file, (pendingImageFiles.get(file) ?? 0) + 1);
+}
+
+export function unpinPendingImage(file: string): void {
+  const count = pendingImageFiles.get(file) ?? 0;
+  if (count <= 1) {
+    pendingImageFiles.delete(file);
+  } else {
+    pendingImageFiles.set(file, count - 1);
+  }
+}
+
+export function isPendingImagePinned(file: string): boolean {
+  return (pendingImageFiles.get(file) ?? 0) > 0;
+}
+
 function sweepDirReturningRemoved(
   referenced: Set<string>,
   dir: string,
@@ -126,7 +158,12 @@ function sweepDirReturningRemoved(
   const removed = new Map<string, number>();
   if (!existsSync(dir)) return removed;
   for (const entry of readdirSync(dir)) {
-    if (!FILE_RE.test(entry) || referenced.has(entry)) continue;
+    if (
+      !FILE_RE.test(entry) ||
+      referenced.has(entry) ||
+      isPendingImagePinned(entry)
+    )
+      continue;
     const fullPath = join(dir, entry);
     try {
       const sz = statSync(fullPath).size;

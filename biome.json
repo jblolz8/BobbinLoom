@@ -4,6 +4,7 @@
     "includes": [
       "src/**",
       "tests/**",
+      "scripts/**",
       "vite.config.ts",
       "vitest.config.ts",
       "package.json",
@@ -75,6 +76,45 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["src/schemas/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "./index": "Schema submodules must import sibling modules directly, never the ./index barrel.",
+                  "react": "src/schemas must remain pure and decoupled from React.",
+                  "react-dom": "src/schemas must remain pure and decoupled from React.",
+                  "fs": "src/schemas must remain pure and browser-safe.",
+                  "path": "src/schemas must remain pure and browser-safe.",
+                  "crypto": "src/schemas must remain pure and browser-safe.",
+                  "os": "src/schemas must remain pure and browser-safe.",
+                  "child_process": "src/schemas must remain pure and browser-safe.",
+                  "url": "src/schemas must remain pure and browser-safe."
+                },
+                "patterns": [
+                  {
+                    "group": ["node:*"],
+                    "message": "src/schemas must remain pure and browser-safe."
+                  },
+                  {
+                    "group": ["react/**", "react-dom/**"],
+                    "message": "src/schemas must remain pure and decoupled from React."
+                  },
+                  {
+                    "group": ["**/engine/**", "**/server/**", "**/client/**"],
+                    "message": "src/schemas is Layer 0 and must not import from engine, server, or client."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     {
       "includes": ["src/engine/**"],
       "linter": {

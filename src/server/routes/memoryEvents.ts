@@ -7,6 +7,7 @@ import {
   updateMemoryEventAction,
 } from "../memoryEventActions";
 import type { ProviderManager } from "../providerManager";
+import { withPlaythroughLock } from "../store";
 import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
@@ -123,7 +124,9 @@ export const memoryEventRoutes: FastifyPluginAsync<
       const params = z
         .object({ id: z.string(), eventId: z.string() })
         .parse(request.params);
-      const result = deleteMemoryEventAction(dataDir, params.id, params.eventId);
+      const result = await withPlaythroughLock(dataDir, params.id, () =>
+        deleteMemoryEventAction(dataDir, params.id, params.eventId),
+      );
       if (!result.ok) {
         return reply.code(result.status).send({ error: result.error });
       }

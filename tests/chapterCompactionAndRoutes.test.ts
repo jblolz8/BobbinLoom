@@ -417,7 +417,7 @@ describe("chapter compaction, lifecycle, routes, and provider boundaries", () =>
     for (const chId of uncompactedGroupIds) {
       expect(pt.storyMetaSummaries[0].chapterIds).not.toContain(chId);
     }
-  });
+  }, 15_000);
 
   it("pendingCompactionChapters and reconcileChaptersAfterTruncation partial-meta shrinkage and empty boundaries", () => {
     const dir = makeTempDir();

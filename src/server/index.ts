@@ -9,8 +9,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadAppSettings } from "./appSettingsStore";
+import { cleanupStaleTmp } from "./persistence";
 import { injectThemeFirstPaint } from "./themeFirstPaint";
-import { settingsDir as defaultSettingsDir } from "./routes/helpers";
+import {
+  dataDir as defaultPlaythroughsDir,
+  settingsDir as defaultSettingsDir,
+} from "./routes/helpers";
+import { CHARACTERS_DIR } from "./stores/characters";
+import { LOREBOOKS_DIR } from "./stores/lorebooks";
+import { PERSONAS_DIR } from "./stores/personas";
 import type { ProviderManager } from "./providerManager";
 
 import { characterRoutes } from "./routes/characters";
@@ -146,6 +153,16 @@ export async function buildApp(
 }
 
 async function main(): Promise<void> {
+  // Single startup sweep for orphaned crash temp files (never called per write).
+  for (const dir of [
+    defaultSettingsDir,
+    defaultPlaythroughsDir,
+    CHARACTERS_DIR,
+    PERSONAS_DIR,
+    LOREBOOKS_DIR,
+  ]) {
+    cleanupStaleTmp(dir);
+  }
   const app = await buildApp({ logger: true, serveStatic: true });
 
   const port = Number(process.env.PORT ?? 8787);

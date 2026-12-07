@@ -53,11 +53,11 @@ if not exist node_modules\ (
 )
 
 REM ------------------------------------------------------------------
-REM 3. Build the client bundle
+REM 3. Build the client bundle (skipped when dist\ is already up to date)
 REM ------------------------------------------------------------------
 echo.
-echo Building client bundle...
-call npm run build
+echo Checking client bundle...
+node scripts\ensure-build.mjs %*
 if %ERRORLEVEL% neq 0 (
     echo.
     echo [FAIL] Client build failed — see the output above.

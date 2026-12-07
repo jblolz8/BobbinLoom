@@ -11,7 +11,11 @@ import {
 } from "../engine/engine";
 import type { MemoryEvent, Playthrough } from "../schemas";
 import type { EmbeddingProvider } from "./provider";
-import { getPlaythroughRecord, updatePlaythroughRecord } from "./store";
+import {
+  getPlaythroughRecord,
+  mutatePlaythroughAsync,
+  updatePlaythroughRecord,
+} from "./store";
 
 type ActionFailure = {
   ok: false;
@@ -94,21 +98,23 @@ export async function createMemoryEventAction(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
-  // Re-read fresh only if an async embedding call actually awaited.
-  const target = didAwaitEmbedding
-    ? getPlaythroughRecord(dataDir, playthroughId)
-    : (initial ?? getPlaythroughRecord(dataDir, playthroughId));
-  if (!target) {
-    return { ok: false, status: 404, error: "Playthrough not found" };
-  }
-
-  const { playthrough: next, event } = addMemoryEvent(target, {
-    ...input,
-    summary,
-    ...(embedding ? { embedding, embeddingModel } : {}),
+  return mutatePlaythroughAsync(dataDir, playthroughId, (target) => {
+    if (!target) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Playthrough not found",
+        },
+      };
+    }
+    const { playthrough: next, event } = addMemoryEvent(target, {
+      ...input,
+      summary,
+      ...(embedding ? { embedding, embeddingModel } : {}),
+    });
+    return { state: next, result: { ok: true as const, state: next, event } };
   });
-  updatePlaythroughRecord(dataDir, next);
-  return { ok: true, state: next, event };
 }
 
 export async function updateMemoryEventAction(
@@ -172,21 +178,35 @@ export async function updateMemoryEventAction(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
-  // Reuse `initial` directly when no async embed ran (Pin, tags, turn, or Keyword Only).
-  const target = didAwaitEmbedding
-    ? getPlaythroughRecord(dataDir, playthroughId)
-    : initial;
-  if (!target) {
-    return { ok: false, status: 404, error: "Playthrough not found" };
-  }
-
-  const result = updateMemoryEvent(target, eventId, nextPatch);
-  if (!result) {
-    return { ok: false, status: 404, error: "Memory event not found" };
-  }
-
-  updatePlaythroughRecord(dataDir, result.playthrough);
-  return { ok: true, state: result.playthrough, event: result.event };
+  return mutatePlaythroughAsync(dataDir, playthroughId, (target) => {
+    if (!target) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Playthrough not found",
+        },
+      };
+    }
+    const result = updateMemoryEvent(target, eventId, nextPatch);
+    if (!result) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Memory event not found",
+        },
+      };
+    }
+    return {
+      state: result.playthrough,
+      result: {
+        ok: true as const,
+        state: result.playthrough,
+        event: result.event,
+      },
+    };
+  });
 }
 
 export function deleteMemoryEventAction(
@@ -306,26 +326,31 @@ export async function backfillMemoryEventsAction(
     };
   }
 
-  const fresh = getPlaythroughRecord(dataDir, playthroughId);
-  if (!fresh) {
-    return { ok: false, status: 404, error: "Playthrough not found" };
-  }
+  return mutatePlaythroughAsync(dataDir, playthroughId, (fresh) => {
+    if (!fresh) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Playthrough not found",
+        },
+      };
+    }
+    const appliedIds = new Set<string>();
+    const next = applyMemoryEmbeddings(fresh, updates, appliedIds);
+    const staleSkipped = updates.size - appliedIds.size;
+    const totalSkipped = skippedCount + staleSkipped;
 
-  const appliedIds = new Set<string>();
-  const next = applyMemoryEmbeddings(fresh, updates, appliedIds);
-  const staleSkipped = updates.size - appliedIds.size;
-  skippedCount += staleSkipped;
-
-  if (appliedIds.size > 0) {
-    updatePlaythroughRecord(dataDir, next);
-  }
-
-  return {
-    ok: true,
-    state: next,
-    embeddedCount: appliedIds.size,
-    skippedCount,
-    failedCount,
-    ...(failedCount > 0 && lastError ? { error: lastError } : {}),
-  };
+    return {
+      ...(appliedIds.size > 0 ? { state: next } : {}),
+      result: {
+        ok: true as const,
+        state: next,
+        embeddedCount: appliedIds.size,
+        skippedCount: totalSkipped,
+        failedCount,
+        ...(failedCount > 0 && lastError ? { error: lastError } : {}),
+      },
+    };
+  });
 }

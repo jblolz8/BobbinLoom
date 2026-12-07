@@ -14,21 +14,24 @@ import {
   createBlankPlaythroughRecord,
   createPlaythroughFromSeedRecord,
   createPlaythroughRecord,
-  deletePlaythroughRecord,
+  deletePlaythroughRecordAsync,
   duplicatePlaythroughRecord,
   branchPlaythroughRecord,
   getLorebook,
   getPersona,
   getPlaythroughRecord,
+  getPlaythroughRecordAsync,
   listPlaythroughSummaries,
   listPlaythroughTimelines,
   loadDefaultPersona,
+  mutatePlaythroughAsync,
   renamePlaythroughRecord,
   resolveCast,
   resolvePresetForGeneration,
   setPlaythroughCoverRecord,
   setPlaythroughTagsRecord,
   updatePlaythroughRecord,
+  withPlaythroughLock,
 } from "../store";
 import {
   closeChapterAction,
@@ -272,7 +275,7 @@ export const playthroughRoutes: FastifyPluginAsync<
     const query = z
       .object({ deleteBranches: z.string().optional() })
       .parse(request.query ?? {});
-    const deleted = deletePlaythroughRecord(dataDir, params.id, {
+    const deleted = await deletePlaythroughRecordAsync(dataDir, params.id, {
       deleteBranches: query.deleteBranches === "true",
     });
     if (!deleted)
@@ -296,7 +299,9 @@ export const playthroughRoutes: FastifyPluginAsync<
   app.put("/api/playthroughs/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
     const body = RenameBody.parse(request.body ?? {});
-    const updated = renamePlaythroughRecord(dataDir, params.id, body.name);
+    const updated = await withPlaythroughLock(dataDir, params.id, () =>
+      renamePlaythroughRecord(dataDir, params.id, body.name),
+    );
     if (!updated)
       return reply.code(404).send({ error: "Playthrough not found" });
     return updated;
@@ -305,7 +310,9 @@ export const playthroughRoutes: FastifyPluginAsync<
   app.put("/api/playthroughs/:id/tags", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
     const body = TagsBody.parse(request.body ?? {});
-    const updated = setPlaythroughTagsRecord(dataDir, params.id, body.tags);
+    const updated = await withPlaythroughLock(dataDir, params.id, () =>
+      setPlaythroughTagsRecord(dataDir, params.id, body.tags),
+    );
     if (!updated)
       return reply.code(404).send({ error: "Playthrough not found" });
     return updated;
@@ -498,9 +505,11 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!imageFilePath(body.file, imagesDir, dataDir, params.id)) {
       return reply.code(400).send({ error: "Unknown image file" });
     }
-    const updated = setPlaythroughCoverRecord(dataDir, params.id, {
-      file: body.file,
-    });
+    const updated = await withPlaythroughLock(dataDir, params.id, () =>
+      setPlaythroughCoverRecord(dataDir, params.id, {
+        file: body.file,
+      }),
+    );
     if (!updated)
       return reply.code(404).send({ error: "Playthrough not found" });
     // The whole document, like the rename route: the client already treats that response as
@@ -512,7 +521,9 @@ export const playthroughRoutes: FastifyPluginAsync<
   // placeholder). Idempotent: clearing a cover that is already absent still returns the record.
   app.delete("/api/playthroughs/:id/cover", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const updated = setPlaythroughCoverRecord(dataDir, params.id, null);
+    const updated = await withPlaythroughLock(dataDir, params.id, () =>
+      setPlaythroughCoverRecord(dataDir, params.id, null),
+    );
     if (!updated)
       return reply.code(404).send({ error: "Playthrough not found" });
     return updated;
@@ -530,18 +541,26 @@ export const playthroughRoutes: FastifyPluginAsync<
       "draft payload",
     );
     if (!body) return;
-    const playthrough = getPlaythroughRecord(dataDir, params.id);
-    if (!playthrough)
+    const draftUpdatedAt = await mutatePlaythroughAsync(
+      dataDir,
+      params.id,
+      (playthrough) => {
+        if (!playthrough) return { result: null };
+        playthrough.draft = body.content;
+        playthrough.draftUpdatedAt = new Date().toISOString();
+        return { state: playthrough, result: playthrough.draftUpdatedAt };
+      },
+    );
+    if (!draftUpdatedAt)
       return reply.code(404).send({ error: "Playthrough not found" });
-    playthrough.draft = body.content;
-    playthrough.draftUpdatedAt = new Date().toISOString();
-    updatePlaythroughRecord(dataDir, playthrough);
-    return { ok: true, draftUpdatedAt: playthrough.draftUpdatedAt };
+    return { ok: true, draftUpdatedAt };
   });
 
   app.post("/api/playthroughs/:id/duplicate", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const clone = duplicatePlaythroughRecord(dataDir, params.id);
+    const clone = await withPlaythroughLock(dataDir, params.id, () =>
+      duplicatePlaythroughRecord(dataDir, params.id),
+    );
     if (!clone) return reply.code(404).send({ error: "Playthrough not found" });
     return reply.code(201).send(clone);
   });
@@ -554,11 +573,8 @@ export const playthroughRoutes: FastifyPluginAsync<
         name: z.string().optional(),
       })
       .parse(request.body ?? {});
-    const branched = branchPlaythroughRecord(
-      dataDir,
-      params.id,
-      body.messageId,
-      body.name,
+    const branched = await withPlaythroughLock(dataDir, params.id, () =>
+      branchPlaythroughRecord(dataDir, params.id, body.messageId, body.name),
     );
     if (!branched)
       return reply
@@ -835,13 +851,15 @@ export const playthroughRoutes: FastifyPluginAsync<
       });
     }
 
-    const result = updatePlaythroughContextAction(
-      dataDir,
-      params.id,
-      parsedBody.data,
-      lorebooksDir
-        ? { getLorebook: (id) => getLorebook(id, lorebooksDir) }
-        : undefined,
+    const result = await withPlaythroughLock(dataDir, params.id, () =>
+      updatePlaythroughContextAction(
+        dataDir,
+        params.id,
+        parsedBody.data,
+        lorebooksDir
+          ? { getLorebook: (id) => getLorebook(id, lorebooksDir) }
+          : undefined,
+      ),
     );
     if (!result.ok) {
       return reply.code(result.status).send({ error: result.error });
@@ -860,13 +878,15 @@ export const playthroughRoutes: FastifyPluginAsync<
         "world-state action payload",
       );
       if (!body) return;
-      const result = worldStateAction(
-        dataDir,
-        params.id,
-        body.worldStateId,
-        body.action,
-        body.name,
-        body.description,
+      const result = await withPlaythroughLock(dataDir, params.id, () =>
+        worldStateAction(
+          dataDir,
+          params.id,
+          body.worldStateId,
+          body.action,
+          body.name,
+          body.description,
+        ),
       );
       if (!result.ok)
         return reply.code(result.status).send({ error: result.error });
@@ -884,27 +904,33 @@ export const playthroughRoutes: FastifyPluginAsync<
     );
     if (!body) return;
 
-    const playthrough = getPlaythroughRecord(dataDir, params.id);
-    if (!playthrough)
+    const updated = await mutatePlaythroughAsync(
+      dataDir,
+      params.id,
+      (playthrough) => {
+        if (!playthrough) return { result: null };
+
+        if (body.name !== undefined) playthrough.playerCharacter.name = body.name;
+        if (body.description !== undefined)
+          playthrough.playerCharacter.description = body.description;
+        if (body.bodyType !== undefined)
+          playthrough.playerCharacter.bodyType = body.bodyType;
+        if (body.appearance !== undefined)
+          playthrough.playerCharacter.appearance = body.appearance;
+        if (body.conditions !== undefined)
+          playthrough.playerCharacter.conditions = body.conditions;
+        if (body.flags !== undefined)
+          playthrough.playerCharacter.flags = body.flags;
+        if (body.clothing !== undefined)
+          playthrough.playerCharacter.clothing = body.clothing;
+
+        playthrough.updatedAt = new Date().toISOString();
+        return { state: playthrough, result: playthrough };
+      },
+    );
+    if (!updated)
       return reply.code(404).send({ error: "Playthrough not found" });
-
-    if (body.name !== undefined) playthrough.playerCharacter.name = body.name;
-    if (body.description !== undefined)
-      playthrough.playerCharacter.description = body.description;
-    if (body.bodyType !== undefined)
-      playthrough.playerCharacter.bodyType = body.bodyType;
-    if (body.appearance !== undefined)
-      playthrough.playerCharacter.appearance = body.appearance;
-    if (body.conditions !== undefined)
-      playthrough.playerCharacter.conditions = body.conditions;
-    if (body.flags !== undefined)
-      playthrough.playerCharacter.flags = body.flags;
-    if (body.clothing !== undefined)
-      playthrough.playerCharacter.clothing = body.clothing;
-
-    playthrough.updatedAt = new Date().toISOString();
-    updatePlaythroughRecord(dataDir, playthrough);
-    return playthrough;
+    return updated;
   });
 
   app.post(
@@ -995,11 +1021,8 @@ export const playthroughRoutes: FastifyPluginAsync<
       const { id, characterId } = z
         .object({ id: z.string(), characterId: z.string() })
         .parse(request.params);
-      const result = revertToSimpleCharacterAction(
-        dataDir,
-        id,
-        characterId,
-        imagesDir,
+      const result = await withPlaythroughLock(dataDir, id, () =>
+        revertToSimpleCharacterAction(dataDir, id, characterId, imagesDir),
       );
       if (!result.ok)
         return reply.code(result.status).send({ error: result.error });
@@ -1111,7 +1134,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         });
     }
 
-    const playthrough = getPlaythroughRecord(dataDir, params.id);
+    const playthrough = await getPlaythroughRecordAsync(dataDir, params.id);
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
 
@@ -1251,11 +1274,13 @@ export const playthroughRoutes: FastifyPluginAsync<
         });
       }
 
-      const result = updateChapterAction(
-        dataDir,
-        params.id,
-        params.chapterId,
-        parsedBody.data,
+      const result = await withPlaythroughLock(dataDir, params.id, () =>
+        updateChapterAction(
+          dataDir,
+          params.id,
+          params.chapterId,
+          parsedBody.data,
+        ),
       );
       if (!result.ok)
         return reply.code(result.status).send({ error: result.error });
@@ -1274,10 +1299,8 @@ export const playthroughRoutes: FastifyPluginAsync<
       });
     }
 
-    const result = updateMetaSummaryAction(
-      dataDir,
-      params.id,
-      parsedBody.data.summary,
+    const result = await withPlaythroughLock(dataDir, params.id, () =>
+      updateMetaSummaryAction(dataDir, params.id, parsedBody.data.summary),
     );
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });

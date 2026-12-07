@@ -27,9 +27,11 @@ import {
 import {
   imageFilePath,
   mimeForFile,
+  pinPendingImage,
   saveImageBytes,
   sweepOrphansInDataDir,
   sweepOrphansWithStats,
+  unpinPendingImage,
   IMAGES_DIR,
 } from "../imageStore";
 import { transcodeToWebp } from "../imageTranscode";
@@ -47,9 +49,10 @@ import {
   cleanupBackupFiles,
   computeStorageBreakdown,
   getPlaythroughRecord,
+  getPlaythroughRecordAsync,
   linkOrCopyFile,
+  mutatePlaythroughAsync,
   playthroughImagesDir,
-  updatePlaythroughRecord,
 } from "../store";
 import { loadPromptConfig } from "../promptConfigStore";
 import {
@@ -573,25 +576,59 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .code(400)
           .send({ error: "The request body must be a JSON object." });
 
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough)
-        return reply.code(404).send({ error: "Playthrough not found" });
-      const message = playthrough.messages.find(
-        (m) => m.id === params.messageId,
-      );
-      if (!message) return reply.code(404).send({ error: "Message not found" });
-      // A ref that is not on the message means the client is looking at a stale
-      // record (a branch, a replay, another window): reported rather than created.
-      const image = (message.images ?? []).find(
-        (candidate) => candidate.file === params.file,
-      );
-      if (!image) return reply.code(404).send({ error: "Image not found" });
+      const outcome = await mutatePlaythroughAsync(
+        dataDir,
+        params.id,
+        (playthrough) => {
+          if (!playthrough) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
+          const message = playthrough.messages.find(
+            (m) => m.id === params.messageId,
+          );
+          if (!message) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Message not found",
+              },
+            };
+          }
+          // A ref that is not on the message means the client is looking at a stale
+          // record (a branch, a replay, another window): reported rather than created.
+          const image = (message.images ?? []).find(
+            (candidate) => candidate.file === params.file,
+          );
+          if (!image) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Image not found",
+              },
+            };
+          }
 
-      // Stored the way every other request on the record is: one line, serialized
-      // from the parsed object.
-      image.request = JSON.stringify(parsed);
-      updatePlaythroughRecord(dataDir, playthrough);
-      return reply.send({ playthrough });
+          // Stored the way every other request on the record is: one line, serialized
+          // from the parsed object.
+          image.request = JSON.stringify(parsed);
+          return {
+            state: playthrough,
+            result: { ok: true as const, playthrough },
+          };
+        },
+      );
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send({ error: outcome.error });
+      }
+      return reply.send({ playthrough: outcome.playthrough });
     },
   );
 
@@ -603,42 +640,65 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       const params = z
         .object({ id: z.string(), messageId: z.string(), file: z.string() })
         .parse(request.params);
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough)
-        return reply.code(404).send({ error: "Playthrough not found" });
-
-      const message = playthrough.messages.find(
-        (m) => m.id === params.messageId,
-      );
-      if (!message) return reply.code(404).send({ error: "Message not found" });
-
-      // `file` is only ever compared against stored refs (never joined onto a
-      // path), and the sweep refuses non-hash names — no traversal surface here.
-      const remaining = (message.images ?? []).filter(
-        (image) => image.file !== params.file,
-      );
-      if (remaining.length !== (message.images ?? []).length) {
-        if (remaining.length) message.images = remaining;
-        else delete message.images;
-        // A cover is a SECOND kind of reference to these bytes. When this is the image the card
-        // wears and nothing else in the playthrough (another message or the gallery pool) still
-        // holds it, the pointer goes in the same write that drops the ref.
-        const stillReferenced =
-          (playthrough.galleryImages ?? []).some(
-            (g) => g.file === params.file,
-          ) ||
-          playthrough.messages.some((m) =>
-            (m.images ?? []).some((img) => img.file === params.file),
+      const outcome = await mutatePlaythroughAsync(
+        dataDir,
+        params.id,
+        (playthrough) => {
+          if (!playthrough) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
+          const message = playthrough.messages.find(
+            (m) => m.id === params.messageId,
           );
-        if (!stillReferenced && playthrough.cover?.file === params.file) {
-          delete playthrough.cover;
-        }
-        updatePlaythroughRecord(dataDir, playthrough);
-        // Best-effort, like the playthrough-delete and truncate sites: the
-        // reference is ALREADY gone from the persisted record, so a failed sweep
-        // must not report the removal as failed (and must not leave the client
-        // showing "nothing was changed" over a change that landed). The file is
-        // collected by the next sweep or the manual endpoint.
+          if (!message) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Message not found",
+              },
+            };
+          }
+
+          // `file` is only ever compared against stored refs (never joined onto a
+          // path), and the sweep refuses non-hash names — no traversal surface here.
+          const remaining = (message.images ?? []).filter(
+            (image) => image.file !== params.file,
+          );
+          const changed = remaining.length !== (message.images ?? []).length;
+          if (changed) {
+            if (remaining.length) message.images = remaining;
+            else delete message.images;
+            // A cover is a SECOND kind of reference to these bytes. When this is the image the card
+            // wears and nothing else in the playthrough (another message or the gallery pool) still
+            // holds it, the pointer goes in the same write that drops the ref.
+            const stillReferenced =
+              (playthrough.galleryImages ?? []).some(
+                (g) => g.file === params.file,
+              ) ||
+              playthrough.messages.some((m) =>
+                (m.images ?? []).some((img) => img.file === params.file),
+              );
+            if (!stillReferenced && playthrough.cover?.file === params.file) {
+              delete playthrough.cover;
+            }
+          }
+          return {
+            ...(changed ? { state: playthrough } : {}),
+            result: { ok: true as const, playthrough, changed },
+          };
+        },
+      );
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send({ error: outcome.error });
+      }
+      if (outcome.changed) {
         try {
           sweepOrphansInDataDir(dataDir, imagesDir);
         } catch (error) {
@@ -648,7 +708,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           );
         }
       }
-      return reply.send({ playthrough });
+      return reply.send({ playthrough: outcome.playthrough });
     },
   );
 
@@ -670,8 +730,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .code(400)
           .send({ error: "A valid base64 image payload is required." });
       }
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough) {
+      const initial = await getPlaythroughRecordAsync(dataDir, params.id);
+      if (!initial) {
         return reply.code(404).send({ error: "Playthrough not found" });
       }
 
@@ -693,22 +753,6 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       const fallbackExt =
         rawExt === "jpg" || rawExt === "webp" ? rawExt : "png";
       const transcoded = await transcodeToWebp(bytes, fallbackExt);
-      const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-      const { file } = saveImageBytes(
-        transcoded.bytes,
-        transcoded.mime,
-        ptImagesDir,
-      );
-      if (options.imagesDir) {
-        try {
-          linkOrCopyFile(
-            join(ptImagesDir, file),
-            join(options.imagesDir, file),
-          );
-        } catch {
-          /* ignore test-seam mirror failure */
-        }
-      }
 
       const cleanLabel = (
         parsedBody.data.label?.trim() ||
@@ -716,19 +760,56 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         ""
       ).trim();
       const createdAt = new Date().toISOString();
-      const entry: GalleryImage = {
-        file,
-        ...(cleanLabel ? { label: cleanLabel } : {}),
-        createdAt,
-      };
 
-      const existing = (playthrough.galleryImages ?? []).filter(
-        (g) => g.file !== file,
-      );
-      playthrough.galleryImages = [...existing, entry];
-      updatePlaythroughRecord(dataDir, playthrough);
+      const pinnedFiles: string[] = [];
+      let committed: { playthrough: Playthrough; image: GalleryImage } | null;
+      try {
+        committed = await mutatePlaythroughAsync(
+          dataDir,
+          params.id,
+          (fresh) => {
+            if (!fresh) return { result: null };
+            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
+            const { file } = saveImageBytes(
+              transcoded.bytes,
+              transcoded.mime,
+              ptImagesDir,
+            );
+            pinPendingImage(file);
+            pinnedFiles.push(file);
+            if (options.imagesDir) {
+              try {
+                linkOrCopyFile(
+                  join(ptImagesDir, file),
+                  join(options.imagesDir, file),
+                );
+              } catch {
+                /* ignore test-seam mirror failure */
+              }
+            }
+            const entry: GalleryImage = {
+              file,
+              ...(cleanLabel ? { label: cleanLabel } : {}),
+              createdAt,
+            };
+            const existing = (fresh.galleryImages ?? []).filter(
+              (g) => g.file !== file,
+            );
+            fresh.galleryImages = [...existing, entry];
+            return {
+              state: fresh,
+              result: { playthrough: fresh, image: entry },
+            };
+          },
+        );
+      } finally {
+        for (const f of pinnedFiles) unpinPendingImage(f);
+      }
+      if (!committed) {
+        return reply.code(404).send({ error: "Playthrough not found" });
+      }
 
-      return reply.code(201).send({ playthrough, image: entry });
+      return reply.code(201).send(committed);
     },
   );
 
@@ -738,41 +819,52 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
     const params = z
       .object({ id: z.string(), file: z.string() })
       .parse(request.params);
-    const playthrough = getPlaythroughRecord(dataDir, params.id);
-    if (!playthrough) {
+    const outcome = await mutatePlaythroughAsync(
+      dataDir,
+      params.id,
+      (playthrough) => {
+        if (!playthrough) return { result: null };
+        let changed = false;
+
+        if (playthrough.galleryImages) {
+          const nextGallery = playthrough.galleryImages.filter(
+            (g) => g.file !== params.file,
+          );
+          if (nextGallery.length !== playthrough.galleryImages.length) {
+            changed = true;
+            if (nextGallery.length > 0) playthrough.galleryImages = nextGallery;
+            else delete playthrough.galleryImages;
+          }
+        }
+
+        for (const msg of playthrough.messages) {
+          if (!msg.images?.length) continue;
+          const nextImages = msg.images.filter(
+            (img) => img.file !== params.file,
+          );
+          if (nextImages.length !== msg.images.length) {
+            changed = true;
+            if (nextImages.length > 0) msg.images = nextImages;
+            else delete msg.images;
+          }
+        }
+
+        if (playthrough.cover?.file === params.file) {
+          delete playthrough.cover;
+          changed = true;
+        }
+
+        return {
+          ...(changed ? { state: playthrough } : {}),
+          result: { playthrough, changed },
+        };
+      },
+    );
+    if (!outcome) {
       return reply.code(404).send({ error: "Playthrough not found" });
     }
 
-    let changed = false;
-
-    if (playthrough.galleryImages) {
-      const nextGallery = playthrough.galleryImages.filter(
-        (g) => g.file !== params.file,
-      );
-      if (nextGallery.length !== playthrough.galleryImages.length) {
-        changed = true;
-        if (nextGallery.length > 0) playthrough.galleryImages = nextGallery;
-        else delete playthrough.galleryImages;
-      }
-    }
-
-    for (const msg of playthrough.messages) {
-      if (!msg.images?.length) continue;
-      const nextImages = msg.images.filter((img) => img.file !== params.file);
-      if (nextImages.length !== msg.images.length) {
-        changed = true;
-        if (nextImages.length > 0) msg.images = nextImages;
-        else delete msg.images;
-      }
-    }
-
-    if (playthrough.cover?.file === params.file) {
-      delete playthrough.cover;
-      changed = true;
-    }
-
-    if (changed) {
-      updatePlaythroughRecord(dataDir, playthrough);
+    if (outcome.changed) {
       try {
         sweepOrphansInDataDir(dataDir, imagesDir);
       } catch (error) {
@@ -783,7 +875,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       }
     }
 
-    return reply.send({ playthrough });
+    return reply.send({ playthrough: outcome.playthrough });
   });
 
   // Attach an image (either an existing playthrough/gallery file or a new upload)
@@ -809,26 +901,25 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .send({ error: "Invalid image attachment request body." });
       }
 
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough) {
+      const initial = await getPlaythroughRecordAsync(dataDir, params.id);
+      if (!initial) {
         return reply.code(404).send({ error: "Playthrough not found" });
       }
 
-      const message = playthrough.messages.find(
-        (m) => m.id === params.messageId,
-      );
-      if (!message) {
+      if (!initial.messages.some((m) => m.id === params.messageId)) {
         return reply.code(404).send({ error: "Message not found" });
       }
 
       const body = parsedBody.data;
       const createdAt = new Date().toISOString();
-      let targetFile: string;
-      let resolvedLabel = (
+      const baseLabel = (
         body.label?.trim() ||
         body.fileName?.replace(/\.[^.]+$/, "").trim() ||
         ""
       ).trim();
+
+      let transcodedUpload: { bytes: Buffer; mime: string } | null = null;
+      let existingFileRef: string | null = null;
 
       if (body.dataBase64 && body.dataBase64.trim()) {
         const rawBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/, "");
@@ -844,54 +935,11 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             ?.replace(/^jpeg$/, "jpg") || "png";
         const fallbackExt =
           rawExt === "jpg" || rawExt === "webp" ? rawExt : "png";
-        const transcoded = await transcodeToWebp(bytes, fallbackExt);
-        const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-        const saved = saveImageBytes(
-          transcoded.bytes,
-          transcoded.mime,
-          ptImagesDir,
-        );
-        targetFile = saved.file;
-        if (options.imagesDir) {
-          try {
-            linkOrCopyFile(
-              join(ptImagesDir, targetFile),
-              join(options.imagesDir, targetFile),
-            );
-          } catch {
-            /* ignore test-seam mirror failure */
-          }
-        }
-
-        const entry: GalleryImage = {
-          file: targetFile,
-          ...(resolvedLabel ? { label: resolvedLabel } : {}),
-          createdAt,
-        };
-        const existingGallery = (playthrough.galleryImages ?? []).filter(
-          (g) => g.file !== targetFile,
-        );
-        playthrough.galleryImages = [...existingGallery, entry];
+        transcodedUpload = await transcodeToWebp(bytes, fallbackExt);
       } else if (body.file && body.file.trim()) {
-        targetFile = body.file.trim();
-        if (!imageFilePath(targetFile, imagesDir, dataDir, params.id)) {
+        existingFileRef = body.file.trim();
+        if (!imageFilePath(existingFileRef, imagesDir, dataDir, params.id)) {
           return reply.code(400).send({ error: "Unknown image file" });
-        }
-        if (!resolvedLabel) {
-          const fromGallery = (playthrough.galleryImages ?? []).find(
-            (g) => g.file === targetFile,
-          )?.label;
-          let fromMessages: string | undefined;
-          for (let i = playthrough.messages.length - 1; i >= 0; i -= 1) {
-            const match = (playthrough.messages[i].images ?? []).find(
-              (img) => img.file === targetFile && img.prompt,
-            );
-            if (match?.prompt) {
-              fromMessages = match.prompt;
-              break;
-            }
-          }
-          resolvedLabel = fromGallery || fromMessages || "";
         }
       } else {
         return reply
@@ -899,32 +947,126 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .send({ error: "Provide either file or dataBase64 to attach." });
       }
 
-      const existingImages = message.images ?? [];
-      const alreadyOnMessage = existingImages.find(
-        (img) => img.file === targetFile,
-      );
-      const imageRef: MessageImage = alreadyOnMessage ?? {
-        file: targetFile,
-        prompt: resolvedLabel,
-        providerId: "",
-        model: "",
-        createdAt,
-      };
-      if (!alreadyOnMessage) {
-        message.images = [...existingImages, imageRef];
-      } else if (body.label !== undefined && resolvedLabel) {
-        alreadyOnMessage.prompt = resolvedLabel;
+      const pinnedFiles: string[] = [];
+      let outcome:
+        | { ok: false; status: number; error: string }
+        | { ok: true; playthrough: Playthrough; image: MessageImage };
+      try {
+        outcome = await mutatePlaythroughAsync(dataDir, params.id, (fresh) => {
+          if (!fresh) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
+          const message = fresh.messages.find(
+            (m) => m.id === params.messageId,
+          );
+          if (!message) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Message not found",
+              },
+            };
+          }
+
+          let targetFile: string;
+          let resolvedLabel = baseLabel;
+
+          if (transcodedUpload) {
+            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
+            const saved = saveImageBytes(
+              transcodedUpload.bytes,
+              transcodedUpload.mime,
+              ptImagesDir,
+            );
+            targetFile = saved.file;
+            pinPendingImage(targetFile);
+            pinnedFiles.push(targetFile);
+            if (options.imagesDir) {
+              try {
+                linkOrCopyFile(
+                  join(ptImagesDir, targetFile),
+                  join(options.imagesDir, targetFile),
+                );
+              } catch {
+                /* ignore test-seam mirror failure */
+              }
+            }
+            const entry: GalleryImage = {
+              file: targetFile,
+              ...(resolvedLabel ? { label: resolvedLabel } : {}),
+              createdAt,
+            };
+            const existingGallery = (fresh.galleryImages ?? []).filter(
+              (g) => g.file !== targetFile,
+            );
+            fresh.galleryImages = [...existingGallery, entry];
+          } else {
+            targetFile = existingFileRef!;
+            if (!resolvedLabel) {
+              const fromGallery = (fresh.galleryImages ?? []).find(
+                (g) => g.file === targetFile,
+              )?.label;
+              let fromMessages: string | undefined;
+              for (let i = fresh.messages.length - 1; i >= 0; i -= 1) {
+                const match = (fresh.messages[i].images ?? []).find(
+                  (img) => img.file === targetFile && img.prompt,
+                );
+                if (match?.prompt) {
+                  fromMessages = match.prompt;
+                  break;
+                }
+              }
+              resolvedLabel = fromGallery || fromMessages || "";
+            }
+          }
+
+          const existingImages = message.images ?? [];
+          const alreadyOnMessage = existingImages.find(
+            (img) => img.file === targetFile,
+          );
+          const imageRef: MessageImage = alreadyOnMessage ?? {
+            file: targetFile,
+            prompt: resolvedLabel,
+            providerId: "",
+            model: "",
+            createdAt,
+          };
+          if (!alreadyOnMessage) {
+            message.images = [...existingImages, imageRef];
+          } else if (body.label !== undefined && resolvedLabel) {
+            alreadyOnMessage.prompt = resolvedLabel;
+          }
+
+          if (body.useAsCover) {
+            fresh.cover = {
+              file: targetFile,
+              updatedAt: createdAt,
+            };
+          }
+
+          return {
+            state: fresh,
+            result: { ok: true as const, playthrough: fresh, image: imageRef },
+          };
+        });
+      } finally {
+        for (const f of pinnedFiles) unpinPendingImage(f);
       }
 
-      if (body.useAsCover) {
-        playthrough.cover = {
-          file: targetFile,
-          updatedAt: createdAt,
-        };
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send({ error: outcome.error });
       }
-
-      updatePlaythroughRecord(dataDir, playthrough);
-      return reply.send({ playthrough, image: imageRef });
+      return reply.send({
+        playthrough: outcome.playthrough,
+        image: outcome.image,
+      });
     },
   );
 
@@ -1143,7 +1285,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .code(502)
           .send({ error: "Image provider returned no image data" });
       const createdAt = new Date().toISOString();
-      const refs: MessageImage[] = await Promise.all(
+      const transcodedImages = await Promise.all(
         result.images.map(async (image) => {
           const fallbackExt =
             image.mime === "image/jpeg"
@@ -1151,86 +1293,111 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
               : image.mime === "image/webp"
                 ? "webp"
                 : "png";
-          const transcoded = await transcodeToWebp(image.bytes, fallbackExt);
-          const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-          const { file } = saveImageBytes(
-            transcoded.bytes,
-            transcoded.mime,
-            ptImagesDir,
-          );
-          if (options.imagesDir) {
-            try {
-              linkOrCopyFile(
-                join(ptImagesDir, file),
-                join(options.imagesDir, file),
-              );
-            } catch {
-              /* ignore test-seam mirror failure */
-            }
-          }
-          return {
-            file,
-            prompt: promptUsed,
-            negativePrompt: negativeUsed || undefined,
-            providerId: result.providerId,
-            model: result.model,
-            // What the adapter ACTUALLY sent (its own report), not what we asked
-            // for: the OpenAI-compatible dialect has no seed field, so asking for
-            // one there must not stamp a seed the provider never saw. Absent when
-            // the provider picked one at random — which is what makes a re-roll
-            // comparable or not, honestly.
-            seed: result.seed,
-            durationMs: result.durationMs,
-            // Optional on the ref: absent when no text call was ever measured (a
-            // ref generated before this field existed, or both overrides supplied
-            // by a client that did not echo a time back).
-            promptDurationMs,
-            // The writer's own answer, when one was produced here or echoed back — the
-            // reference the NEXT image may be given. The composed text is on `prompt`.
-            ...(writerPrompt
-              ? { writerPrompt, writerNegative: writerNegative || undefined }
-              : {}),
-            // Diagnostic provenance: the exact body the adapter sent upstream. Body
-            // only (the adapters never fold headers or the key into it), and every
-            // variant of one call shares it. The raw RESPONSE is deliberately not
-            // stored — it carries the base64 payload and would bloat the record.
-            request: result.rawRequest,
-            // …and the PROMPT side call's provenance, when one ran. Body only, and
-            // the response is capped (`clampStoredPromptResponse`) so a verbose
-            // reasoning model cannot bloat the playthrough record. Absent on the
-            // both-overrides path, which makes no text call at all.
-            ...(promptCall
-              ? {
-                  promptRequest: promptCall.request,
-                  promptResponse: promptCall.response,
-                }
-              : {}),
-            createdAt,
-          };
+          return transcodeToWebp(image.bytes, fallbackExt);
         }),
       );
-      const existing = message.images ?? [];
-      // The re-send path REPLACES the image it came from. The drop happens here,
-      // in the same write as the append, and never on the client: a render that
-      // fails, is cancelled, or comes back a 400 must leave the message exactly as
-      // it was, and a two-step delete-then-generate would leave it with no image at
-      // all. Note the filter runs over the refs that were ALREADY there — an
-      // identical body and seed produce identical bytes, hence the same file name,
-      // and filtering the appended refs too would delete the image that just
-      // arrived.
-      const kept = body.replaceFile
-        ? existing.filter((image) => image.file !== body.replaceFile)
-        : existing;
-      const next = [...kept, ...refs];
-      if (next.length) message.images = next;
-      else delete message.images;
-      updatePlaythroughRecord(dataDir, playthrough);
 
-      // Best-effort, like the other record-driven sweeps: the original reference is
-      // already off the message, so a failed sweep must not report the generation
-      // as failed (the bytes are collected by the next sweep or the manual
-      // endpoint). Bytes the new ref still points at — the identical-render case
-      // above — are referenced and stay.
+      const pinnedFiles: string[] = [];
+      let commitOutcome:
+        | { ok: false; status: number; error: string }
+        | { ok: true; playthrough: Playthrough; refs: MessageImage[] };
+      try {
+        commitOutcome = await mutatePlaythroughAsync(
+          dataDir,
+          params.id,
+          (fresh) => {
+            if (!fresh) {
+              return {
+                result: {
+                  ok: false as const,
+                  status: 404,
+                  error: "Playthrough not found",
+                },
+              };
+            }
+            const freshMessage = fresh.messages.find(
+              (m) => m.id === params.messageId,
+            );
+            if (!freshMessage) {
+              return {
+                result: {
+                  ok: false as const,
+                  status: 404,
+                  error: "Message not found",
+                },
+              };
+            }
+
+            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
+            const refs: MessageImage[] = transcodedImages.map((transcoded) => {
+              const { file } = saveImageBytes(
+                transcoded.bytes,
+                transcoded.mime,
+                ptImagesDir,
+              );
+              pinPendingImage(file);
+              pinnedFiles.push(file);
+              if (options.imagesDir) {
+                try {
+                  linkOrCopyFile(
+                    join(ptImagesDir, file),
+                    join(options.imagesDir, file),
+                  );
+                } catch {
+                  /* ignore test-seam mirror failure */
+                }
+              }
+              return {
+                file,
+                prompt: promptUsed,
+                negativePrompt: negativeUsed || undefined,
+                providerId: result.providerId,
+                model: result.model,
+                seed: result.seed,
+                durationMs: result.durationMs,
+                promptDurationMs,
+                ...(writerPrompt
+                  ? {
+                      writerPrompt,
+                      writerNegative: writerNegative || undefined,
+                    }
+                  : {}),
+                request: result.rawRequest,
+                ...(promptCall
+                  ? {
+                      promptRequest: promptCall.request,
+                      promptResponse: promptCall.response,
+                    }
+                  : {}),
+                createdAt,
+              };
+            });
+
+            const existing = freshMessage.images ?? [];
+            const kept = body.replaceFile
+              ? existing.filter((image) => image.file !== body.replaceFile)
+              : existing;
+            const next = [...kept, ...refs];
+            if (next.length) freshMessage.images = next;
+            else delete freshMessage.images;
+
+            return {
+              state: fresh,
+              result: { ok: true as const, playthrough: fresh, refs },
+            };
+          },
+        );
+      } finally {
+        for (const f of pinnedFiles) unpinPendingImage(f);
+      }
+
+      if (!commitOutcome.ok) {
+        return reply
+          .code(commitOutcome.status)
+          .send({ error: commitOutcome.error });
+      }
+      const { refs } = commitOutcome;
+
       if (body.replaceFile) {
         try {
           sweepOrphansInDataDir(dataDir, imagesDir);
@@ -1243,7 +1410,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       }
 
       return reply.send({
-        playthrough,
+        playthrough: commitOutcome.playthrough,
         image: refs[0],
         promptUsed,
         negativeUsed,
@@ -1578,17 +1745,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
 
       const originTurn = playthrough.turn;
       const createdAt = new Date().toISOString();
-      const latestPlaythrough =
-        getPlaythroughRecord(dataDir, params.id) ?? playthrough;
-      const targetCharacter =
-        latestPlaythrough.characters.find((c) => c.id === params.characterId) ??
-        character;
-      const closedChapterForOrigin = (latestPlaythrough.chapters ?? []).find(
-        (ch) =>
-          originTurn >= ch.turnRange.start && originTurn <= ch.turnRange.end,
-      );
-
-      const portraits: CharacterPortrait[] = await Promise.all(
+      const transcodedPortraits = await Promise.all(
         result.images.map(async (image) => {
           const fallbackExt =
             image.mime === "image/jpeg"
@@ -1596,67 +1753,132 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
               : image.mime === "image/webp"
                 ? "webp"
                 : "png";
-          const transcoded = await transcodeToWebp(image.bytes, fallbackExt);
-          const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-          const { file } = saveImageBytes(
-            transcoded.bytes,
-            transcoded.mime,
-            ptImagesDir,
-          );
-          if (options.imagesDir) {
-            try {
-              linkOrCopyFile(
-                join(ptImagesDir, file),
-                join(options.imagesDir, file),
-              );
-            } catch {
-              /* ignore test-seam mirror failure */
-            }
-          }
-          return {
-            file,
-            turn: originTurn,
-            ...(closedChapterForOrigin
-              ? { chapterId: closedChapterForOrigin.id }
-              : {}),
-            prompt: promptUsed,
-            negativePrompt: negativeUsed || undefined,
-            providerId: result.providerId,
-            model: result.model,
-            seed: result.seed,
-            durationMs: result.durationMs,
-            promptDurationMs,
-            ...(writerPrompt
-              ? { writerPrompt, writerNegative: writerNegative || undefined }
-              : {}),
-            request: result.rawRequest,
-            ...(promptCall
-              ? {
-                  promptRequest: promptCall.request,
-                  promptResponse: promptCall.response,
-                }
-              : {}),
-            createdAt,
-          };
+          return transcodeToWebp(image.bytes, fallbackExt);
         }),
       );
 
-      const existing = targetCharacter.avatars ?? [];
-      const kept = body.replaceFile
-        ? existing.filter((p) => p.file !== body.replaceFile)
-        : existing.filter((p) => !portraits.some((np) => np.file === p.file));
-      const nextAvatars = [...kept, ...portraits];
-      targetCharacter.avatars = nextAvatars;
-      targetCharacter.avatarFile = portraits[0].file;
+      const pinnedFiles: string[] = [];
+      let portraitCommit:
+        | { ok: false; status: number; error: string }
+        | { ok: true; playthrough: Playthrough; portrait: CharacterPortrait };
+      try {
+        portraitCommit = await mutatePlaythroughAsync(
+          dataDir,
+          params.id,
+          (fresh) => {
+            if (!fresh) {
+              return {
+                result: {
+                  ok: false as const,
+                  status: 404,
+                  error: "Playthrough not found",
+                },
+              };
+            }
+            const targetCharacter = fresh.characters.find(
+              (c) => c.id === params.characterId,
+            );
+            if (!targetCharacter) {
+              return {
+                result: {
+                  ok: false as const,
+                  status: 404,
+                  error: "Character not found",
+                },
+              };
+            }
+            const closedChapterForOrigin = (fresh.chapters ?? []).find(
+              (ch) =>
+                originTurn >= ch.turnRange.start &&
+                originTurn <= ch.turnRange.end,
+            );
+            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
+            const portraits: CharacterPortrait[] = transcodedPortraits.map(
+              (transcoded) => {
+                const { file } = saveImageBytes(
+                  transcoded.bytes,
+                  transcoded.mime,
+                  ptImagesDir,
+                );
+                pinPendingImage(file);
+                pinnedFiles.push(file);
+                if (options.imagesDir) {
+                  try {
+                    linkOrCopyFile(
+                      join(ptImagesDir, file),
+                      join(options.imagesDir, file),
+                    );
+                  } catch {
+                    /* ignore test-seam mirror failure */
+                  }
+                }
+                return {
+                  file,
+                  turn: originTurn,
+                  ...(closedChapterForOrigin
+                    ? { chapterId: closedChapterForOrigin.id }
+                    : {}),
+                  prompt: promptUsed,
+                  negativePrompt: negativeUsed || undefined,
+                  providerId: result.providerId,
+                  model: result.model,
+                  seed: result.seed,
+                  durationMs: result.durationMs,
+                  promptDurationMs,
+                  ...(writerPrompt
+                    ? {
+                        writerPrompt,
+                        writerNegative: writerNegative || undefined,
+                      }
+                    : {}),
+                  request: result.rawRequest,
+                  ...(promptCall
+                    ? {
+                        promptRequest: promptCall.request,
+                        promptResponse: promptCall.response,
+                      }
+                    : {}),
+                  createdAt,
+                };
+              },
+            );
 
-      syncHeadSnapshotCharacterPortraits(
-        latestPlaythrough,
-        targetCharacter.id,
-        targetCharacter.avatarFile,
-        targetCharacter.avatars,
-        originTurn,
-      );
-      updatePlaythroughRecord(dataDir, latestPlaythrough);
+            const existing = targetCharacter.avatars ?? [];
+            const kept = body.replaceFile
+              ? existing.filter((p) => p.file !== body.replaceFile)
+              : existing.filter(
+                  (p) => !portraits.some((np) => np.file === p.file),
+                );
+            const nextAvatars = [...kept, ...portraits];
+            targetCharacter.avatars = nextAvatars;
+            targetCharacter.avatarFile = portraits[0].file;
+
+            syncHeadSnapshotCharacterPortraits(
+              fresh,
+              targetCharacter.id,
+              targetCharacter.avatarFile,
+              targetCharacter.avatars,
+              originTurn,
+            );
+            return {
+              state: fresh,
+              result: {
+                ok: true as const,
+                playthrough: fresh,
+                portrait: portraits[0],
+              },
+            };
+          },
+        );
+      } finally {
+        for (const f of pinnedFiles) unpinPendingImage(f);
+      }
+
+      if (!portraitCommit.ok) {
+        return reply
+          .code(portraitCommit.status)
+          .send({ error: portraitCommit.error });
+      }
 
       if (body.replaceFile) {
         try {
@@ -1670,8 +1892,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       }
 
       return reply.send({
-        playthrough: latestPlaythrough,
-        portrait: portraits[0],
+        playthrough: portraitCommit.playthrough,
+        portrait: portraitCommit.portrait,
         promptUsed,
         negativeUsed,
         promptDurationMs,
@@ -1700,22 +1922,22 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .send({ error: "Invalid character portrait request body." });
       }
 
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough) {
+      const initial = await getPlaythroughRecordAsync(dataDir, params.id);
+      if (!initial) {
         return reply.code(404).send({ error: "Playthrough not found" });
       }
 
-      const character = playthrough.characters.find(
+      const initialChar = initial.characters.find(
         (c) => c.id === params.characterId,
       );
-      if (!character) {
+      if (!initialChar) {
         return reply.code(404).send({ error: "Character not found" });
       }
 
       const hasDetailedTemplate =
-        Boolean(character.templateId) &&
-        playthrough.characterTemplates.some(
-          (t) => t.id === character.templateId,
+        Boolean(initialChar.templateId) &&
+        initial.characterTemplates.some(
+          (t) => t.id === initialChar.templateId,
         );
       if (!hasDetailedTemplate) {
         return reply.code(400).send({
@@ -1732,7 +1954,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         ""
       ).trim();
 
-      let targetPortrait: CharacterPortrait;
+      let transcodedUpload: { bytes: Buffer; mime: string } | null = null;
+      let existingFileRef: string | null = null;
 
       if (body.dataBase64 && body.dataBase64.trim()) {
         const rawBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/, "");
@@ -1748,72 +1971,141 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             ?.replace(/^jpeg$/, "jpg") || "png";
         const fallbackExt =
           rawExt === "jpg" || rawExt === "webp" ? rawExt : "png";
-        const transcoded = await transcodeToWebp(bytes, fallbackExt);
-        const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-        const saved = saveImageBytes(
-          transcoded.bytes,
-          transcoded.mime,
-          ptImagesDir,
-        );
-        if (options.imagesDir) {
-          try {
-            linkOrCopyFile(
-              join(ptImagesDir, saved.file),
-              join(options.imagesDir, saved.file),
-            );
-          } catch {
-            /* ignore test-seam mirror failure */
-          }
-        }
-
-        targetPortrait = {
-          file: saved.file,
-          turn: playthrough.turn,
-          prompt: resolvedLabel || `Uploaded portrait for ${character.name}`,
-          providerId: "",
-          model: "",
-          createdAt,
-        };
-        const existing = (character.avatars ?? []).filter(
-          (p) => p.file !== saved.file,
-        );
-        character.avatars = [...existing, targetPortrait];
-        character.avatarFile = saved.file;
+        transcodedUpload = await transcodeToWebp(bytes, fallbackExt);
       } else if (body.file && body.file.trim()) {
-        const targetFile = body.file.trim();
-        if (!imageFilePath(targetFile, imagesDir, dataDir, params.id)) {
+        existingFileRef = body.file.trim();
+        if (!imageFilePath(existingFileRef, imagesDir, dataDir, params.id)) {
           return reply.code(400).send({ error: "Unknown image file" });
         }
-        const existingList = character.avatars ?? [];
-        const found = existingList.find((p) => p.file === targetFile);
-        if (found) {
-          targetPortrait = found;
-        } else {
-          targetPortrait = {
-            file: targetFile,
-            turn: playthrough.turn,
-            prompt: resolvedLabel || `Portrait for ${character.name}`,
-            providerId: "",
-            model: "",
-            createdAt,
-          };
-          character.avatars = [...existingList, targetPortrait];
-        }
-        character.avatarFile = targetFile;
       } else {
         return reply
           .code(400)
           .send({ error: "Provide either file or dataBase64." });
       }
 
-      syncHeadSnapshotCharacterPortraits(
-        playthrough,
-        character.id,
-        character.avatarFile,
-        character.avatars,
-      );
-      updatePlaythroughRecord(dataDir, playthrough);
-      return reply.send({ playthrough, portrait: targetPortrait });
+      const pinnedFiles: string[] = [];
+      let outcome:
+        | { ok: false; status: number; error: string }
+        | { ok: true; playthrough: Playthrough; portrait: CharacterPortrait };
+      try {
+        outcome = await mutatePlaythroughAsync(dataDir, params.id, (fresh) => {
+          if (!fresh) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
+          const character = fresh.characters.find(
+            (c) => c.id === params.characterId,
+          );
+          if (!character) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Character not found",
+              },
+            };
+          }
+          const stillDetailed =
+            Boolean(character.templateId) &&
+            fresh.characterTemplates.some(
+              (t) => t.id === character.templateId,
+            );
+          if (!stillDetailed) {
+            return {
+              result: {
+                ok: false as const,
+                status: 400,
+                error:
+                  "Portraits are supported for detailed characters with a full character sheet only.",
+              },
+            };
+          }
+
+          let targetPortrait: CharacterPortrait;
+          if (transcodedUpload) {
+            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
+            const saved = saveImageBytes(
+              transcodedUpload.bytes,
+              transcodedUpload.mime,
+              ptImagesDir,
+            );
+            pinPendingImage(saved.file);
+            pinnedFiles.push(saved.file);
+            if (options.imagesDir) {
+              try {
+                linkOrCopyFile(
+                  join(ptImagesDir, saved.file),
+                  join(options.imagesDir, saved.file),
+                );
+              } catch {
+                /* ignore test-seam mirror failure */
+              }
+            }
+            targetPortrait = {
+              file: saved.file,
+              turn: fresh.turn,
+              prompt:
+                resolvedLabel || `Uploaded portrait for ${character.name}`,
+              providerId: "",
+              model: "",
+              createdAt,
+            };
+            const existing = (character.avatars ?? []).filter(
+              (p) => p.file !== saved.file,
+            );
+            character.avatars = [...existing, targetPortrait];
+            character.avatarFile = saved.file;
+          } else {
+            const targetFile = existingFileRef!;
+            const existingList = character.avatars ?? [];
+            const found = existingList.find((p) => p.file === targetFile);
+            if (found) {
+              targetPortrait = found;
+            } else {
+              targetPortrait = {
+                file: targetFile,
+                turn: fresh.turn,
+                prompt: resolvedLabel || `Portrait for ${character.name}`,
+                providerId: "",
+                model: "",
+                createdAt,
+              };
+              character.avatars = [...existingList, targetPortrait];
+            }
+            character.avatarFile = targetFile;
+          }
+
+          syncHeadSnapshotCharacterPortraits(
+            fresh,
+            character.id,
+            character.avatarFile,
+            character.avatars,
+          );
+          return {
+            state: fresh,
+            result: {
+              ok: true as const,
+              playthrough: fresh,
+              portrait: targetPortrait,
+            },
+          };
+        });
+      } finally {
+        for (const f of pinnedFiles) unpinPendingImage(f);
+      }
+
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send({ error: outcome.error });
+      }
+      return reply.send({
+        playthrough: outcome.playthrough,
+        portrait: outcome.portrait,
+      });
     },
   );
 
@@ -1827,80 +2119,102 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       const params = z
         .object({ id: z.string(), characterId: z.string(), file: z.string() })
         .parse(request.params);
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough) {
-        return reply.code(404).send({ error: "Playthrough not found" });
-      }
+      const outcome = await mutatePlaythroughAsync(
+        dataDir,
+        params.id,
+        (playthrough) => {
+          if (!playthrough) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
+          const character = playthrough.characters.find(
+            (c) => c.id === params.characterId,
+          );
+          if (!character) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Character not found",
+              },
+            };
+          }
 
-      const character = playthrough.characters.find(
-        (c) => c.id === params.characterId,
-      );
-      if (!character) {
-        return reply.code(404).send({ error: "Character not found" });
-      }
+          let changed = false;
+          const existing = character.avatars ?? [];
+          const nextAvatars = existing.filter((p) => p.file !== params.file);
+          if (nextAvatars.length !== existing.length) {
+            changed = true;
+            if (nextAvatars.length > 0) character.avatars = nextAvatars;
+            else delete character.avatars;
+          }
 
-      let changed = false;
-      const existing = character.avatars ?? [];
-      const nextAvatars = existing.filter((p) => p.file !== params.file);
-      if (nextAvatars.length !== existing.length) {
-        changed = true;
-        if (nextAvatars.length > 0) character.avatars = nextAvatars;
-        else delete character.avatars;
-      }
+          if (character.avatarFile === params.file) {
+            changed = true;
+            const fallback = nextAvatars[nextAvatars.length - 1]?.file;
+            if (fallback) character.avatarFile = fallback;
+            else delete character.avatarFile;
+          }
 
-      if (character.avatarFile === params.file) {
-        changed = true;
-        const fallback = nextAvatars[nextAvatars.length - 1]?.file;
-        if (fallback) character.avatarFile = fallback;
-        else delete character.avatarFile;
-      }
-
-      // Also scrub from snapshots so an explicit user deletion frees the file for sweep
-      for (const snap of Object.values(playthrough.snapshots ?? {})) {
-        for (const snapChar of snap.characters) {
-          if (snapChar.id !== character.id) continue;
-          if (snapChar.avatars) {
-            const nextSnapAvatars = snapChar.avatars.filter(
-              (p) => p.file !== params.file,
-            );
-            if (nextSnapAvatars.length !== snapChar.avatars.length) {
-              changed = true;
-              if (nextSnapAvatars.length > 0)
-                snapChar.avatars = nextSnapAvatars;
-              else delete snapChar.avatars;
+          // Also scrub from snapshots so an explicit user deletion frees the file for sweep
+          for (const snap of Object.values(playthrough.snapshots ?? {})) {
+            for (const snapChar of snap.characters) {
+              if (snapChar.id !== character.id) continue;
+              if (snapChar.avatars) {
+                const nextSnapAvatars = snapChar.avatars.filter(
+                  (p) => p.file !== params.file,
+                );
+                if (nextSnapAvatars.length !== snapChar.avatars.length) {
+                  changed = true;
+                  if (nextSnapAvatars.length > 0)
+                    snapChar.avatars = nextSnapAvatars;
+                  else delete snapChar.avatars;
+                }
+              }
+              if (snapChar.avatarFile === params.file) {
+                changed = true;
+                const snapFallback =
+                  snapChar.avatars?.[snapChar.avatars.length - 1]?.file;
+                if (snapFallback) snapChar.avatarFile = snapFallback;
+                else delete snapChar.avatarFile;
+              }
             }
           }
-          if (snapChar.avatarFile === params.file) {
-            changed = true;
-            const snapFallback =
-              snapChar.avatars?.[snapChar.avatars.length - 1]?.file;
-            if (snapFallback) snapChar.avatarFile = snapFallback;
-            else delete snapChar.avatarFile;
+
+          if (playthrough.cover?.file === params.file) {
+            const stillReferenced =
+              (playthrough.galleryImages ?? []).some(
+                (g) => g.file === params.file,
+              ) ||
+              playthrough.messages.some((m) =>
+                (m.images ?? []).some((img) => img.file === params.file),
+              ) ||
+              playthrough.characters.some(
+                (c) =>
+                  c.avatarFile === params.file ||
+                  (c.avatars ?? []).some((a) => a.file === params.file),
+              );
+            if (!stillReferenced) {
+              delete playthrough.cover;
+              changed = true;
+            }
           }
-        }
-      }
 
-      if (playthrough.cover?.file === params.file) {
-        const stillReferenced =
-          (playthrough.galleryImages ?? []).some(
-            (g) => g.file === params.file,
-          ) ||
-          playthrough.messages.some((m) =>
-            (m.images ?? []).some((img) => img.file === params.file),
-          ) ||
-          playthrough.characters.some(
-            (c) =>
-              c.avatarFile === params.file ||
-              (c.avatars ?? []).some((a) => a.file === params.file),
-          );
-        if (!stillReferenced) {
-          delete playthrough.cover;
-          changed = true;
-        }
+          return {
+            ...(changed ? { state: playthrough } : {}),
+            result: { ok: true as const, playthrough, changed },
+          };
+        },
+      );
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send({ error: outcome.error });
       }
-
-      if (changed) {
-        updatePlaythroughRecord(dataDir, playthrough);
+      if (outcome.changed) {
         try {
           sweepOrphansInDataDir(dataDir, imagesDir);
         } catch (error) {
@@ -1911,7 +2225,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         }
       }
 
-      return reply.send({ playthrough });
+      return reply.send({ playthrough: outcome.playthrough });
     },
   );
 };

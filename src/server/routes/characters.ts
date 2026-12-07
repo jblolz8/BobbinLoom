@@ -13,10 +13,11 @@ import {
   listCharacterTemplates,
   removeCharacterImportRecord,
   removeCharacterProfileAvatar,
+  mutatePlaythroughAsync,
   restoreCharacterOriginalAvatar,
   saveCharacterAvatar,
   updateCharacterTemplateRecord,
-  updatePlaythroughRecord,
+  withPlaythroughLock,
 } from "../store";
 import { displayTitle, normalizeCreator } from "../../engine/characterCards";
 import { parseCard } from "../characterCards/parseCard";
@@ -655,13 +656,15 @@ export const characterRoutes: FastifyPluginAsync<
         "save-to-library request",
       );
       if (!body) return;
-      const result = saveToLibraryAction(
-        dataDir,
-        params.id,
-        params.characterId,
-        body.mode ?? "update",
-        charactersDir,
-        { overwritePortrait: body.overwritePortrait },
+      const result = await withPlaythroughLock(dataDir, params.id, () =>
+        saveToLibraryAction(
+          dataDir,
+          params.id,
+          params.characterId,
+          body.mode ?? "update",
+          charactersDir,
+          { overwritePortrait: body.overwritePortrait },
+        ),
       );
       if (!result.ok)
         return reply.code(result.status).send({ error: result.error });
@@ -683,84 +686,111 @@ export const characterRoutes: FastifyPluginAsync<
       );
       if (!body) return;
 
-      const playthrough = getPlaythroughRecord(dataDir, params.id);
-      if (!playthrough)
-        return reply.code(404).send({ error: "Playthrough not found" });
+      const outcome = await mutatePlaythroughAsync(
+        dataDir,
+        params.id,
+        (playthrough) => {
+          if (!playthrough) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
 
-      const character = playthrough.characters.find(
-        (c) => c.id === params.characterId,
+          const character = playthrough.characters.find(
+            (c) => c.id === params.characterId,
+          );
+          if (!character) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Character not found",
+              },
+            };
+          }
+
+          // CCv2 sheets are read-only (D9/C3): the PUT route applies content/clothing
+          // edits directly, bypassing applyStatePatch, so guard here — but only the
+          // sheet fields. Name and runtime fields (mood, towardPlayer, memorySummary,
+          // conditions, flags) remain editable.
+          const template = playthrough.characterTemplates.find(
+            (t) => t.id === character.templateId,
+          );
+          const attemptsSheetEdit =
+            body.content !== undefined ||
+            body.startingClothing !== undefined ||
+            body.clothing !== undefined;
+          if (template?.format === "ccv2" && attemptsSheetEdit) {
+            return {
+              result: {
+                ok: false as const,
+                status: 400,
+                error:
+                  "Character has a read-only CCv2 sheet — content/clothing edits are not allowed.",
+              },
+            };
+          }
+
+          const updated = { ...character, updatedAt: new Date().toISOString() };
+
+          if (body.name !== undefined) updated.name = body.name;
+          if (body.mood !== undefined) updated.mood = body.mood;
+          if (body.towardPlayer !== undefined)
+            updated.towardPlayer = body.towardPlayer;
+          if (body.memorySummary !== undefined)
+            updated.memorySummary = body.memorySummary;
+          if (body.conditions !== undefined)
+            updated.conditions = body.conditions;
+          if (body.flags !== undefined) updated.flags = body.flags;
+          if (body.clothing !== undefined) updated.clothing = body.clothing;
+          if (body.storyRole !== undefined) updated.storyRole = body.storyRole;
+          if (body.description !== undefined)
+            updated.description = body.description;
+
+          const hasTemplateUpdate =
+            body.name !== undefined ||
+            body.content !== undefined ||
+            body.startingClothing !== undefined ||
+            body.summary !== undefined;
+
+          if (hasTemplateUpdate && template) {
+            if (body.name !== undefined) template.name = body.name;
+            if (body.content !== undefined) template.content = body.content;
+            if (body.summary !== undefined) template.summary = body.summary;
+            if (body.startingClothing !== undefined)
+              template.startingClothing = body.startingClothing;
+          }
+
+          playthrough.characters = playthrough.characters.map((c) =>
+            c.id === params.characterId ? updated : c,
+          );
+
+          if (body.inScene !== undefined) {
+            const activeSet = new Set(playthrough.activeCharacters ?? []);
+            if (body.inScene) {
+              activeSet.add(params.characterId);
+            } else {
+              activeSet.delete(params.characterId);
+            }
+            playthrough.activeCharacters = Array.from(activeSet);
+          }
+
+          playthrough.updatedAt = updated.updatedAt;
+          return {
+            state: playthrough,
+            result: { ok: true as const, playthrough },
+          };
+        },
       );
-      if (!character)
-        return reply.code(404).send({ error: "Character not found" });
 
-      // CCv2 sheets are read-only (D9/C3): the PUT route applies content/clothing
-      // edits directly, bypassing applyStatePatch, so guard here — but only the
-      // sheet fields. Name and runtime fields (mood, towardPlayer, memorySummary,
-      // conditions, flags) remain editable.
-      const template = playthrough.characterTemplates.find(
-        (t) => t.id === character.templateId,
-      );
-      const attemptsSheetEdit =
-        body.content !== undefined ||
-        body.startingClothing !== undefined ||
-        body.clothing !== undefined;
-      if (template?.format === "ccv2" && attemptsSheetEdit) {
-        return reply.code(400).send({
-          error:
-            "Character has a read-only CCv2 sheet — content/clothing edits are not allowed.",
-        });
+      if (!outcome.ok) {
+        return reply.code(outcome.status).send({ error: outcome.error });
       }
-
-      const updated = { ...character, updatedAt: new Date().toISOString() };
-
-      if (body.name !== undefined) updated.name = body.name;
-      if (body.mood !== undefined) updated.mood = body.mood;
-      if (body.towardPlayer !== undefined)
-        updated.towardPlayer = body.towardPlayer;
-      if (body.memorySummary !== undefined)
-        updated.memorySummary = body.memorySummary;
-      if (body.conditions !== undefined) updated.conditions = body.conditions;
-      if (body.flags !== undefined) updated.flags = body.flags;
-      if (body.clothing !== undefined) updated.clothing = body.clothing;
-      if (body.storyRole !== undefined) updated.storyRole = body.storyRole;
-      if (body.description !== undefined)
-        updated.description = body.description;
-
-      const hasTemplateUpdate =
-        body.name !== undefined ||
-        body.content !== undefined ||
-        body.startingClothing !== undefined ||
-        body.summary !== undefined;
-
-      if (hasTemplateUpdate) {
-        const tpl = template;
-        if (tpl) {
-          if (body.name !== undefined) tpl.name = body.name;
-          if (body.content !== undefined) tpl.content = body.content;
-          if (body.summary !== undefined) tpl.summary = body.summary;
-          if (body.startingClothing !== undefined)
-            tpl.startingClothing = body.startingClothing;
-        }
-      }
-
-      playthrough.characters = playthrough.characters.map((c) =>
-        c.id === params.characterId ? updated : c,
-      );
-
-      if (body.inScene !== undefined) {
-        const activeSet = new Set(playthrough.activeCharacters ?? []);
-        if (body.inScene) {
-          activeSet.add(params.characterId);
-        } else {
-          activeSet.delete(params.characterId);
-        }
-        playthrough.activeCharacters = Array.from(activeSet);
-      }
-
-      playthrough.updatedAt = updated.updatedAt;
-      updatePlaythroughRecord(dataDir, playthrough);
-
-      return playthrough;
+      return outcome.playthrough;
     },
   );
 };

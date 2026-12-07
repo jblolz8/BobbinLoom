@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { ExportFormat, PlayerPersona } from "../schemas";
+import {
+  ClothingItemSchema,
+  type ExportFormat,
+  type PlayerPersona,
+} from "../schemas";
 import { PNG_SIG, extractCharaPayload } from "./characterCards/pngText";
 import { transcodeToPng, transcodeToWebp } from "./imageTranscode";
 import {
@@ -14,18 +18,12 @@ import {
 
 const WEBP_BLOM_FOURCC = "BLOM";
 
-const PersonaClothingItemSchema = z.object({
-  slot: z.string(),
-  name: z.string(),
-  state: z.string().optional(),
-});
-
 const PersonaDataFieldsSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional().default(""),
   bodyType: z.string().optional().default(""),
   appearance: z.string().optional().default(""),
-  initialClothing: z.array(PersonaClothingItemSchema).optional().default([]),
+  initialClothing: z.array(ClothingItemSchema).optional().default([]),
 });
 
 export type PersonaCardPayload = {

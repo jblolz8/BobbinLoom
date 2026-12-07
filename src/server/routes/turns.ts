@@ -1,10 +1,14 @@
 import type { FastifyPluginAsync, FastifyPluginOptions } from "fastify";
 import { z } from "zod";
-import { getPlaythroughRecord, updatePlaythroughRecord } from "../store";
+import {
+  getPlaythroughRecordAsync,
+  mutatePlaythroughAsync,
+  withPlaythroughLock,
+} from "../store";
 import {
   editChatMessage,
   executeTurn,
-  mergeConcurrentCharacterPortraits,
+  mergeConcurrentPlaythroughEdits,
   retryAssistantTurn,
   revertAction,
   truncateChat,
@@ -80,7 +84,10 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       "turn request",
     );
     if (!body) return;
-    const playthrough = getPlaythroughRecord(dataDir, body.playthroughId);
+    const playthrough = await getPlaythroughRecordAsync(
+      dataDir,
+      body.playthroughId,
+    );
 
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
@@ -113,13 +120,49 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
 
     if (controller.signal.aborted) return;
 
-    mergeConcurrentCharacterPortraits(dataDir, result.state, playthrough);
-    updatePlaythroughRecord(dataDir, result.state);
+    const commitOutcome = await mutatePlaythroughAsync(
+      dataDir,
+      body.playthroughId,
+      (onDisk) => {
+        if (!onDisk) {
+          return {
+            result: {
+              ok: false as const,
+              status: 404,
+              error: "Playthrough not found",
+            },
+          };
+        }
+        if (
+          onDisk.turn !== playthrough.turn ||
+          onDisk.messages.at(-1)?.id !== playthrough.messages.at(-1)?.id
+        ) {
+          return {
+            result: {
+              ok: false as const,
+              status: 409,
+              error:
+                "Playthrough timeline changed while generating; please retry",
+            },
+          };
+        }
+        mergeConcurrentPlaythroughEdits(onDisk, result.state, playthrough);
+        return {
+          state: result.state,
+          result: { ok: true as const, state: result.state },
+        };
+      },
+    );
+    if (!commitOutcome.ok) {
+      return reply
+        .code(commitOutcome.status)
+        .send({ error: commitOutcome.error });
+    }
 
     return {
       narrative: result.narrative,
       choices: result.choices,
-      state: result.state,
+      state: commitOutcome.state,
       applied: result.applied,
       rejected: result.rejected,
       warnings: result.warnings,
@@ -191,11 +234,8 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       );
       if (!body) return;
 
-      const result = editChatMessage(
-        dataDir,
-        params.id,
-        params.messageId,
-        body.content,
+      const result = await withPlaythroughLock(dataDir, params.id, () =>
+        editChatMessage(dataDir, params.id, params.messageId, body.content),
       );
 
       if (!result.ok)
@@ -214,7 +254,9 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     );
     if (!body) return;
 
-    const result = truncateChat(dataDir, params.id, body.messageId);
+    const result = await withPlaythroughLock(dataDir, params.id, () =>
+      truncateChat(dataDir, params.id, body.messageId),
+    );
 
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });
@@ -240,7 +282,9 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       kind === "chapter"
         ? { kind: "chapter", chapterId: id }
         : { kind: "message", messageId: id };
-    const result = revertAction(dataDir, params.id, anchor);
+    const result = await withPlaythroughLock(dataDir, params.id, () =>
+      revertAction(dataDir, params.id, anchor),
+    );
 
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });
