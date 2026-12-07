@@ -212,7 +212,7 @@ export function ImagePromptModal(props: ImagePromptModalProps) {
               <Card padding="sm" role="status" fullWidth>
                 <Stack direction="column" align="stretch" gap="xs" fullWidth>
                   <Stack direction="row" align="center" gap="xs">
-                    <Icon name="Ruler" size={13} className="ds-icon-accent" />
+                    <Icon name="Ruler" size={13} className="text-accent-highlight" />
                     <Text as="span" size="xs" tone="secondary">
                       About <strong>{estimate.tokens}</strong> tokens —{" "}
                       {estimate.chunks} CLIP chunk

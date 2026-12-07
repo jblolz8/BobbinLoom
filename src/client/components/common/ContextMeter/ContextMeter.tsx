@@ -7,8 +7,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { TokenUsage } from "../../../api";
+import { cn } from "../../../utils/cn";
 import { deriveMeterTotals } from "../../../utils/meterTotals";
-import "./ContextMeter.css";
 
 const SEGMENTS: Array<{
   key: keyof TokenUsage["breakdown"];
@@ -94,9 +94,17 @@ export function ContextMeter({
     });
   }, [activeSegment]);
 
+  // Reset pinned/hovered tooltip state if tokenUsage disappears so document listeners don't leak
+  useEffect(() => {
+    if (!tokenUsage) {
+      setIsPinned(false);
+      setActiveSegment(null);
+    }
+  }, [tokenUsage]);
+
   // Handle outside pointerdown/tap to dismiss when pinned
   useEffect(() => {
-    if (!isPinned) return;
+    if (!isPinned || !tokenUsage) return;
 
     function handlePointerDownOutside(e: PointerEvent | MouseEvent) {
       if (
@@ -124,14 +132,14 @@ export function ContextMeter({
       value: number,
       segPct: string,
     ) => {
-      // Only scrub on hover if not actively pinned
-      if (isPinned) return;
+      // Only scrub on hover if not actively pinned, and skip redundant per-pixel layout reads
+      if (isPinned || activeSegment?.key === key) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2;
       const topY = rect.top - 7;
       setActiveSegment({ key, label, value, segPct, centerX, topY });
     },
-    [isPinned],
+    [isPinned, activeSegment?.key],
   );
 
   const handleSegmentClick = useCallback(
@@ -168,41 +176,51 @@ export function ContextMeter({
 
   if (!tokenUsage) {
     return (
-      <div className="context-meter empty">
-        <span className="context-meter-label">Context usage unavailable</span>
+      <div className="relative p-0 m-0 text-xs text-secondary opacity-50">
+        <span className="whitespace-nowrap">Context usage unavailable</span>
       </div>
     );
   }
 
   const { contextWindow, breakdown } = tokenUsage;
+  const safeWindow =
+    Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0;
   const { total, scale, remaining, measured } = deriveMeterTotals(tokenUsage);
-  const pct = Math.min(100, (total / contextWindow) * 100);
+  const safeRemaining = safeWindow > 0 ? Math.max(0, remaining) : 0;
+  const pct =
+    safeWindow > 0 ? Math.min(100, Math.max(0, (total / safeWindow) * 100)) : 0;
   const remainingPct = Math.max(0, 100 - pct);
 
-  const statusClass =
-    pct >= 95
-      ? "status-danger"
-      : pct >= 85
-        ? "status-warning"
-        : "status-normal";
+  const statusTone =
+    pct >= 95 ? "danger" : pct >= 85 ? "warning" : "normal";
 
   return (
-    <div className="context-meter" ref={meterRef}>
-      <div className="context-meter-bar" onPointerLeave={handleBarLeave}>
+    <div className="relative p-0 m-0 text-xs text-secondary" ref={meterRef}>
+      <div
+        className="flex h-[6px] rounded-[3px] overflow-hidden bg-border-subtle mb-1"
+        onPointerLeave={handleBarLeave}
+      >
         {SEGMENTS.map(({ key, label, color }) => {
           const value = breakdown[key] ?? 0;
           if (value <= 0) return null;
           // Scale so the bar's per-segment attribution still tiles to `total`
           // even when `total` is the provider's real (measured) count.
           const scaledValue = value * scale;
-          const widthPct = (scaledValue / contextWindow) * 100;
+          const widthPct =
+            safeWindow > 0 ? Math.max(0, (scaledValue / safeWindow) * 100) : 0;
           const segPct = formatPct(widthPct);
           const isSelected = activeSegment?.key === key;
 
           return (
             <div
               key={key}
-              className={`context-meter-segment${isSelected ? " is-hovered" : ""}${isPinned && isSelected ? " is-pinned" : ""}`}
+              className={cn(
+                "h-full min-w-[2px] transition-[width,filter] duration-300 ease-out cursor-pointer hover:brightness-125",
+                isSelected && "brightness-125",
+                isPinned &&
+                  isSelected &&
+                  "brightness-135 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.6)]",
+              )}
               style={{ width: `${widthPct}%`, backgroundColor: color }}
               onPointerEnter={(e) =>
                 handleSegmentHover(e, key, label, scaledValue, segPct)
@@ -216,16 +234,22 @@ export function ContextMeter({
             />
           );
         })}
-        {remaining > 0 ? (
+        {safeRemaining > 0 ? (
           <div
-            className={`context-meter-segment free-space${activeSegment?.key === "freeSpace" ? " is-hovered" : ""}${isPinned && activeSegment?.key === "freeSpace" ? " is-pinned" : ""}`}
-            style={{ width: `${(remaining / contextWindow) * 100}%` }}
+            className={cn(
+              "h-full min-w-[2px] transition-[width,filter] duration-300 ease-out cursor-pointer bg-border-subtle hover:bg-hover hover:brightness-125",
+              activeSegment?.key === "freeSpace" && "brightness-125",
+              isPinned &&
+                activeSegment?.key === "freeSpace" &&
+                "brightness-135 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.6)]",
+            )}
+            style={{ width: `${(safeRemaining / safeWindow) * 100}%` }}
             onPointerEnter={(e) =>
               handleSegmentHover(
                 e,
                 "freeSpace",
                 "Free Space",
-                remaining,
+                safeRemaining,
                 formatPct(remainingPct),
               )
             }
@@ -234,7 +258,7 @@ export function ContextMeter({
                 e,
                 "freeSpace",
                 "Free Space",
-                remaining,
+                safeRemaining,
                 formatPct(remainingPct),
               )
             }
@@ -243,7 +267,7 @@ export function ContextMeter({
                 e,
                 "freeSpace",
                 "Free Space",
-                remaining,
+                safeRemaining,
                 formatPct(remainingPct),
               )
             }
@@ -256,7 +280,7 @@ export function ContextMeter({
         createPortal(
           <div
             ref={tooltipRef}
-            className="base-tooltip-content context-meter-portal-tooltip"
+            className="base-tooltip-content"
             style={{
               position: "fixed",
               left: `${clampedPos?.left ?? activeSegment.centerX}px`,
@@ -270,7 +294,7 @@ export function ContextMeter({
             {activeSegment.label}: {formatTokens(activeSegment.value)} tokens (
             {activeSegment.segPct} of context)
             <svg
-              className="base-tooltip-arrow context-meter-portal-arrow"
+              className="base-tooltip-arrow"
               width={8}
               height={4}
               viewBox="0 0 8 4"
@@ -287,10 +311,22 @@ export function ContextMeter({
           document.body,
         )}
 
-      <span className={`context-meter-label ${statusClass}`}>
-        {formatTokens(total)}/{formatTokens(contextWindow)} tokens (
+      <span
+        data-status={statusTone}
+        className={cn(
+          "whitespace-nowrap",
+          statusTone === "danger"
+            ? "text-danger"
+            : statusTone === "warning"
+              ? "text-warning"
+              : "",
+        )}
+      >
+        {formatTokens(total)}/{formatTokens(safeWindow)} tokens (
         {formatPct(pct)} of context)
-        {remaining > 0 ? ` · ${formatTokens(remaining)} remaining` : " · full"}
+        {safeRemaining > 0
+          ? ` · ${formatTokens(safeRemaining)} remaining`
+          : " · full"}
         {measured ? " · measured" : ""}
         {tokenUsage.droppedHistoryMessages &&
         tokenUsage.droppedHistoryMessages > 0 ? (

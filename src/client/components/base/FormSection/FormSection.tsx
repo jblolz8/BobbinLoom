@@ -1,7 +1,10 @@
 import { type HTMLAttributes, type ReactNode } from "react";
+import { cn } from "../../../utils/cn";
 import { Icon } from "../Icon/Icon";
 import { TooltipIcon } from "../Tooltip/Tooltip";
-import "./FormSection.css";
+
+const SECTION_TITLE_CLASS =
+  "base-form-section-title m-0 text-xs font-semibold uppercase tracking-[0.05em] text-secondary flex items-center gap-[0.35rem] select-none [&_svg]:text-accent-highlight [&_svg]:shrink-0";
 
 export interface SectionHeaderProps {
   icon?: string;
@@ -20,20 +23,31 @@ export function SectionHeader({
   description,
   badge,
   action,
-  className = "",
+  className,
 }: SectionHeaderProps) {
   return (
-    <div className={`base-section-header ${className}`.trim()}>
-      <div className="base-section-header__row">
-        <h5 className="base-form-section-title">
+    <div
+      className={cn(
+        "base-section-header flex flex-col gap-[0.15rem]",
+        className,
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <h5 className={SECTION_TITLE_CLASS}>
           {icon && <Icon name={icon} size={13} />}
           <span>{title}</span>
           {tooltip && <TooltipIcon content={tooltip} />}
           {badge}
         </h5>
-        {action && <div className="base-section-header__action">{action}</div>}
+        {action && (
+          <div className="flex items-center gap-[0.35rem]">{action}</div>
+        )}
       </div>
-      {description && <p className="field-helper-text">{description}</p>}
+      {description && (
+        <p className="m-0 text-[0.72rem] leading-[1.25] text-muted">
+          {description}
+        </p>
+      )}
     </div>
   );
 }
@@ -62,18 +76,22 @@ export function FormSection({
   action,
   collapsible = false,
   defaultOpen = false,
-  className = "",
+  className,
   children,
   ...props
 }: FormSectionProps) {
   if (collapsible) {
     return (
       <details
-        className={`base-form-section base-form-section--collapsible ${className}`.trim()}
+        data-collapsible="true"
+        className={cn(
+          "group base-form-section flex flex-col gap-[0.35rem] border border-border-subtle rounded-[7px] bg-panel py-[0.35rem] px-[0.55rem]",
+          className,
+        )}
         open={defaultOpen || undefined}
       >
-        <summary className="base-form-section__summary">
-          <span className="base-form-section-title">
+        <summary className="list-none [&::-webkit-details-marker]:hidden flex items-center justify-between gap-2 cursor-pointer select-none">
+          <span className={SECTION_TITLE_CLASS}>
             {icon && <Icon name={icon} size={13} />}
             <span>{title}</span>
             {tooltip && <TooltipIcon content={tooltip} />}
@@ -82,11 +100,15 @@ export function FormSection({
           <Icon
             name="ChevronDown"
             size={13}
-            className="base-form-section__chevron"
+            className="text-muted transition-transform duration-150 shrink-0 group-open:rotate-180"
           />
         </summary>
-        <div className="base-form-section__body base-form-section__body--collapsible">
-          {description && <p className="field-helper-text">{description}</p>}
+        <div className="flex flex-col gap-[0.45rem] mt-[0.45rem] pt-[0.45rem] border-t border-border-subtle">
+          {description && (
+        <p className="m-0 text-[0.72rem] leading-[1.25] text-muted">
+          {description}
+        </p>
+      )}
           {children}
         </div>
       </details>
@@ -94,7 +116,13 @@ export function FormSection({
   }
 
   return (
-    <section className={`base-form-section ${className}`.trim()} {...props}>
+    <section
+      className={cn(
+        "base-form-section flex flex-col gap-[0.35rem]",
+        className,
+      )}
+      {...props}
+    >
       <SectionHeader
         icon={icon}
         title={title}
@@ -103,7 +131,7 @@ export function FormSection({
         badge={badge}
         action={action}
       />
-      <div className="base-form-section__body">{children}</div>
+      <div className="flex flex-col gap-[0.45rem]">{children}</div>
     </section>
   );
 }

@@ -154,7 +154,7 @@ describe("ConvertToBLModal mobile responsiveness", () => {
 
     // When a draft is present, options start collapsed with truncating summary badges
     expect(draftHtml).toContain("Format: Default");
-    expect(draftHtml).toContain("base-badge--truncate");
+    expect(draftHtml).toContain('data-truncate="true"');
     expect(draftHtml).toContain("Accept &amp; Apply");
   });
 });

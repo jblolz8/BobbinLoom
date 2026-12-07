@@ -1295,7 +1295,7 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
                     <Icon
                       name="GitBranch"
                       size={13}
-                      className="ds-icon-muted"
+                      className="text-secondary"
                     />
                     <Text size="xs" weight="semibold" tone="secondary">
                       Child Timeline{" "}
@@ -1519,7 +1519,7 @@ function PlaythroughTimelineBadge({
                     ) : null}
                   </Stack>
                 </Stack>
-                <Icon name="Play" size={12} className="ds-icon-accent" />
+                <Icon name="Play" size={12} className="text-accent-highlight" />
               </button>
             );
           })}
@@ -1747,7 +1747,7 @@ function PlaythroughInfoRow({
       {isClient ? (
         <div
           ref={measureRef}
-          className="base-tag-row__measure"
+          className="base-tag-row__measure absolute top-0 left-0 invisible pointer-events-none h-0 overflow-hidden whitespace-nowrap flex items-center gap-1"
           aria-hidden="true"
         >
           <span

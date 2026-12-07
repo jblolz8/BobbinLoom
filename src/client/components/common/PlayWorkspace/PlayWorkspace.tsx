@@ -182,12 +182,12 @@ export function PlayWorkspace({
 
   return (
     <PageShell
-      className={`app-shell play-view-shell${isSinglePane ? " play-view-shell--single" : ""}`}
+      className={`overflow-hidden p-2 max-[1100px]:p-0 play-view-shell${isSinglePane ? " play-view-shell--single" : ""}`}
     >
       <PageShell.Section
         ref={sectionRef}
         flush
-        className={`play-workspace${isSinglePane ? " play-workspace--single" : ""}`}
+        className={`max-[1100px]:max-w-full play-workspace${isSinglePane ? " play-workspace--single" : ""}`}
       >
         {topBanner}
 

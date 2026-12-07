@@ -569,7 +569,7 @@ export function EditTagsModal({
                       <Icon
                         name="Sparkles"
                         size={15}
-                        className="ds-icon-accent"
+                        className="text-accent-highlight"
                       />
                       <Text size="sm" weight="semibold">
                         Edit Tags with AI

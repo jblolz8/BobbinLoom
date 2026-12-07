@@ -1,2 +1,180 @@
 @import "tailwindcss";
 @import "./styles/variables.css";
+
+/**
+ * Tailwind v4 Semantic Token Bridge (`@theme inline`)
+ *
+ * Maps every canonical runtime CSS custom property from `src/client/styles/variables.css`
+ * (and `src/engine/theme.ts` / `src/server/themeFirstPaint.ts`) into Tailwind utility
+ * namespaces WITHOUT self-referential variable cycles.
+ *
+ * `@theme inline` is mandatory so utilities reference `var(--...)` directly instead of
+ * freezing `:root` computed values — preserving live Dark/Light Theme Presets,
+ * `customThemeColors`, SSR `#theme-first-paint`, and scoped preset preview cards.
+ */
+@theme inline {
+  /* ── 1. App Canvas, Panels & Surfaces ── */
+  --color-canvas: var(--bg-app);
+  --color-panel: var(--bg-panel);
+  --color-elevated: var(--bg-surface-elevated);
+  --color-hover: var(--bg-surface-hover);
+  --color-backdrop: var(--modal-backdrop);
+  --color-table-stripe: var(--table-row-stripe);
+
+  /* ── 2. Borders & Dividers ── */
+  --color-border-subtle: var(--border-subtle);
+  --color-border-main: var(--border-main);
+  --color-border-light: var(--border-light);
+  --color-border-focus: var(--border-focus);
+
+  /* ── 3. Typography ── */
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-disabled: var(--text-disabled);
+
+  /* ── 4. Story & Roleplay Markdown ── */
+  --color-story-text: var(--story-text);
+  --color-story-quote: var(--story-quote);
+  --color-story-italic: var(--story-italic);
+  --color-story-emphasis: var(--story-emphasis);
+  --color-story-blockquote-border: var(--story-blockquote-border);
+  --color-story-blockquote-bg: var(--story-blockquote-bg);
+  --color-story-blockquote-text: var(--story-blockquote-text);
+
+  /* ── 5. Code & Technical Blocks ── */
+  --color-code-bg: var(--code-block-bg);
+  --color-code-header: var(--code-block-header);
+  --color-code-border: var(--code-block-border);
+  --color-code-lang: var(--code-lang-label);
+  --color-code-inline-bg: var(--code-inline-bg);
+  --color-code-inline-border: var(--code-inline-border);
+  --color-code-inline-text: var(--code-inline-text);
+  --color-doc-hit-bg: var(--doc-hit-bg);
+  --color-doc-hit-text: var(--doc-hit-text);
+
+  /* ── 5b. Controls Over Media ── */
+  --color-media-scrim: var(--media-scrim);
+  --color-media-scrim-hover: var(--media-scrim-hover);
+  --color-media-icon: var(--media-icon);
+  --color-media-border: var(--media-border);
+
+  /* ── 6. Chat Bubbles & Roles ── */
+  --color-chat-bg: var(--chat-bg);
+  --color-chat-user-bg: var(--chat-user-bg);
+  --color-chat-user-border: var(--chat-user-border);
+  --color-chat-user-text: var(--chat-user-text);
+  --color-chat-ai-bg: var(--chat-ai-bg);
+  --color-chat-ai-border: var(--chat-ai-border);
+  --color-chat-ai-text: var(--chat-ai-text);
+  --color-chat-system-bg: var(--chat-system-bg);
+  --color-chat-system-border: var(--chat-system-border);
+  --color-chat-system-text: var(--chat-system-text);
+
+  /* ── 7. Primary Brand & AI Accents ── */
+  --color-accent: var(--accent-base);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-active: var(--accent-active);
+  --color-accent-text: var(--accent-text);
+  --color-accent-subtle: var(--accent-translucent);
+  --color-accent-highlight: var(--accent-highlight);
+
+  --color-ai: var(--ai-accent);
+  --color-ai-hover: var(--ai-accent-hover);
+  --color-ai-active: var(--ai-accent-active);
+  --color-ai-subtle: var(--ai-accent-translucent);
+  --color-ai-bubble: var(--ai-bubble-bg);
+  --color-ai-bubble-border: var(--ai-bubble-border);
+  --color-ai-bubble-text: var(--ai-bubble-text);
+
+  /* ── 8. Form Controls & Inputs ── */
+  --color-input-bg: var(--input-bg);
+  --color-input-filled: var(--input-filled-bg);
+  --color-input-border: var(--input-border);
+  --color-input-text: var(--input-text);
+  --color-input-placeholder: var(--input-placeholder);
+  --color-input-focus-border: var(--input-focus-border);
+  --color-input-focus-ring: var(--input-focus-ring);
+
+  /* ── 9. Status & Semantic Colors ── */
+  --color-success: var(--status-success);
+  --color-success-subtle: var(--status-success-bg);
+  --color-success-border: var(--status-success-border);
+
+  --color-warning: var(--status-warning);
+  --color-warning-subtle: var(--status-warning-bg);
+  --color-warning-border: var(--status-warning-border);
+
+  --color-danger: var(--status-danger);
+  --color-danger-subtle: var(--status-danger-bg);
+  --color-danger-border: var(--status-danger-border);
+
+  --color-info: var(--status-info);
+  --color-info-subtle: var(--status-info-bg);
+  --color-info-border: var(--status-info-border);
+
+  --color-btn-danger-bg: var(--btn-danger-bg);
+  --color-btn-danger-border: var(--btn-danger-border);
+  --color-btn-danger-text: var(--btn-danger-text);
+  --color-btn-danger-hover: var(--btn-danger-hover);
+
+  --color-btn-warning-bg: var(--btn-warning-bg);
+  --color-btn-warning-border: var(--btn-warning-border);
+  --color-btn-warning-text: var(--btn-warning-text);
+  --color-btn-warning-hover: var(--btn-warning-hover);
+
+  /* ── 10. Error Callouts ── */
+  --color-error-box-bg: var(--error-box-bg);
+  --color-error-box-border: var(--error-box-border);
+  --color-error-box-title: var(--error-box-title);
+  --color-error-box-code-bg: var(--error-box-code-bg);
+  --color-error-box-code-border: var(--error-box-code-border);
+  --color-error-box-code-text: var(--error-box-code-text);
+
+  /* ── 11. Two-Pane Diff ── */
+  --color-diff-added-bg: var(--diff-added-bg);
+  --color-diff-added-gutter: var(--diff-added-gutter);
+  --color-diff-removed-bg: var(--diff-removed-bg);
+  --color-diff-removed-gutter: var(--diff-removed-gutter);
+
+  /* ── 12. Timeline Graph & Segmented Bars ── */
+  --color-timeline-node-bg: var(--timeline-node-bg);
+  --color-timeline-node-border: var(--timeline-node-border);
+  --color-timeline-node-active-bg: var(--timeline-node-active-bg);
+  --color-timeline-node-active-border: var(--timeline-node-active-border);
+  --color-timeline-node-active-glow: var(--timeline-node-active-glow);
+
+  --color-segmented-bg: var(--segmented-bg);
+  --color-segmented-border: var(--segmented-border);
+  --color-segmented-active-bg: var(--segmented-active-bg);
+  --color-segmented-active-border: var(--segmented-active-border);
+
+  /* ── 13. Non-Circular Radii, Shadows & Typography ── */
+  --radius-chip: var(--radius-xs);
+  --radius-control: var(--radius-sm);
+  --radius-surface: var(--radius-md);
+  --radius-card: var(--radius-lg);
+  --radius-pill: 9999px;
+  --radius-avatar: var(--avatar-badge-radius);
+
+  --shadow-surface: var(--shadow-card);
+  --shadow-popover: var(--shadow-floating);
+  --shadow-popover-hover: var(--shadow-floating-hover);
+  --shadow-segmented: var(--segmented-active-shadow);
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1.35;
+  --font-heading: var(--font-display);
+}
+
+/* Shared popover entrance keyframe used across Select and DropdownMenu islands */
+@keyframes base-dropdown-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

@@ -1,15 +1,16 @@
 import {
-  useId,
-  useState,
   type HTMLAttributes,
   type ReactNode,
+  useId,
+  useState,
 } from "react";
+import { cn } from "../../../utils/cn";
 import { Icon, type IconName } from "../Icon/Icon";
 import { TooltipIcon } from "../Tooltip/Tooltip";
-import "./Accordion.css";
 
 export type AccordionVariant = "default" | "elevated" | "panel" | "ghost";
 export type AccordionSize = "sm" | "md";
+export type AccordionTitleTone = "default" | "subtle";
 
 export interface AccordionProps extends Omit<
   HTMLAttributes<HTMLDivElement>,
@@ -27,6 +28,8 @@ export interface AccordionProps extends Omit<
   title: ReactNode;
   /** Render the title in monospace without uppercase transformation (useful for technical disclosures). */
   monoTitle?: boolean;
+  /** Visual prominence of the header title (`"subtle"` dims technical disclosures until hovered or open). */
+  titleTone?: AccordionTitleTone;
   /** Optional tooltip icon next to the title. */
   tooltip?: ReactNode;
   /** Optional helper description shown below the header row. */
@@ -43,6 +46,13 @@ export interface AccordionProps extends Omit<
   size?: AccordionSize;
   children?: ReactNode;
 }
+
+const ACCORDION_VARIANT_CLASSES: Record<AccordionVariant, string> = {
+  default: "border border-border-subtle bg-panel py-[0.55rem] px-3",
+  elevated: "border border-border-subtle bg-elevated py-[0.6rem] px-[0.8rem]",
+  panel: "border border-border-subtle bg-panel py-[0.45rem] px-[0.65rem]",
+  ghost: "bg-transparent border-0 rounded-none p-0",
+};
 
 function renderAccordionIcon(
   icon: IconName | ReactNode | undefined,
@@ -62,6 +72,7 @@ export function Accordion({
   icon,
   title,
   monoTitle = false,
+  titleTone = "default",
   tooltip,
   description,
   badge,
@@ -69,7 +80,7 @@ export function Accordion({
   summary,
   variant = "default",
   size = "md",
-  className = "",
+  className,
   children,
   ...props
 }: AccordionProps) {
@@ -87,54 +98,91 @@ export function Accordion({
     onOpenChange?.(next);
   }
 
-  const rootClassName = [
-    "base-accordion",
-    `base-accordion--${variant}`,
-    `base-accordion--${size}`,
-    isOpen ? "base-accordion--open" : "",
-    className,
-  ]
-    .filter(Boolean)
-    .join(" ");
-
   return (
-    <div className={rootClassName} {...props}>
-      <div className="base-accordion__header">
-        <div className="base-accordion__header-row">
+    <div
+      data-variant={variant}
+      data-size={size}
+      data-open={isOpen ? "true" : undefined}
+      className={cn(
+        "base-accordion flex flex-col w-full min-w-0 rounded-card box-border transition-[border-color,background-color] duration-150",
+        ACCORDION_VARIANT_CLASSES[variant],
+        size === "sm" &&
+          (variant === "ghost"
+            ? "rounded-none p-0"
+            : "rounded-[7px] py-1 px-[0.55rem]"),
+        isOpen && "base-accordion--open",
+        className,
+      )}
+      {...props}
+    >
+      <div className="flex flex-col gap-1 min-w-0">
+        <div className="flex items-center justify-between flex-wrap gap-y-[0.4rem] gap-x-2 min-w-0">
           <button
             type="button"
             id={triggerId}
-            className="base-accordion__trigger"
+            className={cn(
+              "base-accordion__trigger group/trigger flex-[1_1_180px] min-w-0 flex items-center justify-between m-0 border-0 bg-transparent text-primary font-[inherit] text-left cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2 focus-visible:rounded-chip",
+              size === "sm"
+                ? "py-[0.1rem] px-0 gap-[0.35rem]"
+                : "py-[0.15rem] px-0 gap-2",
+            )}
             aria-expanded={isOpen}
             aria-controls={panelId}
             onClick={handleToggle}
           >
-            <span className="base-accordion__title-group">
+            <span
+              className={cn(
+                "inline-flex items-center flex-wrap min-w-0",
+                size === "sm" ? "gap-[0.35rem]" : "gap-[0.4rem]",
+              )}
+            >
               {icon ? (
-                <span className="base-accordion__icon">
+                <span className="inline-flex items-center text-accent-highlight shrink-0">
                   {renderAccordionIcon(icon, size)}
                 </span>
               ) : null}
               <span
-                className={`base-accordion__title${monoTitle ? " base-accordion__title--mono" : ""}`}
+                className={cn(
+                  "base-accordion__title transition-[color,opacity] duration-150",
+                  titleTone === "subtle" && size === "sm"
+                    ? "text-[0.68rem]"
+                    : size === "sm"
+                      ? "text-[0.72rem]"
+                      : "text-[0.78rem]",
+                  monoTitle
+                    ? "font-mono font-medium normal-case tracking-normal"
+                    : "font-semibold uppercase tracking-[0.05em]",
+                  titleTone === "subtle"
+                    ? isOpen
+                      ? "text-primary opacity-100"
+                      : "text-muted opacity-75 group-hover/trigger:opacity-100 group-hover/trigger:text-primary"
+                    : isOpen
+                      ? "text-primary"
+                      : "text-secondary group-hover/trigger:text-primary",
+                )}
               >
                 {title}
               </span>
               {tooltip ? <TooltipIcon content={tooltip} /> : null}
               {badge ? (
-                <span className="base-accordion__badge">{badge}</span>
+                <span className="inline-flex items-center">{badge}</span>
               ) : null}
             </span>
             <Icon
               name="ChevronDown"
               size={size === "sm" ? 13 : 15}
-              className="base-accordion__chevron"
+              className={cn(
+                "transition-[transform,color] duration-180 shrink-0",
+                isOpen
+                  ? "rotate-180 text-accent-highlight"
+                  : "text-muted group-hover/trigger:text-primary",
+              )}
             />
           </button>
 
           {action ? (
             <div
-              className="base-accordion__action"
+              className="flex items-center gap-[0.35rem] shrink-0"
               onClick={(e) => e.stopPropagation()}
             >
               {action}
@@ -143,14 +191,12 @@ export function Accordion({
         </div>
 
         {description ? (
-          <p className="base-accordion__description field-helper-text">
+          <p className="m-0 text-[0.72rem] leading-[1.25] text-muted">
             {description}
           </p>
         ) : null}
 
-        {summary ? (
-          <div className="base-accordion__summary">{summary}</div>
-        ) : null}
+        {summary ? <div className="pt-[0.2rem]">{summary}</div> : null}
       </div>
 
       {isOpen ? (
@@ -158,7 +204,19 @@ export function Accordion({
           id={panelId}
           role="region"
           aria-labelledby={triggerId}
-          className="base-accordion__body"
+          className={cn(
+            "flex flex-col min-w-0",
+            variant === "ghost"
+              ? "border-t-0 mt-1 pt-0"
+              : "border-t border-border-subtle",
+            size === "sm"
+              ? variant === "ghost"
+                ? "gap-[0.4rem]"
+                : "gap-[0.4rem] mt-[0.35rem] pt-[0.35rem]"
+              : variant === "ghost"
+                ? "gap-2"
+                : "gap-2 mt-[0.55rem] pt-[0.55rem]",
+          )}
         >
           {children}
         </div>

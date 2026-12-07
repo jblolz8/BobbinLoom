@@ -133,8 +133,8 @@ export function AppHeader({
               size="sm"
               pill
               truncate
-              maxWidth={240}
               leftIcon="BookOpen"
+              className="max-w-[240px] max-[860px]:shrink max-[860px]:max-w-[220px] [.base-header--compact_&]:shrink [.base-header--compact_&]:max-w-full"
             >
               {activePlaythroughName}
             </Badge>

@@ -330,7 +330,7 @@ export function ImageRequestBodyModal(props: ImageRequestBodyModalProps) {
                             <Icon
                               name="Ruler"
                               size={13}
-                              className="ds-icon-accent"
+                              className="text-accent-highlight"
                             />
                             <Text as="span" size="xs" tone="secondary">
                               About <strong>{estimate.tokens}</strong> tokens —{" "}

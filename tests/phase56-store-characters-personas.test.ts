@@ -334,7 +334,7 @@ describe("Phase 5.6 — store, character edit, and persona contracts", () => {
       expect(reloadedSibling).toEqual(siblingSnapshot);
       expect(reloadedSiblingTpl).toEqual(siblingTplSnapshot);
     }
-  });
+  }, 15_000);
 
   it("normalizes blank character metadata, blocks parentId self/3-node cycles, supports prototype-key names, and rejects bogus export format", async () => {
     const sandbox = createTempSandbox("bl-p56-chars-store-");

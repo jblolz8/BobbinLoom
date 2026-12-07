@@ -133,8 +133,9 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     );
 
     expect(html).toContain("base-header--compact");
-    expect(html).toContain("base-badge--accent");
-    expect(html).toContain("base-badge--pill");
+    expect(html).toContain('data-variant="accent"');
+    expect(html).toContain('data-pill="true"');
+    expect(html).toContain("rounded-pill");
     expect(html).toContain("Chronicles of Amber");
     expect(html).toContain("base-btn--collapse-always");
     // In compact play view, Home, New Playthrough, Settings, and Nav are icon-only and all have active tooltip triggers
@@ -163,7 +164,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     );
 
     expect(html).toContain("base-header base-header--page");
-    expect(html).toContain('<h2 class="base-text base-header__title">');
+    expect(html).toContain('<h2 class="base-text m-0 base-header__title">');
     expect(html).toContain("Character Library");
     expect(html).toContain(
       "Manage character templates for scenario generation.",
@@ -193,9 +194,14 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).toContain(
       "base-stack base-stack--row base-stack--align-center base-stack--gap-sm",
     );
-    expect(html).toContain(
-      '<p class="base-text base-text--size-sm base-text--tone-secondary base-text--weight-semibold base-text--truncate">Theme-aware text</p>',
-    );
+    expect(html).toContain('data-size="sm"');
+    expect(html).toContain('data-tone="secondary"');
+    expect(html).toContain('data-weight="semibold"');
+    expect(html).toContain('data-truncate="true"');
+    expect(html).toContain("text-secondary");
+    expect(html).toContain("font-semibold");
+    expect(html).toContain("truncate");
+    expect(html).toContain(">Theme-aware text</p>");
   });
 
   it("supports IconName strings directly on Button and Badge leftIcon/rightIcon with size-mapped icons", () => {
@@ -221,9 +227,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
       ),
     );
 
-    expect(html).toContain(
-      'class="base-badge__icon base-badge__icon--left"><svg',
-    );
+    expect(html).toContain("base-badge");
+    expect(html).toContain('data-variant="accent" data-size="sm"');
     expect(html).toContain('width="14" height="14"');
     expect(html).toContain('class="base-btn__icon base-btn__icon--left"><svg');
     expect(html).toContain('class="base-btn__icon base-btn__icon--right"><svg');
@@ -261,7 +266,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).toContain(
       "base-card base-card--elevated base-card--pad-xs base-card--active base-card--hoverable",
     );
-    expect(html).toContain("base-badge base-badge--accent base-badge--xs");
+    expect(html).toContain("base-badge");
+    expect(html).toContain('data-variant="accent" data-size="xs"');
     expect(html).toContain("Message Font Size");
     expect(html).toContain(
       "Adjust the text size for User and AI messages, inline Edit Mode, and the chat composer.",
@@ -541,7 +547,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
       ),
     );
 
-    expect(html).toContain("base-status base-status--inline base-status--ok");
+    expect(html).toContain('data-variant="inline" data-tone="ok"');
     expect(html).toContain("1 model loaded.");
     expect(html).toContain("base-card base-card--panel base-card--pad-xs");
     expect(html).toContain("Test Response Prompt");
@@ -549,7 +555,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).toContain("Hello! Systems are online and ready.");
     expect(html).toContain("312ms");
     expect(html).toContain("12 in · 8 out");
-    expect(html).toContain("base-status base-status--banner base-status--ok");
+    expect(html).toContain('data-variant="banner" data-tone="ok"');
     expect(html).toContain("Response received (312ms).");
     expect(html).toContain("Test response");
   });
@@ -973,7 +979,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).toContain("base-toggle-row--dirty");
     expect(html).toContain("base-toggle-row--checkbox");
     expect(html).toContain("base-toggle-row__checkbox-box");
-    expect(html).toContain("base-badge base-badge--warning base-badge--xs");
+    expect(html).toContain("base-badge");
+    expect(html).toContain('data-variant="warning" data-size="xs"');
     expect(html).toContain("Modified");
   });
 
@@ -984,7 +991,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).toContain("Characters &amp; Personas");
     expect(html).toContain("Playthrough Library");
     expect(html).toContain("Narrow Screens");
-    expect(html).toContain("base-separator base-separator--horizontal");
+    expect(html).toContain("base-separator");
+    expect(html).toContain('data-orientation="horizontal"');
     expect(html).toContain("base-form-grid base-form-grid--cols-3");
     expect(html).toContain(
       "base-card base-card--elevated base-card--pad-sm base-card--active base-card--hoverable",
@@ -1101,11 +1109,10 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(singlePageHtml).toContain("base-card__title-btn");
     expect(singlePageHtml).toContain("base-card__interactive");
     expect(singlePageHtml).toContain("base-actions-menu");
-    expect(singlePageHtml).toContain(
-      "base-text--clamp-2 base-text--reserve-lines",
-    );
+    expect(singlePageHtml).toContain("line-clamp-2");
+    expect(singlePageHtml).toContain("min-h-[calc(2*1.35em)]");
     expect(singlePageHtml).toContain("base-tag-row");
-    expect(singlePageHtml).toContain("base-tag-row__overflow-trigger");
+    expect(singlePageHtml).toContain('aria-label="2 more items:');
     expect(singlePageHtml).toContain("+2");
     expect(singlePageHtml).toContain("2 chapters");
     expect(singlePageHtml).toContain("0 images");
@@ -1150,8 +1157,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
       (multiPageHtml.match(/base-pagination__summary/g) ?? []).length,
     ).toBe(2);
     // When showAllTags is true, TagRow wraps all tags without (+N) overflow trigger
-    expect(multiPageHtml).toContain("base-tag-row--wrap");
-    expect(multiPageHtml).not.toContain("base-tag-row__overflow-trigger");
+    expect(multiPageHtml).toContain('data-wrap="true"');
+    expect(multiPageHtml).not.toContain('aria-label="2 more items:');
   });
 
   it("computes TagSidebar max-height to fit available unscrolled viewport space on short lists and expand on scrolled long lists", () => {
@@ -1328,7 +1335,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
       ),
     );
 
-    expect(html).toContain('class="base-page-shell"');
+    expect(html).toMatch(/<main class="base-page-shell\b/);
     expect(html).not.toContain("app-shell");
     expect(html).toContain("base-page-shell__section");
     expect(html).toContain("base-page-shell__section--flush");

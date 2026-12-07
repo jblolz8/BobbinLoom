@@ -1,7 +1,7 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode } from "react";
+import { cn } from "../../../utils/cn";
 import { Badge } from "../Badge/Badge";
 import { TooltipIcon } from "../Tooltip/Tooltip";
-import "./Checkbox.css";
 
 export interface CheckboxProps extends Omit<
   InputHTMLAttributes<HTMLInputElement>,
@@ -21,8 +21,8 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
       tooltip,
       description,
       dirty = false,
-      containerClassName = "",
-      className = "",
+      containerClassName,
+      className,
       id,
       disabled,
       ...inputProps
@@ -37,7 +37,11 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
 
     return (
       <label
-        className={`checkbox-label ${disabled ? "is-disabled" : ""} ${containerClassName}`.trim()}
+        className={cn(
+          "inline-flex items-center gap-2 text-sm text-primary cursor-pointer select-none",
+          disabled && "opacity-50 cursor-not-allowed",
+          containerClassName,
+        )}
         htmlFor={inputId}
       >
         <input
@@ -45,7 +49,10 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
           id={inputId}
           ref={ref}
           disabled={disabled}
-          className={className}
+          className={cn(
+            "m-0 size-4 accent-accent cursor-pointer disabled:cursor-not-allowed",
+            className,
+          )}
           {...inputProps}
         />
         {label && <span>{label}</span>}
@@ -56,7 +63,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(
           </Badge>
         )}
         {description && (
-          <span className="checkbox-description">{description}</span>
+          <span className="block text-[0.78rem] text-muted">{description}</span>
         )}
       </label>
     );

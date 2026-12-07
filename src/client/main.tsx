@@ -1,9 +1,9 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
+import "./styles.css";
 import App from "./App";
 import { ErrorBoundary } from "./components/common/ErrorBoundary/ErrorBoundary";
-import "./styles.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

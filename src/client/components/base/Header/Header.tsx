@@ -194,7 +194,7 @@ export const HeaderTitle = forwardRef<HTMLDivElement, HeaderTitleProps>(
         </div>
         {subtitle &&
           (typeof subtitle === "string" ? (
-            <Text as="p" tone="secondary" className="base-header__subtitle">
+            <Text as="p" className="base-header__subtitle">
               {subtitle}
             </Text>
           ) : (
@@ -267,7 +267,7 @@ const HeaderRoot = forwardRef<HTMLElement, HeaderProps>(function Header(
                 (typeof subtitle === "string" ? (
                   <Text
                     as="p"
-                    tone="secondary"
+                    tone={variant === "section" ? "muted" : "secondary"}
                     className="base-header__subtitle"
                   >
                     {subtitle}

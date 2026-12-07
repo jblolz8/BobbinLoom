@@ -1,13 +1,13 @@
 import {
   forwardRef,
-  useEffect,
-  useState,
   type HTMLAttributes,
   type ReactNode,
+  useEffect,
+  useState,
 } from "react";
+import { cn } from "../../../utils/cn";
 import { Button } from "../Button/Button";
 import { Icon, type IconName } from "../Icon/Icon";
-import "./StatusMessage.css";
 
 export type StatusMessageVariant = "inline" | "banner";
 export type StatusMessageTone = "neutral" | "ok" | "warn" | "err";
@@ -34,6 +34,20 @@ const DEFAULT_ICON_BY_TONE: Record<StatusMessageTone, IconName> = {
   ok: "CheckCircle2",
   warn: "AlertTriangle",
   err: "AlertCircle",
+};
+
+const INLINE_TONE_CLASSES: Record<StatusMessageTone, string> = {
+  neutral: "text-secondary",
+  ok: "text-success",
+  warn: "text-warning",
+  err: "text-danger",
+};
+
+const BANNER_TONE_CLASSES: Record<StatusMessageTone, string> = {
+  neutral: "border-border-main bg-elevated text-primary",
+  ok: "text-success border-success-border bg-success-subtle",
+  warn: "text-warning border-warning-border bg-warning-subtle",
+  err: "text-danger border-danger-border bg-danger-subtle",
 };
 
 function resolveStatusSummary(
@@ -68,7 +82,7 @@ export const StatusMessage = forwardRef<HTMLDivElement, StatusMessageProps>(
       autoCollapseDetail = false,
       sticky = false,
       onDismiss,
-      className = "",
+      className,
       children,
       ...props
     },
@@ -83,7 +97,7 @@ export const StatusMessage = forwardRef<HTMLDivElement, StatusMessageProps>(
     const { summary, resolvedDetail, isCompact } = resolveStatusSummary(
       children,
       detail,
-      autoCollapseDetail,
+      variant === "banner" && autoCollapseDetail,
     );
 
     const iconSize = variant === "inline" ? 12 : 13;
@@ -98,29 +112,18 @@ export const StatusMessage = forwardRef<HTMLDivElement, StatusMessageProps>(
       resolvedIconName === false ? null : typeof resolvedIconName ===
         "string" ? (
         <span
-          className={[
-            "base-status__icon",
-            loading ? "base-status__icon--spin" : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
+          className={cn(
+            "shrink-0 inline-flex items-center",
+            loading && "animate-spin",
+          )}
         >
           <Icon name={resolvedIconName} size={iconSize} />
         </span>
       ) : (
-        <span className="base-status__icon">{resolvedIconName}</span>
+        <span className="shrink-0 inline-flex items-center">
+          {resolvedIconName}
+        </span>
       );
-
-    const classNames = [
-      "base-status",
-      `base-status--${variant}`,
-      `base-status--${tone}`,
-      isCompact ? "base-status--compact" : "",
-      sticky ? "base-status--sticky" : "",
-      className,
-    ]
-      .filter(Boolean)
-      .join(" ");
 
     if (variant === "inline") {
       return (
@@ -128,7 +131,16 @@ export const StatusMessage = forwardRef<HTMLDivElement, StatusMessageProps>(
           ref={ref}
           role="status"
           aria-live="polite"
-          className={classNames}
+          data-variant="inline"
+          data-tone={tone}
+          data-sticky={sticky ? "true" : undefined}
+          data-compact={isCompact ? "true" : undefined}
+          className={cn(
+            "base-status inline-flex items-center gap-[0.3rem] text-[0.73rem] leading-[1.3] py-[0.1rem] px-[0.2rem]",
+            INLINE_TONE_CLASSES[tone],
+            sticky && "sticky top-[10px] z-[60] backdrop-blur-[8px]",
+            className,
+          )}
           {...props}
         >
           {iconElement}
@@ -142,12 +154,25 @@ export const StatusMessage = forwardRef<HTMLDivElement, StatusMessageProps>(
         ref={ref}
         role="status"
         aria-live="polite"
-        className={classNames}
+        data-variant="banner"
+        data-tone={tone}
+        data-sticky={sticky ? "true" : undefined}
+        data-compact={isCompact ? "true" : undefined}
+        className={cn(
+          "base-status flex flex-col gap-1 py-[0.32rem] px-[0.6rem] rounded-control border text-[0.76rem] leading-[1.35] box-border",
+          BANNER_TONE_CLASSES[tone],
+          sticky && "sticky top-[10px] z-[60] backdrop-blur-[8px]",
+          className,
+        )}
         {...props}
       >
-        <div className="base-status__main">
+        <div className="flex items-center gap-[0.4rem] min-w-0">
           {iconElement}
-          <div className="base-status__text">{summary}</div>
+          <div
+            className={cn("flex-auto min-w-0 font-medium", isCompact && "truncate")}
+          >
+            {summary}
+          </div>
           {resolvedDetail && (
             <Button
               type="button"
@@ -172,7 +197,9 @@ export const StatusMessage = forwardRef<HTMLDivElement, StatusMessageProps>(
           )}
         </div>
         {resolvedDetail && expandedDetail && (
-          <pre className="base-status__detail">{resolvedDetail}</pre>
+          <pre className="m-0 py-[0.35rem] px-2 rounded-chip bg-black/18 text-primary font-mono text-[0.7rem] leading-[1.35] whitespace-pre-wrap break-words max-h-[110px] overflow-y-auto">
+            {resolvedDetail}
+          </pre>
         )}
       </div>
     );

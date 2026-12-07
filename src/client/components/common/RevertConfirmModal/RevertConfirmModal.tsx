@@ -11,7 +11,6 @@ import {
 import { duplicatePlaythrough } from "../../../api";
 import { Button } from "../../base";
 import { ConfirmModal } from "../ConfirmModal/ConfirmModal";
-import "./RevertConfirmModal.css";
 
 /**
  * Which destructive rewind is being confirmed.
@@ -107,7 +106,7 @@ export function RevertConfirmModal({
       title={title}
       message={
         <>
-          <p>
+          <p className="mb-3">
             {isRetry
               ? "The response and everything after it are discarded, the world state returns to how it was before that turn, and the same input runs again for a fresh result."
               : target.kind === "chapter"
@@ -115,7 +114,7 @@ export function RevertConfirmModal({
                 : "This response and everything after it are discarded. Your own message stays, so you can send it again or Retry."}
           </p>
           {facts ? (
-            <ul className="revert-facts">
+            <ul className="list-none m-0 mb-[0.85rem] p-0 flex flex-col gap-[0.3rem] text-[0.86rem] text-secondary [&_strong]:text-primary [&_strong]:font-semibold [&_li]:before:content-['—'] [&_li]:before:mr-[0.45rem] [&_li]:before:text-muted">
               <li>
                 <strong>{facts.messages}</strong> message
                 {facts.messages === 1 ? "" : "s"} deleted
@@ -168,13 +167,13 @@ export function RevertConfirmModal({
             </ul>
           ) : null}
           {facts?.approximate ? (
-            <p className="revert-approximate">
+            <p className="m-0 mb-3 py-[0.55rem] px-[0.7rem] border border-border-main rounded-surface bg-elevated text-[0.84rem] leading-[1.45] text-secondary">
               {isRetry
                 ? "This story has no restore point here, so the messages go while the world state — the character sheets among it — stays as it is: the new response is written against the story as it stands now."
                 : "This story has no restore point here, so the history and the chapters revert while the current world state, the character sheets included, stays as it is."}
             </p>
           ) : null}
-          <p className="revert-noway-back">
+          <p className="m-0 text-[0.84rem] leading-[1.45] text-secondary">
             {isRetry
               ? "Nothing is written until the new response arrives, so a failed or cancelled retry leaves the story as it is. Once it lands, the discarded messages are gone and this cannot be undone."
               : "Reverting restores the saved checkpoint at that point and cannot be undone (side effects already baked into that checkpoint remain). Duplicate the playthrough first if you may want this timeline back."}
@@ -207,7 +206,7 @@ export function RevertConfirmModal({
           be telling the reader what they can already see. A revert's anchor is archived, so its text
           is the only place it appears. */}
       {target.kind === "message" && !isRetry ? (
-        <blockquote className="retry-preview">
+        <blockquote className="border-l-[3px] border-l-accent-highlight m-0 mb-4 py-[0.6rem] px-[0.85rem] bg-elevated rounded-r-control text-secondary italic whitespace-pre-wrap text-[0.88rem] leading-[1.45]">
           {target.label.length > 200
             ? `${target.label.slice(0, 200)}…`
             : target.label}
@@ -217,12 +216,12 @@ export function RevertConfirmModal({
       {/* The backup's outcome is an ordinary line of the body: the ACTION belongs in the action row
           beside the confirm, but a status note in a row of buttons reads as one more button. */}
       {backupState.kind === "done" ? (
-        <p className="revert-backup-note">
+        <p className="mt-[0.6rem] mb-0 text-[0.82rem] text-secondary">
           Saved as “{backupState.name}” — it is on the shelf.
         </p>
       ) : null}
       {backupState.kind === "error" ? (
-        <p className="revert-backup-note error">
+        <p className="mt-[0.6rem] mb-0 text-[0.82rem] text-danger">
           Copy failed: {backupState.error}
         </p>
       ) : null}

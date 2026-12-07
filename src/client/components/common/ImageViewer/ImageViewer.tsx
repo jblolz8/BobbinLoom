@@ -5,7 +5,6 @@ import {
   pushDialog,
 } from "../../../engine/dialogStack";
 import { Badge, IconButton, Stack, Text } from "../../base";
-import "./ImageViewer.css";
 
 export type ImageViewerImage = {
   /** Whatever the message's own `<img src>` uses — the store's streaming route. */
@@ -95,19 +94,19 @@ export function ImageViewer({
 
   return (
     <div
-      className="image-viewer-backdrop"
+      className="fixed inset-0 bg-backdrop flex items-center justify-center p-5 z-[1100] box-border"
       onMouseDown={handleBackdropMouseDown}
     >
       <section
-        className="image-viewer"
+        className="relative flex flex-col items-center gap-[0.65rem] max-w-full max-h-full"
         role="dialog"
         aria-modal="true"
         aria-label="Image viewer"
       >
-        <div className="image-viewer-stage">
+        <div className="relative flex items-center justify-center max-w-full">
           <IconButton
             ref={closeRef}
-            className="image-viewer-close"
+            className="absolute -top-3 -right-3 z-[2]"
             variant="overlay"
             size="md"
             round
@@ -118,7 +117,7 @@ export function ImageViewer({
           />
           {onPrev ? (
             <IconButton
-              className="image-viewer-nav image-viewer-nav--prev"
+              className="absolute top-1/2 -translate-y-1/2 left-[0.65rem] z-[2]"
               variant="overlay"
               size="md"
               round
@@ -130,14 +129,14 @@ export function ImageViewer({
             />
           ) : null}
           <img
-            className="image-viewer-image"
+            className="block w-auto h-auto max-w-[calc(100vw-2.5rem)] max-h-[calc(100dvh-8.5rem)] border border-border-main rounded-[12px] bg-panel shadow-surface"
             src={image.src}
             alt={image.alt}
             title={image.title}
           />
           {onNext ? (
             <IconButton
-              className="image-viewer-nav image-viewer-nav--next"
+              className="absolute top-1/2 -translate-y-1/2 right-[0.65rem] z-[2]"
               variant="overlay"
               size="md"
               round
@@ -150,7 +149,7 @@ export function ImageViewer({
           ) : null}
         </div>
         {showFooter ? (
-          <div className="image-viewer-footer">
+          <div className="w-full max-w-[min(760px,calc(100vw-2.5rem))] bg-[color-mix(in_srgb,var(--bg-panel)_92%,transparent)] border border-border-subtle rounded-card py-2 px-3 box-border">
             <Stack
               direction="row"
               align="center"
@@ -172,7 +171,7 @@ export function ImageViewer({
                     </Badge>
                   ) : null}
                   {image.caption ? (
-                    <Text as="p" size="xs" tone="secondary" className="image-viewer-caption">
+                    <Text as="p" size="xs" tone="muted" align="center">
                       {image.caption}
                     </Text>
                   ) : null}

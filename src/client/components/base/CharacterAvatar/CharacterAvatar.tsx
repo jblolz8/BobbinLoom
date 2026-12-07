@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
+import { displayTitle } from "../../../../engine/characterCards";
 import type { CharacterTemplate } from "../../../../schemas";
 import {
   buildImageUrl,
   getCharacterAvatarUrl,
   getPersonaAvatarUrl,
 } from "../../../api";
-import { displayTitle } from "../../../../engine/characterCards";
-import "./CharacterAvatar.css";
+import { cn } from "../../../utils/cn";
 
 export type CharacterAvatarVariant =
   | "portrait"
@@ -41,6 +41,30 @@ export type CharacterAvatarProps = {
   size?: number | string;
 };
 
+const PLACEHOLDER_BASE =
+  "flex items-center justify-center bg-accent-subtle text-accent-highlight font-semibold";
+
+const IMG_VARIANT_CLASSES: Record<CharacterAvatarVariant, string> = {
+  portrait:
+    "card-portrait-avatar w-full h-full object-cover object-top border-0 rounded-none block shrink-0 bg-elevated",
+  list: "card-list-avatar w-[72px] h-[108px] min-w-[72px] min-h-[108px] aspect-[2/3] rounded-surface object-cover object-top shrink-0 border border-border-subtle bg-canvas block",
+  grid: "card-grid-thumb w-full h-full aspect-square object-cover border-0 rounded-none block shrink-0 bg-elevated",
+  chip: "selected-cast-avatar size-6 min-w-6 min-h-6 rounded-full object-cover border-0 text-[0.72rem] leading-none shrink-0 block bg-elevated",
+  "cover-tile": "cover-art-tile-img block object-cover shrink-0 bg-elevated",
+  custom:
+    "block object-cover shrink-0 bg-elevated size-11 rounded-surface border border-border-light",
+};
+
+const PLACEHOLDER_VARIANT_CLASSES: Record<CharacterAvatarVariant, string> = {
+  portrait:
+    "card-portrait-avatar w-full h-full text-[3.5rem] border-0 rounded-none",
+  list: "card-list-avatar w-[72px] h-[108px] min-w-[72px] min-h-[108px] aspect-[2/3] text-[1.8rem] rounded-surface border border-accent/30 shrink-0",
+  grid: "card-grid-thumb w-full h-full aspect-square text-[2.5rem] border-0 rounded-none",
+  chip: "selected-cast-avatar size-6 min-w-6 min-h-6 rounded-full border-0 text-[0.72rem] leading-none shrink-0",
+  "cover-tile": "cover-art-tile-img",
+  custom: "size-11 rounded-surface border border-accent/30 text-[1.15rem]",
+};
+
 /**
  * Unified CharacterAvatar base component.
  * Supports semantic variants:
@@ -58,7 +82,7 @@ export function CharacterAvatar({
   playthroughId,
   variant = "portrait",
   type,
-  className = "",
+  className,
   alt,
   size,
 }: CharacterAvatarProps) {
@@ -68,27 +92,12 @@ export function CharacterAvatar({
   const effectiveType: "portrait" | "profile" | "original" =
     type ?? (variant === "portrait" ? "portrait" : "profile");
 
-  // Determine standard class based on variant
-  let variantClass = "";
-  if (variant === "portrait") {
-    variantClass = "card-portrait-avatar";
-  } else if (variant === "list") {
-    variantClass = "card-list-avatar";
-  } else if (variant === "grid") {
-    variantClass = "card-grid-thumb";
-  } else if (variant === "cover-tile") {
-    variantClass = "cover-art-tile-img";
-  } else if (variant === "chip") {
-    variantClass = "selected-cast-avatar";
-  }
-
-  const combinedClass = [variantClass, className].filter(Boolean).join(" ");
   const displayName = persona
     ? persona.name || "Persona"
     : template
       ? displayTitle(template as CharacterTemplate)
       : alt || "?";
-  const fallbackLetter = displayName.charAt(0).toUpperCase() || "?";
+  const fallbackLetter = displayName.trim().charAt(0).toUpperCase() || "?";
   const entityId = persona?.id ?? template?.id ?? "";
   const entityUpdatedAt = persona?.avatarUpdatedAt ?? template?.avatarUpdatedAt;
 
@@ -102,7 +111,13 @@ export function CharacterAvatar({
   if (failed || (!persona && !template && !avatarFile)) {
     return (
       <div
-        className={`avatar-placeholder ${combinedClass}`}
+        data-variant={variant}
+        className={cn(
+          "avatar-placeholder",
+          PLACEHOLDER_BASE,
+          PLACEHOLDER_VARIANT_CLASSES[variant],
+          className,
+        )}
         style={style}
         aria-label={alt ?? displayName}
       >
@@ -127,7 +142,8 @@ export function CharacterAvatar({
 
   return (
     <img
-      className={`library-avatar ${combinedClass}`}
+      data-variant={variant}
+      className={cn("library-avatar", IMG_VARIANT_CLASSES[variant], className)}
       src={src}
       alt={alt ?? displayName}
       style={style}

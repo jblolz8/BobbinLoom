@@ -1,12 +1,52 @@
 # Known Bugs
 
-**Next ID:** BUG-077
+**Next ID:** BUG-087
 
 ## Open
 
-_(None currently tracked — all Phase 5.6 and Phase 6C bugs `BUG-059`–`BUG-076` are resolved.)_
+_(None currently tracked — all Phase 5.6, Phase 6C, and Phase 6D bugs `BUG-059`–`BUG-086` are resolved.)_
 
 ## Resolved
+
+### BUG-086 — `AvatarBadge` Allowed Negative Numeric `size` Values in Inline Dimensions (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/AvatarBadge/AvatarBadge.tsx`
+- **Resolution:** Clamped finite numeric `size` values in `resolveSizePx` to `Math.max(16, size)` (defaulting non-finite numbers to `36`) so inline `width`/`height` styles stay positive.
+
+### BUG-085 — `CharacterAvatar` Omitted `.trim()` Before Extracting Fallback Initial Letter (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/CharacterAvatar/CharacterAvatar.tsx`
+- **Resolution:** Trimmed `displayName` before taking `.charAt(0).toUpperCase() || "?"` so leading or whitespace-only names render a real initial or `"?"` instead of `" "`.
+
+### BUG-084 — `resolveModelInfo` Stripped Provider Prefix Before Matching `ollama`/`openrouter` & Checked `"llama"` Before `"ollama"` (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/ModelIcon/ModelIcon.tsx`
+- **Resolution:** Extracted `classifyModelFamily()` checking `"ollama"` ahead of `"llama"` and falling back to full model string matching when the stripped model segment resolves to `"generic"`.
+
+### BUG-083 — `resolveModelInfo` Returned Empty `displayName` on Trailing-Slash Inputs (`"openai/"`, `"/"`) (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/ModelIcon/ModelIcon.tsx`
+- **Resolution:** Split slash-delimited model strings by trimming and filtering empty segments, falling back to `"AI Model"` when no non-empty segments exist.
+
+### BUG-082 — `ModelBadge` Rendered a Blank-Title `"AI Model"` Chip for Whitespace-Only `model` Strings (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/ModelIcon/ModelIcon.tsx`
+- **Resolution:** Guarded `ModelBadge` with `if (!model?.trim()) return null;`.
+
+### BUG-081 — Interactive `AvatarBadge` (`role="button"`) Ignored `Enter` and `Space` Keyboard Activation (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/AvatarBadge/AvatarBadge.tsx`
+- **Resolution:** Added an `onKeyDown` handler when `onClick` is provided that prevents default scroll and activates the button on `Enter` or `Space`.
+
+### BUG-080 — `StatusMessage` with `variant="inline"` + `autoCollapseDetail` Silently Truncated Content Without Disclosure (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/StatusMessage/StatusMessage.tsx`
+- **Resolution:** Scoped `autoCollapseDetail` truncation to `variant === "banner"` so inline status messages never silently discard text without a Details button.
+
+### BUG-079 — `TagRow` `useEffect` Clamped Measured `visibleCount` Upward to `resolvedInitialMax` on Narrow `tags` Updates (Resolved in Phase 6D)
+- **Location:** `src/client/components/base/TagRow/TagRow.tsx`
+- **Resolution:** Restricted the upward fallback clamp in `useEffect` to pre-measurement (`!isClient`), clamping only downward (`Math.min(prev, tags.length)`) once client `useLayoutEffect` measurement is active.
+
+### BUG-078 — `ContextMeter` Leaked `document` `pointerdown` Listener & Resurrected Pinned Tooltip When `tokenUsage` Became `null` (Resolved in Phase 6D)
+- **Location:** `src/client/components/common/ContextMeter/ContextMeter.tsx`
+- **Resolution:** Added a reset `useEffect` clearing `isPinned` and `activeSegment` whenever `tokenUsage` becomes `null` and guarded the `pointerdown` listener registration on `isPinned && Boolean(tokenUsage)`.
+
+### BUG-077 — `ContextMeter` Divided by Zero on `contextWindow <= 0`, Emitting `NaN%` / `Infinity%` and Non-Finite Segment Widths (Resolved in Phase 6D)
+- **Location:** `src/client/components/common/ContextMeter/ContextMeter.tsx`
+- **Resolution:** Normalized `safeWindow = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0` and guarded percentage, segment width, and remaining-space calculations against zero/negative windows.
 
 ### BUG-076 — `ErrorBoundary.componentDidUpdate` Omitted `prevState.hasError` Guard, Causing Double-Throw When Navigating to a Broken View (Resolved in Phase 6C)
 - **Location:** `src/client/components/common/ErrorBoundary/ErrorBoundary.tsx`

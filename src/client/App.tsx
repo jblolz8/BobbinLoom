@@ -592,7 +592,7 @@ export default function App() {
     activePlaythroughId === route.playthroughId;
 
   return (
-    <div className="app-root">
+    <div className="h-dvh flex flex-col overflow-hidden box-border bg-canvas text-primary">
       <AppHeader
         view={headerView}
         activeHomeTab={activeHomeTab}

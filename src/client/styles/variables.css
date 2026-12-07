@@ -1,4 +1,5 @@
-:root {
+@layer base {
+  :root {
   color-scheme: dark;
   --font-sans:
     Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -411,56 +412,28 @@
   background-color: var(--scrollbar-thumb-active, var(--scrollbar-thumb-hover));
 }
 
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 
-.ds-icon-accent {
-  color: var(--accent-highlight, var(--accent-base));
-}
+  body {
+    margin: 0;
+    background: var(--bg-app);
+    color: var(--text-primary);
+    transition:
+      background-color 0.2s ease,
+      color 0.2s ease;
+  }
 
-.ds-icon-muted {
-  color: var(--text-secondary);
-}
+  svg {
+    display: inline-block;
+    vertical-align: middle;
+  }
 
-body {
-  margin: 0;
-  background: var(--bg-app);
-  color: var(--text-primary);
-  transition:
-    background-color 0.2s ease,
-    color 0.2s ease;
-}
-
-svg {
-  display: inline-block;
-  vertical-align: middle;
-}
-
-button,
-textarea,
-input,
-select {
-  font: inherit;
-}
-
-.app-root {
-  height: 100vh;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-sizing: border-box;
-  background: var(--bg-app);
-  color: var(--text-primary);
-}
-
-.app-shell {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding: 0.5rem;
-  min-height: 0;
-  background: var(--bg-app);
+  button,
+  textarea,
+  input,
+  select {
+    font: inherit;
+  }
 }

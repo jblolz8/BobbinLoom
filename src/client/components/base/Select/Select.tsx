@@ -283,7 +283,7 @@ export function SimpleSelect<T extends string = string>({
             <Icon
               name={labelIcon}
               size={12}
-              className="ds-icon-accent shrink-0"
+              className="text-accent-highlight shrink-0"
             />
           )}
           <span>{label}</span>

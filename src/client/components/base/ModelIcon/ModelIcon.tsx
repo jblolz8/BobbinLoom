@@ -1,6 +1,21 @@
 import React from "react";
+import { cn } from "../../../utils/cn";
 import { Icon } from "../Icon/Icon";
-import "./ModelIcon.css";
+
+const MODEL_FAMILY_ICON_COLORS: Record<KnownModelFamily, string> = {
+  openai: "text-[#10a37f]",
+  anthropic: "text-[#d97706]",
+  deepseek: "text-[#3b82f6]",
+  gemini: "text-[#38bdf8]",
+  meta: "text-[#06b6d4]",
+  mistral: "text-[#f97316]",
+  qwen: "text-[#a855f7]",
+  cohere: "text-[#ec4899]",
+  grok: "text-[#e2e8f0]",
+  ollama: "text-[#f59e0b]",
+  openrouter: "text-[#6366f1]",
+  generic: "",
+};
 
 export type KnownModelFamily =
   | "openai"
@@ -22,6 +37,63 @@ export type ModelInfo = {
   rawModel: string;
 };
 
+function classifyModelFamily(lower: string): KnownModelFamily {
+  if (lower.includes("deepseek")) {
+    return "deepseek";
+  }
+  if (lower.includes("claude") || lower.includes("anthropic")) {
+    return "anthropic";
+  }
+  if (
+    lower.startsWith("o1") ||
+    lower.startsWith("o3") ||
+    lower.includes("gpt") ||
+    lower.includes("chatgpt") ||
+    lower.includes("openai")
+  ) {
+    return "openai";
+  }
+  if (lower.includes("gemini") || lower.includes("gemma")) {
+    return "gemini";
+  }
+  if (lower.includes("ollama")) {
+    return "ollama";
+  }
+  if (lower.includes("llama") || lower.includes("meta")) {
+    return "meta";
+  }
+  if (
+    lower.includes("mistral") ||
+    lower.includes("mixtral") ||
+    lower.includes("codestral") ||
+    lower.includes("ministral") ||
+    lower.includes("pixtral")
+  ) {
+    return "mistral";
+  }
+  if (
+    lower.includes("qwen") ||
+    lower.includes("alibaba") ||
+    lower.includes("tongyi")
+  ) {
+    return "qwen";
+  }
+  if (
+    lower.includes("command") ||
+    lower.includes("cohere") ||
+    lower.includes("aya")
+  ) {
+    return "cohere";
+  }
+  if (lower.includes("grok") || lower.includes("xai")) {
+    return "grok";
+  }
+  if (lower.includes("openrouter")) {
+    return "openrouter";
+  }
+  return "generic";
+}
+
 /** Smart parser that detects model family and returns the exact model name for the badge */
 export function resolveModelInfo(rawModel?: string | null): ModelInfo {
   if (!rawModel || !rawModel.trim()) {
@@ -29,54 +101,19 @@ export function resolveModelInfo(rawModel?: string | null): ModelInfo {
   }
 
   const m = rawModel.trim();
-  // Strip provider prefix if present (e.g. "openai/gpt-4o" -> "gpt-4o", "anthropic/claude-3.5-sonnet" -> "claude-3.5-sonnet")
-  const stripped = m.includes("/") ? m.split("/").pop()! : m;
-  const lower = stripped.toLowerCase();
+  // Strip provider prefix while ignoring empty/trailing slash segments (e.g. "openai/gpt-4o" -> "gpt-4o")
+  const segments = m
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (segments.length === 0) {
+    return { family: "generic", displayName: "AI Model", rawModel: "" };
+  }
 
-  let family: KnownModelFamily = "generic";
-
-  if (lower.includes("deepseek")) {
-    family = "deepseek";
-  } else if (lower.includes("claude") || lower.includes("anthropic")) {
-    family = "anthropic";
-  } else if (
-    lower.startsWith("o1") ||
-    lower.startsWith("o3") ||
-    lower.includes("gpt") ||
-    lower.includes("chatgpt") ||
-    lower.includes("openai")
-  ) {
-    family = "openai";
-  } else if (lower.includes("gemini") || lower.includes("gemma")) {
-    family = "gemini";
-  } else if (lower.includes("llama") || lower.includes("meta")) {
-    family = "meta";
-  } else if (
-    lower.includes("mistral") ||
-    lower.includes("mixtral") ||
-    lower.includes("codestral") ||
-    lower.includes("ministral") ||
-    lower.includes("pixtral")
-  ) {
-    family = "mistral";
-  } else if (
-    lower.includes("qwen") ||
-    lower.includes("alibaba") ||
-    lower.includes("tongyi")
-  ) {
-    family = "qwen";
-  } else if (
-    lower.includes("command") ||
-    lower.includes("cohere") ||
-    lower.includes("aya")
-  ) {
-    family = "cohere";
-  } else if (lower.includes("grok") || lower.includes("xai")) {
-    family = "grok";
-  } else if (lower.includes("ollama")) {
-    family = "ollama";
-  } else if (lower.includes("openrouter")) {
-    family = "openrouter";
+  const stripped = segments[segments.length - 1];
+  let family = classifyModelFamily(stripped.toLowerCase());
+  if (family === "generic" && segments.length > 1) {
+    family = classifyModelFamily(m.toLowerCase());
   }
 
   return {
@@ -104,13 +141,8 @@ export function ModelIcon({
     height: size,
     viewBox: "0 0 24 24",
     fill: "currentColor",
-    className: `model-svg-icon ${className}`.trim(),
-    style: {
-      display: "inline-block",
-      verticalAlign: "middle",
-      flexShrink: 0,
-      ...style,
-    },
+    className: cn("inline-block align-middle shrink-0", className),
+    style,
     "aria-hidden": true as const,
   };
 
@@ -213,17 +245,25 @@ export type ModelBadgeProps = {
   className?: string;
 };
 
-export function ModelBadge({ model, className = "" }: ModelBadgeProps) {
-  if (!model) return null;
+export function ModelBadge({ model, className }: ModelBadgeProps) {
+  if (!model?.trim()) return null;
   const info = resolveModelInfo(model);
 
   return (
     <span
-      className={`model-badge model-family-${info.family} ${className}`.trim()}
+      data-model-family={info.family}
+      className={cn(
+        "inline-flex items-center gap-[0.28rem] text-[0.7rem] text-secondary bg-hover border border-border-subtle py-[0.05rem] px-[0.38rem] rounded-chip font-medium cursor-default select-none leading-[1.3] transition-all duration-150 hover:bg-elevated hover:border-border-main hover:text-primary",
+        className,
+      )}
       title={`AI Model: ${info.rawModel}`}
     >
-      <ModelIcon family={info.family} size={11} />
-      <span className="model-badge-name">{info.displayName}</span>
+      <ModelIcon
+        family={info.family}
+        size={11}
+        className={MODEL_FAMILY_ICON_COLORS[info.family]}
+      />
+      <span>{info.displayName}</span>
     </span>
   );
 }

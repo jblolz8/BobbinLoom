@@ -505,7 +505,7 @@ export function TextConnectionEditor({
                       <Icon
                         name="MessageSquare"
                         size={13}
-                        className="ds-icon-accent"
+                        className="text-accent-highlight"
                       />
                       <Text
                         as="span"

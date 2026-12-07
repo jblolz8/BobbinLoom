@@ -321,7 +321,7 @@ export function OptimisticUserMessage({
           ) : null}
         </div>
       </div>
-      <Separator spacing="xs" />
+      <Separator spacing="xs" className="border-chat-user-border opacity-65" />
       <MarkdownView content={content} />
     </article>
   );
@@ -388,6 +388,7 @@ function ImageRequestDisclosure({
       variant="ghost"
       size="sm"
       monoTitle
+      titleTone="subtle"
       title={title}
       className="message-image-request"
     >
@@ -431,6 +432,7 @@ function ImagePromptCallDisclosure({
       variant="ghost"
       size="sm"
       monoTitle
+      titleTone="subtle"
       title={title}
       className="message-image-request message-image-prompt-call"
     >
@@ -713,7 +715,12 @@ export function ChatMessageCard({
         </div>
       </div>
 
-      <Separator spacing="xs" />
+      <Separator
+        spacing="xs"
+        className={
+          msg.role === "user" ? "border-chat-user-border opacity-65" : undefined
+        }
+      />
 
       {editingMessageId === msg.id ? (
         <div className="edit-area">
@@ -763,7 +770,12 @@ export function ChatMessageCard({
         />
       )}
 
-      <Separator spacing="xs" />
+      <Separator
+        spacing="xs"
+        className={
+          msg.role === "user" ? "border-chat-user-border opacity-65" : undefined
+        }
+      />
 
       {msg.images && msg.images.length > 0 ? (
         <div className="message-images">

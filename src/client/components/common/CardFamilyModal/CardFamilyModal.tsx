@@ -374,7 +374,7 @@ export function CardFamilyModal({
               <Icon
                 name="CornerDownRight"
                 size={15}
-                className="ds-icon-muted"
+                className="text-secondary"
               />
             </Stack>
           ) : null}
@@ -565,7 +565,7 @@ export function CardFamilyModal({
                   <Icon
                     name="GitBranch"
                     size={15}
-                    className="ds-icon-accent"
+                    className="text-accent-highlight"
                   />
                   <Text size="sm" weight="semibold">
                     Family Hierarchy ({family.members.length}{" "}

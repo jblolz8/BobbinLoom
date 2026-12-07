@@ -584,7 +584,7 @@ export function TagTaxonomyPanel({
                 key={cat.id}
                 variant="panel"
                 padding="xs"
-                className="base-category-card--builtin"
+                className="border-l-[3px] border-l-muted"
               >
                 <Stack direction="column" align="stretch" gap="2xs">
                   <Stack direction="row" align="center" gap="xs">
@@ -653,7 +653,7 @@ export function TagTaxonomyPanel({
                     key={cat.id}
                     variant="panel"
                     padding="xs"
-                    className="base-category-card--custom"
+                    className="border-l-[3px] border-l-accent-highlight"
                   >
                     <Stack direction="column" align="stretch" gap="xs">
                       <Stack

@@ -7,11 +7,11 @@ import {
   useState,
 } from "react";
 import { cleanTag, type TagTaxonomyConfig } from "../../../../engine/tagTaxonomy";
+import { cn } from "../../../utils/cn";
 import { Badge } from "../Badge/Badge";
 import { Icon } from "../Icon/Icon";
 import { TagChip } from "../TagChip/TagChip";
 import { Tooltip } from "../Tooltip/Tooltip";
-import "./TagRow.css";
 
 export interface TagRowProps {
   tags: string[];
@@ -102,15 +102,17 @@ export function TagRow({
     [activeTags],
   );
 
-  // Sync fallback when tags array changes
+  // Sync fallback when tags array changes (only clamp upward before client layout measurement runs)
   useEffect(() => {
     setVisibleCount((prev) =>
-      Math.min(
-        tags.length,
-        Math.max(prev, Math.min(tags.length, resolvedInitialMax)),
-      ),
+      isClient
+        ? Math.min(prev, tags.length)
+        : Math.min(
+            tags.length,
+            Math.max(prev, Math.min(tags.length, resolvedInitialMax)),
+          ),
     );
-  }, [tags, resolvedInitialMax]);
+  }, [isClient, tags, resolvedInitialMax]);
 
   const recalculate = useCallback(() => {
     const container = containerRef.current;
@@ -193,7 +195,7 @@ export function TagRow({
   const tooltipContent =
     hiddenTags.length > 0 ? (
       <div
-        className="base-tag-row__tooltip-chips"
+        className="flex flex-wrap gap-1 p-0.5 max-w-[260px] max-h-[180px] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]"
         onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => e.stopPropagation()}
@@ -226,10 +228,19 @@ export function TagRow({
       </div>
     ) : null;
 
+  const shouldWrap = wrapAll || effectiveMaxRows > 1;
+
   return (
     <div
       ref={containerRef}
-      className={`base-tag-row ${wrapAll || effectiveMaxRows > 1 ? "base-tag-row--wrap" : ""} ${className}`.trim()}
+      data-wrap={shouldWrap ? "true" : undefined}
+      className={cn(
+        "base-tag-row relative z-[1] flex items-center gap-1 w-full min-w-0 min-h-[22px] box-border [&>.color-tag-chip]:shrink-0 [&>.base-badge]:shrink-0",
+        shouldWrap
+          ? "flex-wrap overflow-visible"
+          : "flex-nowrap overflow-hidden",
+        className,
+      )}
       onClick={(e) => e.stopPropagation()}
     >
       {tags.length === 0 && emptyLabel && !onEditTags ? (
@@ -266,7 +277,7 @@ export function TagRow({
         >
           <span
             tabIndex={0}
-            className="base-tag-row__overflow-trigger"
+            className="inline-flex items-center shrink-0 cursor-pointer rounded-pill outline-none focus-visible:ring-2 focus-visible:ring-accent"
             aria-label={`${hiddenTags.length} more items: ${hiddenTags.join(", ")}`}
           >
             <Badge variant="neutral" size="xs">
@@ -280,7 +291,7 @@ export function TagRow({
         <button
           ref={editBtnRef}
           type="button"
-          className="base-tag-row__edit-btn"
+          className="inline-flex items-center gap-[3px] shrink-0 py-px px-1.5 rounded-pill border border-dashed border-border-subtle bg-transparent text-muted font-[inherit] text-[0.68rem] font-medium leading-[1.3] whitespace-nowrap cursor-pointer transition-[color,border-color,background-color] duration-120 hover:text-primary hover:border-border-main hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1"
           onClick={onEditTags}
           title="Edit tags"
         >
@@ -292,7 +303,7 @@ export function TagRow({
       {isClient && !wrapAll && tags.length > 0 ? (
         <div
           ref={measureRef}
-          className="base-tag-row__measure"
+          className="base-tag-row__measure absolute top-0 left-0 invisible pointer-events-none h-0 overflow-hidden whitespace-nowrap flex items-center gap-1"
           aria-hidden="true"
         >
           {tags.map((tag) => (

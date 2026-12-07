@@ -720,7 +720,7 @@ describe("LorebookLibrary and LorebookEditor base/common primitive composition",
     );
 
     expect(html).toContain("Chronicles Lore");
-    expect(html).toContain("base-form-section--collapsible");
+    expect(html).toContain('data-collapsible="true"');
     expect(html).toContain("side-nav-layout");
     expect(html).toContain("lorebook-entries-nav");
     expect(html).toContain("side-nav-toolbar");

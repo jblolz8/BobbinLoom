@@ -52,7 +52,7 @@ function OverrideFieldRow({
       <Stack direction="column" align="stretch" gap="2xs">
         <Stack direction="row" align="center" justify="between" gap="xs" wrap>
           <Stack direction="row" align="center" gap="xs">
-            <Icon name={icon} size={14} className="ds-icon-accent" />
+            <Icon name={icon} size={14} className="text-accent-highlight" />
             <Text as="span" size="xs" weight="semibold" tone="primary">
               {label}
             </Text>
@@ -433,7 +433,7 @@ export function ProviderOverridesPanel({
                         <Icon
                           name="Database"
                           size={14}
-                          className="ds-icon-accent"
+                          className="text-accent-highlight"
                         />
                         <Text
                           as="span"

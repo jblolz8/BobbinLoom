@@ -734,7 +734,7 @@ export function HierarchyGraph<T = unknown>({
         </div>
       ) : items.length === 0 ? (
         <div className="common-hierarchy-graph__overlay">
-          <Icon name={emptyIcon} size={36} className="ds-icon-muted" />
+          <Icon name={emptyIcon} size={36} className="text-secondary" />
           <Text size="md" weight="semibold">
             {emptyTitle}
           </Text>
