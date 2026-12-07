@@ -68,22 +68,20 @@ function normalizeLorebookEntries(
 
 const CreateLorebookBody = z.object({
   name: z.string().min(1).max(200),
-  data: z.object({}).passthrough().optional(),
+  data: z.looseObject({}).optional(),
 });
 
-const UpdateLorebookBody = z
-  .object({
-    name: z.string().min(1).max(200).optional(),
-    scanDepth: z.number().int().min(0).optional(),
-    caseSensitive: z.boolean().optional(),
-    matchWholeWords: z.boolean().optional(),
-    entries: z.record(z.unknown()).optional(),
-  })
-  .passthrough();
+const UpdateLorebookBody = z.looseObject({
+  name: z.string().min(1).max(200).optional(),
+  scanDepth: z.number().int().min(0).optional(),
+  caseSensitive: z.boolean().optional(),
+  matchWholeWords: z.boolean().optional(),
+  entries: z.record(z.string(), z.unknown()).optional(),
+});
 
 const ImportLorebookBody = z.object({
   filename: z.string().min(1),
-  contents: z.object({}).passthrough(),
+  contents: z.looseObject({}),
 });
 
 export type LorebookRoutesOptions = FastifyPluginOptions & {
@@ -158,7 +156,7 @@ export const lorebookRoutes: FastifyPluginAsync<LorebookRoutesOptions> = async (
 
     const merged = { ...existing, ...body, entries: nextEntries };
     const validated = parseRouteBody(
-      LorebookFileSchema.passthrough(),
+      LorebookFileSchema,
       merged,
       reply,
       "lorebook update payload",

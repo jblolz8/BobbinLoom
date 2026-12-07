@@ -944,7 +944,7 @@ describe("A1111Provider — the request body", () => {
     await provider.generateImage({
       prompt: "z".repeat(A1111_IMAGE_PROMPT_CAP + 500),
     });
-    expect((calls[1].body?.prompt as string).length).toBe(
+    expect(String(calls[1].body?.prompt ?? "").length).toBe(
       A1111_IMAGE_PROMPT_CAP,
     );
   });

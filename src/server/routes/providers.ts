@@ -82,7 +82,7 @@ const ProviderConnectionBody = z
       (value.kind ?? (value.apiStyle ? "image" : "text")) === "text";
     if (isText && !value.model?.trim()) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["model"],
         message: "A text connection needs a model id.",
       });

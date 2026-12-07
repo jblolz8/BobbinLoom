@@ -408,4 +408,4 @@ library card is reused as the lead rather than cloned.
 - no image inputs (vision input; image *generation* is an output feature — see
   [`image-generation.md`](image-generation.md))
 - one active connection per kind — one text, one image. A **new playthrough** can be
-  generated with any text connection; optional per-playthrough provider & Prompt Preset bindings are planned for **Phase 9** (see [`ROADMAP.md`](ROADMAP.md))
+  generated with any text connection; optional per-playthrough provider & Prompt Preset bindings are planned for **Phase 10** (see [`ROADMAP.md`](ROADMAP.md))

@@ -31,7 +31,7 @@ export type ConfirmActionsProps = Omit<
   "title" | "message" | "maxWidth" | "className" | "children"
 > & {
   /** Handed to the Cancel button so the dialog can open with focus on the safe answer. */
-  cancelRef?: RefObject<HTMLButtonElement>;
+  cancelRef?: RefObject<HTMLButtonElement | null>;
 };
 
 /**

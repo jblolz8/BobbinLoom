@@ -63,7 +63,7 @@ const ExportedCharacterEntrySchema = z.object({
   creator: z.string().optional(),
   cardVersion: z.string().optional(),
   tags: z.array(z.string()).optional().default([]),
-  extensions: z.record(z.any()).optional().default({}),
+  extensions: z.record(z.string(), z.any()).optional().default({}),
   ccv2Source: Ccv2SourcePayloadSchema.optional(),
   avatars: CharacterAvatarsPayloadSchema.optional(),
 });

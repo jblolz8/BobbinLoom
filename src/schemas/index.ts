@@ -14,7 +14,7 @@ export const ClothingItemSchema = z.object({
 export type ClothingItem = z.infer<typeof ClothingItemSchema>;
 
 // ── Lorebook (SillyTavern-compatible World Info) ──
-export const LorebookEntrySchema = z.object({
+export const LorebookEntrySchema = z.looseObject({
   uid: z.number(),
   key: z.array(z.string()).default([]),
   keysecondary: z.array(z.string()).default([]),
@@ -41,10 +41,10 @@ export const LorebookEntrySchema = z.object({
   preventRecursion: z.boolean().default(false),
   excludeRecursion: z.boolean().default(false),
   delayUntilRecursion: z.boolean().default(false),
-}).passthrough();
+});
 export type LorebookEntry = z.infer<typeof LorebookEntrySchema>;
 
-export const LorebookFileSchema = z.object({
+export const LorebookFileSchema = z.looseObject({
   name: z.string().min(1),
   scanDepth: z.number().int().min(0).default(2),
   caseSensitive: z.boolean().default(false),
@@ -91,7 +91,7 @@ export const CharacterTemplateSchema = z.object({
   creatorNotes: z.string().optional(),
   creator: z.string().optional(),
   tags: z.array(z.string()).optional(),
-  extensions: z.record(z.any()).optional(),
+  extensions: z.record(z.string(), z.any()).optional(),
   format: z.literal("ccv2").optional(),
   cardRef: z
     .object({ file: z.string(), kind: z.enum(["png", "json"]) })
@@ -371,7 +371,7 @@ export type CustomCategoryConfig = z.infer<typeof CustomCategoryConfigSchema>;
 
 export const TagTaxonomyConfigSchema = z.object({
   customCategories: z.array(CustomCategoryConfigSchema).default([]),
-  tagOverrides: z.record(z.string()).default({}),
+  tagOverrides: z.record(z.string(), z.string()).default({}),
 });
 export type TagTaxonomyConfig = z.infer<typeof TagTaxonomyConfigSchema>;
 
@@ -396,7 +396,7 @@ export const WorkspaceWidthPercentSchema = z
 export const ThemeModeSchema = z.enum(["dark", "light", "system"]);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
-export const CustomThemeColorsSchema = z.record(z.string());
+export const CustomThemeColorsSchema = z.record(z.string(), z.string());
 export type CustomThemeColors = z.infer<typeof CustomThemeColorsSchema>;
 
 export const WorldStateEntrySchema = z.object({
@@ -978,7 +978,7 @@ export const TurnSnapshotSchema = z.object({
   memoryLayers: MemoryLayersSchema.optional(),
   lorebookIds: z.array(z.string()),
   lorebookTimingStates: z
-    .record(z.number().or(z.string()), EntryTimingStateSchema)
+    .record(z.string(), EntryTimingStateSchema)
     .optional(),
   chapters: z.array(ChapterSchema).default([]),
   storyMetaSummaries: z.array(ChapterMetaSummarySchema).default([]),
@@ -1043,7 +1043,7 @@ export const PlaythroughSchema = z.object({
   snapshots: z.record(z.string(), TurnSnapshotSchema).optional(),
   lorebookIds: z.array(z.string()).default([]),
   lorebookTimingStates: z
-    .record(z.number().or(z.string()), EntryTimingStateSchema)
+    .record(z.string(), EntryTimingStateSchema)
     .optional(),
   chapters: z.array(ChapterSchema).default([]),
   storyMetaSummaries: z.array(ChapterMetaSummarySchema).default([]),

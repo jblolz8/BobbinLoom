@@ -25,7 +25,11 @@ import {
   importCharacterPackage,
   tryExtractBobbinLoomCharacterPackage,
 } from "../characterCards/characterPackage";
-import { ClothingItemSchema, ExportFormatSchema } from "../../schemas";
+import {
+  CharacterFormatSchema,
+  ClothingItemSchema,
+  ExportFormatSchema,
+} from "../../schemas";
 import {
   deleteBrainstormSession,
   readBrainstormSession,
@@ -53,7 +57,6 @@ import {
   settingsDir as defaultSettingsDir,
 } from "./helpers";
 import type { ProviderManager } from "../providerManager";
-import type { CharacterFormat } from "../../schemas";
 
 const UpdateCharacterBody = z.object({
   name: z.string().trim().min(1).optional(),
@@ -366,7 +369,7 @@ export const characterRoutes: FastifyPluginAsync<
     content: z.string().optional(), // required for "apply"
     currentContent: z.string().optional(), // active draft for targeted retry "generate"
     feedback: z.string().optional(), // optional retry feedback for "generate"
-    format: z.record(z.any()).optional(), // target character format (from the active preset)
+    format: CharacterFormatSchema.optional(), // target character format (from the active preset)
     providerId: z.string().optional(), // optional text provider connection id
   });
 
@@ -405,7 +408,7 @@ export const characterRoutes: FastifyPluginAsync<
             template,
             feedback: body.feedback,
             currentContent: body.currentContent,
-            format: body.format as CharacterFormat | undefined,
+            format: body.format,
           },
           controller.signal,
         );
@@ -437,7 +440,7 @@ export const characterRoutes: FastifyPluginAsync<
   const ReformatActionBody = z.object({
     action: z.enum(["generate", "apply"]),
     content: z.string().optional(), // required for "apply"
-    format: z.record(z.any()).optional(), // target character format
+    format: CharacterFormatSchema.optional(), // target character format
     currentContent: z.string().optional(), // source sheet for retry-with-feedback
     feedback: z.string().optional(), // user guidance for a retry
     providerId: z.string().optional(), // optional text provider connection id
@@ -473,9 +476,7 @@ export const characterRoutes: FastifyPluginAsync<
       const controller = abortOnClientDisconnect(reply);
       try {
         const provider = providerManager.getProvider(body.providerId);
-        const format = resolveCharacterFormat(
-          body.format as CharacterFormat | undefined,
-        );
+        const format = resolveCharacterFormat(body.format);
         // On retry the client sends the previously-generated sheet plus feedback.
         const source = body.currentContent ?? template.content;
         const content = await provider.reformatCharacterSheet(
@@ -562,7 +563,7 @@ export const characterRoutes: FastifyPluginAsync<
     includeOriginalCard: z.boolean().optional(),
     allowNewSections: z.boolean().optional(),
     providerId: z.string().optional(),
-    format: z.record(z.any()).optional(),
+    format: CharacterFormatSchema.optional(),
   });
 
   // ── the brainstorm session: one per character, stored beside its record ──
@@ -628,7 +629,7 @@ export const characterRoutes: FastifyPluginAsync<
           userMessage: body.userMessage,
           includeOriginalCard: body.includeOriginalCard,
           allowNewSections: body.allowNewSections,
-          format: body.format as CharacterFormat | undefined,
+          format: body.format,
         },
         controller.signal,
       );

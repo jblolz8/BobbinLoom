@@ -71,7 +71,7 @@ export type ApplyPatchResult = {
 export function normalizeTag(str: string): string {
   return str
     .replace(
-      /[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji}\uFE0F]/gu,
+      /(?:[#*0-9]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Presentation}]|\uFE0F|\u200D)/gu,
       "",
     )
     .replace(/[_\W]+/g, " ")

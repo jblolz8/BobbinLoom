@@ -1,7 +1,7 @@
 import {
   forwardRef,
   type ComponentPropsWithoutRef,
-  type ElementRef,
+  type ComponentRef,
   type ReactNode,
 } from "react";
 import * as RadixSelect from "@radix-ui/react-select";
@@ -45,7 +45,7 @@ export interface SelectTriggerProps extends ComponentPropsWithoutRef<
 }
 
 export const SelectTrigger = forwardRef<
-  ElementRef<typeof RadixSelect.Trigger>,
+  ComponentRef<typeof RadixSelect.Trigger>,
   SelectTriggerProps
 >(function SelectTrigger(
   {
@@ -82,7 +82,7 @@ export interface SelectContentProps extends ComponentPropsWithoutRef<
 }
 
 export const SelectContent = forwardRef<
-  ElementRef<typeof RadixSelect.Content>,
+  ComponentRef<typeof RadixSelect.Content>,
   SelectContentProps
 >(function SelectContent(
   { className = "", children, position = "popper", sideOffset = 5, ...props },
@@ -119,7 +119,7 @@ export interface SelectItemProps extends ComponentPropsWithoutRef<
 }
 
 export const SelectItem = forwardRef<
-  ElementRef<typeof RadixSelect.Item>,
+  ComponentRef<typeof RadixSelect.Item>,
   SelectItemProps
 >(function SelectItem(
   { className = "", children, icon, description, ...props },

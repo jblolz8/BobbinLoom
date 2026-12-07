@@ -23,6 +23,7 @@ export const playthroughArchiveRoutes: FastifyPluginAsync<
 
   // Scoped raw-binary parser for ZIP archives and bare JSON backups so multi-MB
   // transfers bypass base64 bloat and redundant JSON parse/stringify round-trips.
+  app.removeContentTypeParser("application/json");
   app.addContentTypeParser(
     [
       "application/zip",

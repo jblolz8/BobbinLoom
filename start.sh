@@ -15,8 +15,8 @@ if ! command -v node >/dev/null 2>&1; then
     exit 1
 fi
 NODE_MAJOR=$(node -p "process.versions.node.split('.')[0]" 2>/dev/null)
-if [ -n "$NODE_MAJOR" ] && [ "$NODE_MAJOR" -lt 18 ] 2>/dev/null; then
-    echo "[WARN] Node $NODE_MAJOR detected — BobbinLoom requires Node 18+."
+if [ -n "$NODE_MAJOR" ] && [ "$NODE_MAJOR" -lt 20 ] 2>/dev/null; then
+    echo "[WARN] Node $NODE_MAJOR detected — BobbinLoom requires Node 20.9+."
     echo "       Termux: pkg install nodejs-lts"
 fi
 

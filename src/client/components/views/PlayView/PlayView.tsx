@@ -145,7 +145,7 @@ export type PlayViewProps = {
   setMobileTab: (tab: "scene" | "chat" | "info") => void;
   moreMenuOpen: boolean;
   setMoreMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  moreMenuRef: React.RefObject<HTMLDivElement>;
+  moreMenuRef: React.RefObject<HTMLDivElement | null>;
   settingsOpen: boolean;
   saveLoadOpen: boolean;
   setSaveLoadOpen: (open: boolean) => void;

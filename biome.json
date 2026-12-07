@@ -1,0 +1,117 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
+  "files": {
+    "includes": [
+      "src/**",
+      "tests/**",
+      "vite.config.ts",
+      "vitest.config.ts",
+      "package.json",
+      "tsconfig.json",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/data",
+      "!**/.hermes"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double"
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "none",
+      "correctness": {
+        "noConstAssign": "error",
+        "noGlobalObjectCalls": "error",
+        "noInvalidBuiltinInstantiation": "error",
+        "noInvalidConstructorSuper": "error",
+        "noNonoctalDecimalEscape": "error",
+        "noPrecisionLoss": "error",
+        "noSelfAssign": "error",
+        "noSetterReturn": "error",
+        "noUnreachable": "error",
+        "noUnreachableSuper": "error",
+        "noUnsafeFinally": "error",
+        "noUnsafeOptionalChaining": "error",
+        "noUnusedLabels": "error",
+        "useExhaustiveDependencies": "warn",
+        "useHookAtTopLevel": "error",
+        "useIsNan": "error",
+        "useValidForDirection": "error",
+        "useValidTypeof": "error"
+      },
+      "suspicious": {
+        "noAsyncPromiseExecutor": "error",
+        "noCatchAssign": "error",
+        "noClassAssign": "error",
+        "noCompareNegZero": "error",
+        "noDuplicateCase": "error",
+        "noDuplicateClassMembers": "error",
+        "noDuplicateObjectKeys": "error",
+        "noDuplicateParameters": "error",
+        "noFallthroughSwitchClause": "error",
+        "noFunctionAssign": "error",
+        "noImportAssign": "error",
+        "noMisleadingCharacterClass": "error",
+        "noPrototypeBuiltins": "error",
+        "noRedeclare": "error",
+        "noShadowRestrictedNames": "error",
+        "noUnsafeNegation": "error",
+        "useGetterReturn": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/engine/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "react": "src/engine must remain pure and decoupled from React.",
+                  "react-dom": "src/engine must remain pure and decoupled from React.",
+                  "fs": "src/engine must remain pure and free of Node built-in I/O.",
+                  "path": "src/engine must remain pure and free of Node built-in I/O.",
+                  "crypto": "src/engine must remain pure and free of Node built-in I/O.",
+                  "os": "src/engine must remain pure and free of Node built-in I/O.",
+                  "child_process": "src/engine must remain pure and free of Node built-in I/O.",
+                  "url": "src/engine must remain pure and free of Node built-in I/O."
+                },
+                "patterns": [
+                  {
+                    "group": ["node:*"],
+                    "message": "src/engine must remain pure and free of Node built-in I/O."
+                  },
+                  {
+                    "group": ["react/**", "react-dom/**"],
+                    "message": "src/engine must remain pure and decoupled from React."
+                  },
+                  {
+                    "group": ["**/server/**", "**/client/**"],
+                    "message": "src/engine must not import from server or client layers."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

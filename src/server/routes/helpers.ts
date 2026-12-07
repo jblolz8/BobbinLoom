@@ -115,7 +115,7 @@ export function sendAiRouteError(
  * HTTP 400 reply and returning `null` on failure so handlers never leak raw
  * `ZodError` stack traces as HTTP 500s.
  */
-export function parseRouteBody<S extends z.ZodTypeAny>(
+export function parseRouteBody<S extends z.ZodType>(
   schema: S,
   raw: unknown,
   reply: FastifyReply,
