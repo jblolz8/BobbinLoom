@@ -62,12 +62,11 @@ export const EMPTY_PATCH_INFO: PatchInfo = {
   warnings: [],
 };
 
-/** Phase-7-ready streaming turn placeholder (always `null` in Phase 6C). */
+/** Active streaming turn state shown in `GeneratingResponse` while an SSE turn is in flight. */
 export type StreamingTurnState = {
   targetPlaythroughId: string;
   sessionEpoch: number;
   narrative: string;
-  reasoning: string;
   thinking: boolean;
 };
 

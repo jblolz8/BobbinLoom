@@ -2,7 +2,7 @@
 
 Phased roadmap aligned with [ADR-0001](adr/0001-sillytavern-preset-and-regex-architecture.md) and [GLOSSARY.md](GLOSSARY.md).
 
-> **Active Sequencing:** **Phases 0–5.6** and **Phase 6 (6A–6D Foundation Modernization)** are complete. Next on the feature track: **Phase 7** (Streaming Turns), **Phase 8** (Lorebook Parity, Mid-Story Controls & Story Search/Export), **Phase 9** (Response Swipes & Authoring Loop), and **Phase 10** (CCv2/CCv3 Card Interop & Per-Playthrough Bindings).
+> **Active Sequencing:** **Phases 0–5.6**, **Phase 6 (6A–6D Foundation Modernization)**, and **Phase 7 (Streaming Turn Responses)** are complete. Next on the feature track: **Phase 8** (Lorebook Parity, Mid-Story Controls & Story Search/Export), **Phase 9** (Response Swipes & Authoring Loop), and **Phase 10** (CCv2/CCv3 Card Interop & Per-Playthrough Bindings).
 
 ---
 
@@ -31,8 +31,10 @@ Phased roadmap aligned with [ADR-0001](adr/0001-sillytavern-preset-and-regex-arc
 
 ---
 
-## Phase 7 — Streaming Turn Responses (SSE) & Reasoning Indicator (Planned)
-- [ ] **Incremental SSE Turn Streaming:** Add `stream: true` support to `OpenAICompatibleProvider` and `POST /api/turn/stream` SSE endpoint that streams incremental `"narrative"` text (already the first JSON key in `buildOutputContract`) directly into `ChatMessageCard`'s generating bubble while surfacing a `"Thinking…"` cue for reasoning tokens (`delta.reasoning_content`), then applies `statePatch`, `choices`, and persistence on completion (with automatic fallback when an endpoint rejects streaming).
+## Phase 7 — Streaming Turn Responses (SSE) & Reasoning Indicator (Completed)
+- [x] **Pure Engine SSE & Incremental Narrative Parser (`src/engine/turnStreamParser.ts`):** Added zero-I/O `createSseFrameParser` (O(M) WHATWG frame parser shared across server and browser) and `createTurnStreamParser` (strips outer `<think|thinking|thought|thoughts|reasoning|internal_monologue>` wrapper blocks and markdown code fences, incrementally unescapes depth-1 JSON `"narrative"` strings including split UTF-16 surrogates and RFC 8259 escaped keys, preserves inner `<thought>` story tags verbatim in parity with `jsonRepair.ts`/`patchParser.ts`, and falls back to plain text on non-JSON replies).
+- [x] **Streaming Provider, Automatic Fallback & `POST /api/turn/stream`:** Added `requestStreamWithRetry` (`StreamResponseHandle` with idle-chunk `touch()` timeout resets, linked `AbortSignal` cleanup, and progressive `stream_options` / optional-capability stripping) and streaming execution in `OpenAICompatibleProvider` (`delta.reasoning_content` / `delta.reasoning` → `thinking`, in-band HTTP 200 error envelope handling, and single automatic buffered fallback on `StreamUnsupportedError` or empty pre-delta streams without falling back after deltas or on `401`/`403`). Added `POST /api/turn/stream` with pre-hijack validation (`400`/`404`), two-phase `commitTurnExecution` (`409` timeline conflict safety), post-generation abort guards skipping secondary `characterFleshOut`/`embedTexts`, and HTTP status preservation (`504`/`401`/`409`/`502`).
+- [x] **Client Streaming Store, Leaf Subscription & Reasoning UI:** Wired `sendTurnStream` (`src/client/api/playthroughs.ts`) and `createPlaythroughStore` RAF delta coalescing with monotonic `thinking` → `narrative` latching and session-epoch fencing, upgraded `GeneratingResponse` (`waiting` / `"Thinking…"` pulse badge / live `allowHtml={false}` Markdown prose), isolated high-frequency stream updates inside `ChatPanel`'s leaf `LiveGeneratingResponse` (`160px` smart auto-scroll in `"bottom"` mode with zero sibling `ChatMessageCard` re-renders), resolved `BUG-087`–`BUG-092`, and added 25 new Node + Happy-DOM tests (`tests/phase7-*.test.ts`, `tests/client/phase7-streaming-ui.test.tsx` — 139 test files / 1,843 passing tests).
 
 ## Phase 8 — Lorebook Diagnostics, ST World Info Parity, Mid-Story Controls & Story Search/Export (Planned)
 - [ ] **Lorebook Diagnostics & Quick Scan Tester:** Return `activatedLorebookEntries` (`uid`, `comment`, `source`, `matchedKeys`, `position`) from `assembleTurnPrompt` into `ChatDebugAccordion`, and add a client-side **Quick Lorebook Scan Tester** inside `LorebookEditor` (mirroring `RegexScriptsPanel`).

@@ -23,10 +23,16 @@ import type {
   CharacterBrainstormInput,
   CharacterBrainstormOutput,
   MeasuredUsage,
+  PromptUsage,
   ProposedSectionChange,
   ProviderTurn,
   SuggestPlaythroughTagsInput,
 } from "./provider";
+import {
+  createSseFrameParser,
+  createTurnStreamParser,
+  type TurnStreamEvent,
+} from "../engine/turnStreamParser";
 import { SUGGESTED_PLAYTHROUGH_TAGS_BY_CATEGORY } from "../engine/playthroughTagTaxonomy";
 import {
   buildTextSamplingParams,
@@ -47,7 +53,13 @@ import {
   renderModules,
   selectMessagesForBudget,
 } from "./provider/promptBuilder";
-import { requestWithRetry } from "./provider/openaiClient";
+import {
+  NonRetryableHttpError,
+  requestStreamWithRetry,
+  requestWithRetry,
+  StreamUnsupportedError,
+  TimeoutError,
+} from "./provider/openaiClient";
 
 export {
   extractJsonPayload,
@@ -171,6 +183,54 @@ export function extractSheetContentFromOutput(
   return null;
 }
 
+function extractUpstreamError(
+  payload: unknown,
+): { message: string; status?: number } | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+  const err = (payload as { error?: unknown }).error;
+  if (!err) return null;
+  if (typeof err === "string") {
+    return { message: err };
+  }
+  if (typeof err === "object" && !Array.isArray(err)) {
+    const obj = err as {
+      message?: unknown;
+      status?: unknown;
+      code?: unknown;
+    };
+    const message =
+      typeof obj.message === "string" && obj.message.trim()
+        ? obj.message.trim()
+        : JSON.stringify(err);
+    const isValidHttpErrorStatus = (value: unknown): value is number =>
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 400 &&
+      value <= 599;
+    const status = isValidHttpErrorStatus(obj.status)
+      ? obj.status
+      : isValidHttpErrorStatus(obj.code)
+        ? obj.code
+        : undefined;
+    return { message, status };
+  }
+  return { message: String(err) };
+}
+
+function throwUpstreamStreamError(
+  info: { message: string; status?: number },
+): never {
+  if (info.status !== undefined && info.status >= 400 && info.status < 500) {
+    throw new NonRetryableHttpError(
+      info.status,
+      `Provider stream error: ${info.message}`,
+    );
+  }
+  throw new Error(`Provider stream error: ${info.message}`);
+}
+
 export class OpenAICompatibleProvider {
   constructor(
     private readonly config: ResolvedProviderConfig,
@@ -193,78 +253,32 @@ export class OpenAICompatibleProvider {
     );
   }
 
-  async generateTurn(
-    input: ParsedUserInput,
-    state: Playthrough,
-    choicesEnabled: boolean,
-    promptConfig: PromptConfig,
-    signal?: AbortSignal,
-    globalRegexScripts?: import("../schemas").RegexScript[],
-    queryEmbedding: number[] = [],
-    activeEmbeddingModel?: string | null,
-  ): Promise<ProviderTurn> {
-    const { messages, promptUsage, warnings: promptWarnings } =
-      assembleTurnPrompt(
-        input,
-        state,
-        choicesEnabled,
-        queryEmbedding,
-        {
-          contextWindow: this.config.contextWindow ?? 65536,
-          // Mirrors the `max_tokens` sent below, so the budget cannot be spent entirely on prompt.
-          reserveOutputTokens: this.config.maxTokens,
-          // Feed back the last measured/estimated ratio so the estimate self-corrects.
-          calibration: state.tokenCalibration,
-        },
-        promptConfig,
-        {
-          jsonMode: this.config.jsonMode,
-          globalRegexScripts,
-          activeEmbeddingModel,
-        },
-      );
+  private finalizeTurnContent(params: {
+    content: string;
+    finishReason: string | null;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+    rawInput: string;
+    rawOutput: string;
+    promptUsage: PromptUsage;
+    promptWarnings?: string[];
+    choicesEnabled: boolean;
+  }): ProviderTurn {
+    const {
+      content,
+      finishReason,
+      usage,
+      rawInput,
+      rawOutput,
+      promptUsage,
+      promptWarnings,
+      choicesEnabled,
+    } = params;
 
-    const body: Record<string, unknown> = {
-      model: this.config.model,
-      messages,
-      temperature: this.config.temperature,
-      max_tokens: this.config.maxTokens,
-
-      ...buildTextSamplingParams(this.config, {
-        includeStop: true,
-        jsonObject: true,
-      }),
-    };
-
-    const rawInput = JSON.stringify(body);
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      completionValidator,
-      signal,
-    );
-    const rawOutput = await response.text();
-    let payload: {
-      choices?: Array<{
-        message?: { content?: string | null };
-        finish_reason?: string | null;
-      }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    } = { choices: [] };
-    try {
-      payload = JSON.parse(rawOutput) as typeof payload;
-    } catch {
-      // Non-JSON body survived retries
-    }
-
-    const content = payload.choices?.[0]?.message?.content?.trim() ?? "";
-    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
     const extracted = extractJsonPayload(content);
 
     // Real counts when the provider reports them. Never a fabricated 0 or NaN:
     // an absent/!numeric usage block leaves this undefined so callers keep the
     // chars/4 estimate instead of treating a fake zero as a measurement.
-    const usage = payload.usage;
     const measuredUsage: MeasuredUsage | undefined =
       typeof usage?.prompt_tokens === "number" &&
       Number.isFinite(usage.prompt_tokens)
@@ -349,7 +363,8 @@ export class OpenAICompatibleProvider {
     const strippedFallback = stripThinkBlocks(content);
     return withUsage({
       turn: {
-        narrative: strippedFallback || "The provider returned an empty response.",
+        narrative:
+          strippedFallback || "The provider returned an empty response.",
       },
       promptUsage,
       model: this.config.model,
@@ -357,6 +372,415 @@ export class OpenAICompatibleProvider {
       rawOutput,
       finishReason,
     });
+  }
+
+  private async finalizeBufferedResponse(
+    response: Response,
+    params: {
+      rawInput: string;
+      promptUsage: PromptUsage;
+      promptWarnings?: string[];
+      choicesEnabled: boolean;
+      rejectUpstreamError?: boolean;
+    },
+  ): Promise<ProviderTurn> {
+    const rawOutput = await response.text();
+    let payload: {
+      choices?: Array<{
+        message?: { content?: string | null };
+        finish_reason?: string | null;
+      }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+      error?: unknown;
+    } = { choices: [] };
+    try {
+      const parsed: unknown = JSON.parse(rawOutput);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as typeof payload;
+      }
+    } catch {
+      // Non-JSON body survived retries
+    }
+
+    if (params.rejectUpstreamError) {
+      const upstreamError = extractUpstreamError(payload);
+      if (upstreamError) {
+        throwUpstreamStreamError(upstreamError);
+      }
+    }
+
+    return this.finalizeTurnContent({
+      content: payload.choices?.[0]?.message?.content?.trim() ?? "",
+      finishReason: payload.choices?.[0]?.finish_reason ?? null,
+      usage: payload.usage,
+      rawInput: params.rawInput,
+      rawOutput,
+      promptUsage: params.promptUsage,
+      promptWarnings: params.promptWarnings,
+      choicesEnabled: params.choicesEnabled,
+    });
+  }
+
+  private async executeBufferedTurn(
+    body: Record<string, unknown>,
+    rawInput: string,
+    promptUsage: PromptUsage,
+    promptWarnings: string[] | undefined,
+    choicesEnabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<ProviderTurn> {
+    const response = await this.executeRequest(
+      body,
+      "/chat/completions",
+      completionValidator,
+      signal,
+    );
+    return this.finalizeBufferedResponse(response, {
+      rawInput,
+      promptUsage,
+      promptWarnings,
+      choicesEnabled,
+    });
+  }
+
+  private async executeStreamingTurn(
+    body: Record<string, unknown>,
+    rawInput: string,
+    promptUsage: PromptUsage,
+    promptWarnings: string[] | undefined,
+    choicesEnabled: boolean,
+    onStreamEvent: (event: TurnStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<ProviderTurn> {
+    const streamBody: Record<string, unknown> = {
+      ...body,
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+
+    const handle = await requestStreamWithRetry(
+      this.config,
+      this.fetchImpl,
+      streamBody,
+      "/chat/completions",
+      signal,
+    );
+
+    const { response } = handle;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const contentType = (
+        response.headers.get("content-type") ?? ""
+      ).toLowerCase();
+
+      // Some proxies ignore `stream: true` and reply 200 with a normal JSON completion.
+      if (contentType.includes("application/json") || !response.body) {
+        return await this.finalizeBufferedResponse(response, {
+          rawInput,
+          promptUsage,
+          promptWarnings,
+          choicesEnabled,
+          rejectUpstreamError: true,
+        });
+      }
+
+      reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      const sseParser = createSseFrameParser();
+      const turnParser = createTurnStreamParser();
+
+      const contentParts: string[] = [];
+      let finishReason: string | null = null;
+      let usage:
+        | { prompt_tokens?: number; completion_tokens?: number }
+        | undefined;
+      let emittedAnyDelta = false;
+      let emittedThinking = false;
+      let emittedNarrative = false;
+      let sawDone = false;
+
+      const emitEvent = (event: TurnStreamEvent) => {
+        if (event.type === "thinking") {
+          if (emittedThinking || emittedNarrative) return;
+          emittedThinking = true;
+          emittedAnyDelta = true;
+          onStreamEvent(event);
+          return;
+        }
+        if (event.delta.length === 0) return;
+        emittedNarrative = true;
+        emittedAnyDelta = true;
+        onStreamEvent(event);
+      };
+
+      const processFrames = (
+        frames: ReturnType<typeof sseParser.push>,
+      ): boolean => {
+        let pendingNarrative = "";
+        const flushPendingNarrative = () => {
+          if (!pendingNarrative) return;
+          const delta = pendingNarrative;
+          pendingNarrative = "";
+          emitEvent({ type: "narrative", delta });
+        };
+
+        try {
+          for (const frame of frames) {
+            const data = frame.data.trim();
+            if (frame.event === "error") {
+              flushPendingNarrative();
+              let parsedErr: unknown = null;
+              if (data) {
+                try {
+                  parsedErr = JSON.parse(data);
+                } catch {
+                  // Use raw SSE error text below
+                }
+              }
+              const extracted = extractUpstreamError(parsedErr);
+              throwUpstreamStreamError(
+                extracted ?? { message: data || "Upstream SSE error event" },
+              );
+            }
+
+            if (!data) continue;
+            if (data === "[DONE]") {
+              sawDone = true;
+              return true;
+            }
+            let rawChunk: unknown;
+            try {
+              rawChunk = JSON.parse(data);
+            } catch {
+              continue;
+            }
+            if (
+              !rawChunk ||
+              typeof rawChunk !== "object" ||
+              Array.isArray(rawChunk)
+            ) {
+              continue;
+            }
+
+            const upstreamError = extractUpstreamError(rawChunk);
+            if (upstreamError) {
+              flushPendingNarrative();
+              throwUpstreamStreamError(upstreamError);
+            }
+
+            const chunk = rawChunk as {
+              choices?: Array<{
+                delta?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                  reasoning?: string | null;
+                };
+                finish_reason?: string | null;
+              }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
+
+            if (chunk.usage && typeof chunk.usage === "object") {
+              usage = chunk.usage;
+            }
+
+            const choice = chunk.choices?.[0];
+            if (choice?.finish_reason) {
+              finishReason = choice.finish_reason;
+            }
+
+            const delta = choice?.delta;
+            if (!delta) continue;
+
+            const reasoningDelta =
+              typeof delta.reasoning_content === "string"
+                ? delta.reasoning_content
+                : typeof delta.reasoning === "string"
+                  ? delta.reasoning
+                  : "";
+            if (reasoningDelta.length > 0) {
+              flushPendingNarrative();
+              emitEvent({ type: "thinking" });
+            }
+
+            if (typeof delta.content === "string" && delta.content.length > 0) {
+              contentParts.push(delta.content);
+              for (const ev of turnParser.push(delta.content)) {
+                if (ev.type === "thinking") {
+                  flushPendingNarrative();
+                  emitEvent(ev);
+                } else if (ev.delta.length > 0) {
+                  pendingNarrative += ev.delta;
+                }
+              }
+            }
+          }
+          return false;
+        } finally {
+          flushPendingNarrative();
+        }
+      };
+
+      while (true) {
+        if (signal?.aborted) {
+          throw new Error("Request aborted by the client");
+        }
+        const { value, done } = await reader.read();
+        if (done) break;
+        handle.touch();
+        const textChunk = decoder.decode(value, { stream: true });
+        if (processFrames(sseParser.push(textChunk))) {
+          break;
+        }
+      }
+
+      if (signal?.aborted) {
+        throw new Error("Request aborted by the client");
+      }
+
+      const trailingText = decoder.decode();
+      if (!sawDone) {
+        if (trailingText) {
+          processFrames(sseParser.push(trailingText));
+        }
+        processFrames(sseParser.flush());
+      }
+      for (const ev of turnParser.flush()) {
+        emitEvent(ev);
+      }
+
+      const fullContent = contentParts.join("");
+      const trimmedContent = fullContent.trim();
+
+      if (!trimmedContent && !emittedAnyDelta) {
+        throw new StreamUnsupportedError(
+          200,
+          "Provider closed SSE stream without emitting any content",
+        );
+      }
+
+      const rawOutput = JSON.stringify({
+        choices: [
+          {
+            message: { content: fullContent },
+            finish_reason: finishReason,
+          },
+        ],
+        ...(usage ? { usage } : {}),
+      });
+
+      return this.finalizeTurnContent({
+        content: trimmedContent,
+        finishReason,
+        usage,
+        rawInput,
+        rawOutput,
+        promptUsage,
+        promptWarnings,
+        choicesEnabled,
+      });
+    } catch (error) {
+      if (reader) {
+        await reader.cancel().catch(() => {});
+      }
+      if (handle.didTimeout() && !signal?.aborted) {
+        throw new TimeoutError(handle.timeoutMs);
+      }
+      throw error;
+    } finally {
+      if (reader) {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Reader already released
+        }
+      }
+      handle.cleanup();
+    }
+  }
+
+  async generateTurn(
+    input: ParsedUserInput,
+    state: Playthrough,
+    choicesEnabled: boolean,
+    promptConfig: PromptConfig,
+    signal?: AbortSignal,
+    globalRegexScripts?: import("../schemas").RegexScript[],
+    queryEmbedding: number[] = [],
+    activeEmbeddingModel?: string | null,
+    onStreamEvent?: (event: TurnStreamEvent) => void,
+  ): Promise<ProviderTurn> {
+    const {
+      messages,
+      promptUsage,
+      warnings: promptWarnings,
+    } = assembleTurnPrompt(
+      input,
+      state,
+      choicesEnabled,
+      queryEmbedding,
+      {
+        contextWindow: this.config.contextWindow ?? 65536,
+        // Mirrors the `max_tokens` sent below, so the budget cannot be spent entirely on prompt.
+        reserveOutputTokens: this.config.maxTokens,
+        // Feed back the last measured/estimated ratio so the estimate self-corrects.
+        calibration: state.tokenCalibration,
+      },
+      promptConfig,
+      {
+        jsonMode: this.config.jsonMode,
+        globalRegexScripts,
+        activeEmbeddingModel,
+      },
+    );
+
+    const body: Record<string, unknown> = {
+      model: this.config.model,
+      messages,
+      temperature: this.config.temperature,
+      max_tokens: this.config.maxTokens,
+
+      ...buildTextSamplingParams(this.config, {
+        includeStop: true,
+        jsonObject: true,
+      }),
+    };
+
+    const rawInput = JSON.stringify(body);
+    if (!onStreamEvent) {
+      return this.executeBufferedTurn(
+        body,
+        rawInput,
+        promptUsage,
+        promptWarnings,
+        choicesEnabled,
+        signal,
+      );
+    }
+
+    try {
+      return await this.executeStreamingTurn(
+        body,
+        rawInput,
+        promptUsage,
+        promptWarnings,
+        choicesEnabled,
+        onStreamEvent,
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof StreamUnsupportedError && !signal?.aborted) {
+        return this.executeBufferedTurn(
+          body,
+          rawInput,
+          promptUsage,
+          promptWarnings,
+          choicesEnabled,
+          signal,
+        );
+      }
+      throw error;
+    }
   }
 
   async generateScenarioSeed(

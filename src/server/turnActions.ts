@@ -34,6 +34,7 @@ import type {
   PromptUsage,
   PromptUsageBreakdown,
   TurnProvider,
+  TurnStreamEvent,
 } from "./provider";
 import {
   getLorebook,
@@ -149,6 +150,9 @@ export type TurnOptions = {
    *  When set, `executeTurn` computes the pre-turn query embedding and embeds
    *  newly created memory events using this provider instead of probing the chat model. */
   embeddingProvider?: EmbeddingProvider | null;
+  /** Optional incremental stream callback (`thinking` / `narrative` deltas) forwarded
+   *  to `provider.generateTurn` during SSE streaming turns. */
+  onStreamEvent?: (event: TurnStreamEvent) => void;
 };
 
 /** If background character portrait generation, Live Journal Context edits
@@ -522,17 +526,33 @@ export async function executeTurn(
     rawOutput,
     finishReason,
     warnings: providerWarnings,
-  } = await provider.generateTurn(
-    parsedInput,
-    playthrough,
-    suggestedChoicesEnabled,
-    promptConfig ?? { modules: { turn: [] } },
-    options?.signal,
-    options?.globalRegexScripts,
-    queryEmbedding,
-    embeddingProvider?.model ?? null,
-  );
+  } = await (options?.onStreamEvent
+    ? provider.generateTurn(
+        parsedInput,
+        playthrough,
+        suggestedChoicesEnabled,
+        promptConfig ?? { modules: { turn: [] } },
+        options?.signal,
+        options?.globalRegexScripts,
+        queryEmbedding,
+        embeddingProvider?.model ?? null,
+        options.onStreamEvent,
+      )
+    : provider.generateTurn(
+        parsedInput,
+        playthrough,
+        suggestedChoicesEnabled,
+        promptConfig ?? { modules: { turn: [] } },
+        options?.signal,
+        options?.globalRegexScripts,
+        queryEmbedding,
+        embeddingProvider?.model ?? null,
+      ));
   const durationMs = Math.round(performance.now() - startTime);
+
+  if (options?.signal?.aborted) {
+    throw new Error("Request aborted by the client");
+  }
 
   if (
     options?.allowAdditionalCharacters === false &&
@@ -905,15 +925,23 @@ export async function retryAssistantTurn(
   // answered, and a retry that never landed would have destroyed a story.
   const base = deleteFrom(playthrough, plan.truncationIndex);
 
-  const result = await executeTurn(
-    base,
-    userInput,
-    provider,
-    suggestedChoicesEnabled,
-    contextWindow,
-    { ...retryOptions, ...(signal ? { signal } : {}) },
-    promptConfig,
-  );
+  let result: TurnExecution;
+  try {
+    result = await executeTurn(
+      base,
+      userInput,
+      provider,
+      suggestedChoicesEnabled,
+      contextWindow,
+      { ...retryOptions, ...(signal ? { signal } : {}) },
+      promptConfig,
+    );
+  } catch (error) {
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Request aborted by the client" };
+    }
+    throw error;
+  }
 
   // Client cancelled — drop the regenerated turn without persisting it.
   if (signal?.aborted) {

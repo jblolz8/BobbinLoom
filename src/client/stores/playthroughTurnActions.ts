@@ -1,3 +1,4 @@
+import type { TurnStreamEvent } from "../../engine/turnStreamParser";
 import type { Playthrough } from "../../schemas";
 import {
   beginSlotRequest,
@@ -54,14 +55,83 @@ export function createPlaythroughTurnActions(
     runtime.turnAbortController = controller;
     const startTime = performance.now();
 
+    const pendingDeltas: string[] = [];
+    let rafHandle: number | null = null;
+
+    const cancelPendingStreamFlush = () => {
+      if (rafHandle !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafHandle);
+      }
+      rafHandle = null;
+      pendingDeltas.length = 0;
+    };
+
+    const flushPendingDeltas = () => {
+      rafHandle = null;
+      if (pendingDeltas.length === 0) return;
+      const combined = pendingDeltas.join("");
+      pendingDeltas.length = 0;
+      if (!isRequestCurrent(runtime.session, ticket)) return;
+      set((prev) => {
+        const current = prev.streamingTurn ?? {
+          targetPlaythroughId,
+          sessionEpoch: ticket.sessionEpoch,
+          narrative: "",
+          thinking: false,
+        };
+        return {
+          streamingTurn: {
+            ...current,
+            thinking: false,
+            narrative: current.narrative + combined,
+          },
+        };
+      });
+    };
+
+    const handleStreamEvent = (event: TurnStreamEvent) => {
+      if (!isRequestCurrent(runtime.session, ticket)) return;
+      if (event.type === "thinking") {
+        if (pendingDeltas.length > 0) return;
+        set((prev) => {
+          const current = prev.streamingTurn ?? {
+            targetPlaythroughId,
+            sessionEpoch: ticket.sessionEpoch,
+            narrative: "",
+            thinking: false,
+          };
+          if (current.narrative.length > 0 || current.thinking) {
+            return prev;
+          }
+          return {
+            streamingTurn: { ...current, thinking: true },
+          };
+        });
+        return;
+      }
+
+      pendingDeltas.push(event.delta);
+      if (typeof requestAnimationFrame === "function") {
+        if (rafHandle === null) {
+          rafHandle = requestAnimationFrame(flushPendingDeltas);
+        }
+      } else {
+        flushPendingDeltas();
+      }
+    };
+
     try {
       const response = await deps.sendTurn(
         targetPlaythroughId,
         currentInput,
         choicesEnabled,
         controller.signal,
-        isContinue ? { hideUserMessage: true } : undefined,
+        {
+          ...(isContinue ? { hideUserMessage: true } : {}),
+          onStreamEvent: handleStreamEvent,
+        },
       );
+      cancelPendingStreamFlush();
       if (!isRequestCurrent(runtime.session, ticket)) return;
       set({
         playthrough: response.state,
@@ -74,6 +144,7 @@ export function createPlaythroughTurnActions(
         tokenUsage: response.tokenUsage ?? null,
         rawInput: response.rawInput ?? null,
         rawOutput: response.rawOutput ?? null,
+        streamingTurn: null,
       });
       if (!isContinue) void persistDraft(deps, targetPlaythroughId, "");
       void get().maybeAutoGenerateImage(
@@ -82,10 +153,11 @@ export function createPlaythroughTurnActions(
         ticket.sessionEpoch,
       );
     } catch (e) {
+      cancelPendingStreamFlush();
       if (!isRequestCurrent(runtime.session, ticket)) return;
       const durationMs = Math.round(performance.now() - startTime);
       if (!isContinue) set({ input: currentInput });
-      if (isAbortError(e)) {
+      if (isAbortError(e) || controller.signal.aborted) {
         set({
           cancelledNotice: isContinue
             ? "Response cancelled."
@@ -104,6 +176,7 @@ export function createPlaythroughTurnActions(
         });
       }
     } finally {
+      cancelPendingStreamFlush();
       if (runtime.turnAbortController === controller) {
         runtime.turnAbortController = null;
       }

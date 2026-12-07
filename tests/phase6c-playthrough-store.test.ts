@@ -489,7 +489,10 @@ describe("phase6c playthrough store", () => {
       expect.any(String),
       true,
       expect.any(AbortSignal),
-      { hideUserMessage: true },
+      expect.objectContaining({
+        hideUserMessage: true,
+        onStreamEvent: expect.any(Function),
+      }),
     );
 
     continueDeferred.reject(new Error("Upstream dropped"));

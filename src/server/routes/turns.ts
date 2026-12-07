@@ -15,7 +15,12 @@ import {
   type TurnExecution,
 } from "../turnActions";
 import type { RevertAnchor } from "../../engine/chapterRevert";
+import type { Playthrough } from "../../schemas";
 import { loadPromptConfig } from "../promptConfigStore";
+import {
+  NonRetryableHttpError,
+  TimeoutError,
+} from "../provider/openaiClient";
 import type { ProviderManager } from "../providerManager";
 import {
   abortOnClientDisconnect,
@@ -67,6 +72,58 @@ export type TurnRoutesOptions = FastifyPluginOptions & {
   settingsDir?: string;
   manager?: ProviderManager;
 };
+
+async function commitTurnExecution(
+  dataDir: string,
+  playthroughId: string,
+  baseline: Playthrough,
+  result: TurnExecution,
+) {
+  return mutatePlaythroughAsync(dataDir, playthroughId, (onDisk) => {
+    if (!onDisk) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Playthrough not found",
+        },
+      };
+    }
+    if (
+      onDisk.turn !== baseline.turn ||
+      onDisk.messages.at(-1)?.id !== baseline.messages.at(-1)?.id
+    ) {
+      return {
+        result: {
+          ok: false as const,
+          status: 409,
+          error:
+            "Playthrough timeline changed while generating; please retry",
+        },
+      };
+    }
+    mergeConcurrentPlaythroughEdits(onDisk, result.state, baseline);
+    return {
+      state: result.state,
+      result: { ok: true as const, state: result.state },
+    };
+  });
+}
+
+function formatTurnResponse(result: TurnExecution, state: Playthrough) {
+  return {
+    narrative: result.narrative,
+    choices: result.choices,
+    state,
+    applied: result.applied,
+    rejected: result.rejected,
+    warnings: result.warnings,
+    tokenUsage: result.tokenUsage,
+    rawInput: result.rawInput,
+    rawOutput: result.rawOutput,
+    finishReason: result.finishReason,
+  };
+}
 
 export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
   app,
@@ -120,38 +177,11 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
 
     if (controller.signal.aborted) return;
 
-    const commitOutcome = await mutatePlaythroughAsync(
+    const commitOutcome = await commitTurnExecution(
       dataDir,
       body.playthroughId,
-      (onDisk) => {
-        if (!onDisk) {
-          return {
-            result: {
-              ok: false as const,
-              status: 404,
-              error: "Playthrough not found",
-            },
-          };
-        }
-        if (
-          onDisk.turn !== playthrough.turn ||
-          onDisk.messages.at(-1)?.id !== playthrough.messages.at(-1)?.id
-        ) {
-          return {
-            result: {
-              ok: false as const,
-              status: 409,
-              error:
-                "Playthrough timeline changed while generating; please retry",
-            },
-          };
-        }
-        mergeConcurrentPlaythroughEdits(onDisk, result.state, playthrough);
-        return {
-          state: result.state,
-          result: { ok: true as const, state: result.state },
-        };
-      },
+      playthrough,
+      result,
     );
     if (!commitOutcome.ok) {
       return reply
@@ -159,18 +189,115 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         .send({ error: commitOutcome.error });
     }
 
-    return {
-      narrative: result.narrative,
-      choices: result.choices,
-      state: commitOutcome.state,
-      applied: result.applied,
-      rejected: result.rejected,
-      warnings: result.warnings,
-      tokenUsage: result.tokenUsage,
-      rawInput: result.rawInput,
-      rawOutput: result.rawOutput,
-      finishReason: result.finishReason,
+    return formatTurnResponse(result, commitOutcome.state);
+  });
+
+  app.post("/api/turn/stream", async (request, reply) => {
+    const body = parseRouteBody(
+      TurnBody,
+      request.body ?? {},
+      reply,
+      "turn stream request",
+    );
+    if (!body) return;
+    const playthrough = await getPlaythroughRecordAsync(
+      dataDir,
+      body.playthroughId,
+    );
+    if (!playthrough) {
+      return reply.code(404).send({ error: "Playthrough not found" });
+    }
+
+    const provider = providerManager.getProvider();
+    const contextWindow = providerManager.getContextWindow();
+    const characterProvider = providerManager.getProvider(
+      providerManager.characterTextProviderId() ?? undefined,
+    );
+    const embeddingProvider = providerManager.getEmbeddingProvider();
+    const globalRegexScripts = loadAppSettings(settingsDir).globalRegexScripts;
+    const promptConfig = loadPromptConfig(settingsDir).promptConfig;
+
+    const controller = abortOnClientDisconnect(reply);
+    const sseHeaders: Record<string, string | number | string[]> = {};
+    for (const [key, value] of Object.entries(reply.getHeaders())) {
+      if (value !== undefined) {
+        sseHeaders[key] = value;
+      }
+    }
+    sseHeaders["Content-Type"] = "text/event-stream; charset=utf-8";
+    sseHeaders["Cache-Control"] = "no-cache, no-transform";
+    sseHeaders.Connection = "keep-alive";
+    sseHeaders["X-Accel-Buffering"] = "no";
+
+    reply.hijack();
+    reply.raw.writeHead(200, sseHeaders);
+    reply.raw.flushHeaders?.();
+
+    const sendEvent = (event: string, payload: unknown) => {
+      if (reply.raw.writableEnded || reply.raw.destroyed) return;
+      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
+
+    try {
+      const result = await executeTurn(
+        playthrough,
+        body.input,
+        provider,
+        body.suggestedChoicesEnabled,
+        contextWindow,
+        {
+          signal: controller.signal,
+          hideUserMessage: body.hideUserMessage,
+          characterProvider,
+          globalRegexScripts,
+          embeddingProvider,
+          onStreamEvent: (streamEvent) => {
+            if (controller.signal.aborted) return;
+            if (streamEvent.type === "thinking") {
+              sendEvent("thinking", {});
+            } else {
+              sendEvent("narrative", { delta: streamEvent.delta });
+            }
+          },
+        },
+        promptConfig,
+      );
+
+      if (controller.signal.aborted) return;
+
+      const commitOutcome = await commitTurnExecution(
+        dataDir,
+        body.playthroughId,
+        playthrough,
+        result,
+      );
+
+      if (controller.signal.aborted) return;
+
+      if (!commitOutcome.ok) {
+        sendEvent("error", {
+          error: commitOutcome.error,
+          status: commitOutcome.status,
+        });
+        return;
+      }
+
+      sendEvent("done", formatTurnResponse(result, commitOutcome.state));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const status =
+        error instanceof TimeoutError
+          ? 504
+          : error instanceof NonRetryableHttpError
+            ? error.status
+            : 502;
+      const message = error instanceof Error ? error.message : String(error);
+      sendEvent("error", { error: message, status });
+    } finally {
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+    }
   });
 
   app.post("/api/playthroughs/:id/retry", async (request, reply) => {
@@ -206,18 +333,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });
 
-    return {
-      narrative: result.narrative,
-      choices: result.choices,
-      state: result.state,
-      applied: result.applied,
-      rejected: result.rejected,
-      warnings: result.warnings,
-      tokenUsage: result.tokenUsage,
-      rawInput: result.rawInput,
-      rawOutput: result.rawOutput,
-      finishReason: result.finishReason,
-    };
+    return formatTurnResponse(result, result.state);
   });
 
   app.put(

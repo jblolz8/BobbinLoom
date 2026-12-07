@@ -10,7 +10,11 @@ import type {
   PlaythroughListResponse,
 } from "../../schemas";
 import type { RevertRequestAnchor } from "../../engine/chapterRevert";
-import { parseApiErrorMessage, request } from "./client";
+import {
+  createSseFrameParser,
+  type TurnStreamEvent,
+} from "../../engine/turnStreamParser";
+import { ApiError, parseApiErrorMessage, request } from "./client";
 import {
   downloadBlob,
   parseContentDispositionFilename,
@@ -149,12 +153,202 @@ export function createPlaythrough(
   });
 }
 
+export type { TurnStreamEvent };
+
 export type SendTurnOptions = {
   /** Hide the synthetic user message in the visible chat (the "Continue" flow
    *  sends a hidden continuation instruction so the model replies to the
    *  player's last visible message). */
   hideUserMessage?: boolean;
+  /** When provided, streams incremental `thinking` and `narrative` events from
+   *  `POST /api/turn/stream` and still resolves with the final `TurnResponse`. */
+  onStreamEvent?: (event: TurnStreamEvent) => void;
 };
+
+function makeAbortError(): Error {
+  const err = new Error("Request aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function parseValidatedTurnResponse(
+  rawText: string,
+  errorLabel: string,
+): TurnResponse {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new ApiError(errorLabel, 502, rawText);
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !("state" in parsed) ||
+    !parsed.state ||
+    typeof parsed.state !== "object"
+  ) {
+    throw new ApiError(errorLabel, 502, rawText);
+  }
+  return parsed as TurnResponse;
+}
+
+async function sendTurnStream(
+  playthroughId: string,
+  input: string,
+  suggestedChoicesEnabled: boolean,
+  hideUserMessage: boolean,
+  onStreamEvent: (event: TurnStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<TurnResponse> {
+  const response = await fetch("/api/turn/stream", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({
+      playthroughId,
+      input,
+      suggestedChoicesEnabled,
+      hideUserMessage,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new ApiError(
+      parseApiErrorMessage(text, response.status),
+      response.status,
+      text,
+    );
+  }
+
+  const contentType = (
+    response.headers.get("content-type") ?? ""
+  ).toLowerCase();
+  if (contentType.includes("application/json") || !response.body) {
+    const text = await response.text();
+    return parseValidatedTurnResponse(
+      text,
+      "Malformed response payload from turn endpoint.",
+    );
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  const sseParser = createSseFrameParser();
+  let finalResponse: TurnResponse | null = null;
+
+  const handleFrames = (frames: ReturnType<typeof sseParser.push>) => {
+    let pendingNarrative = "";
+    const flushPendingNarrative = () => {
+      if (!pendingNarrative) return;
+      const delta = pendingNarrative;
+      pendingNarrative = "";
+      onStreamEvent({ type: "narrative", delta });
+    };
+
+    try {
+      for (const frame of frames) {
+        if (frame.event === "thinking") {
+          flushPendingNarrative();
+          onStreamEvent({ type: "thinking" });
+          continue;
+        }
+        if (frame.event === "narrative") {
+          try {
+            const parsed = JSON.parse(frame.data) as { delta?: unknown };
+            if (typeof parsed.delta === "string" && parsed.delta.length > 0) {
+              pendingNarrative += parsed.delta;
+            }
+          } catch {
+            // Ignore malformed delta frame
+          }
+          continue;
+        }
+        if (frame.event === "done") {
+          flushPendingNarrative();
+          finalResponse = parseValidatedTurnResponse(
+            frame.data,
+            "Malformed completion payload from turn stream.",
+          );
+          continue;
+        }
+        if (frame.event === "error") {
+          flushPendingNarrative();
+          let message = "Stream failed";
+          let status = 502;
+          try {
+            const parsed = JSON.parse(frame.data) as {
+              error?: unknown;
+              status?: unknown;
+            };
+            if (typeof parsed.error === "string" && parsed.error) {
+              message = parsed.error;
+            }
+            if (
+              typeof parsed.status === "number" &&
+              Number.isInteger(parsed.status) &&
+              parsed.status >= 100 &&
+              parsed.status <= 599
+            ) {
+              status = parsed.status;
+            }
+          } catch {
+            if (frame.data) message = frame.data;
+          }
+          throw new ApiError(message, status, frame.data);
+        }
+      }
+    } finally {
+      flushPendingNarrative();
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      handleFrames(sseParser.push(chunk));
+    }
+    const trailing = decoder.decode();
+    if (trailing) {
+      handleFrames(sseParser.push(trailing));
+    }
+    handleFrames(sseParser.flush());
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    if (finalResponse) {
+      return finalResponse;
+    }
+    if (signal?.aborted) {
+      throw makeAbortError();
+    }
+    throw error;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader already released
+    }
+  }
+
+  if (!finalResponse) {
+    if (signal?.aborted) {
+      throw makeAbortError();
+    }
+    throw new ApiError(
+      "The streaming response ended before completing the turn.",
+      502,
+      "",
+    );
+  }
+  return finalResponse;
+}
 
 export function sendTurn(
   playthroughId: string,
@@ -163,6 +357,16 @@ export function sendTurn(
   signal?: AbortSignal,
   options?: SendTurnOptions,
 ): Promise<TurnResponse> {
+  if (options?.onStreamEvent) {
+    return sendTurnStream(
+      playthroughId,
+      input,
+      suggestedChoicesEnabled,
+      options.hideUserMessage ?? false,
+      options.onStreamEvent,
+      signal,
+    );
+  }
   return request<TurnResponse>("/api/turn", {
     method: "POST",
     body: JSON.stringify({

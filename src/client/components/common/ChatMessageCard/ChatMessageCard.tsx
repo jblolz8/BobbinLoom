@@ -10,6 +10,7 @@ import {
   type TokenUsage,
 } from "../../../api";
 import { formatDuration, imageCaption } from "../../../engine/displayFormat";
+import { cn } from "../../../utils/cn";
 import type { FailedResponseNotice } from "../../../stores/playthroughTypes";
 import {
   Accordion,
@@ -329,8 +330,12 @@ export function OptimisticUserMessage({
 
 export function GeneratingResponse({
   showGenerationTime,
+  streamingNarrative,
+  isThinking = false,
 }: {
   showGenerationTime: boolean;
+  streamingNarrative?: string;
+  isThinking?: boolean;
 }) {
   const [elapsedMs, setElapsedMs] = useState(0);
 
@@ -343,8 +348,15 @@ export function GeneratingResponse({
     return () => clearInterval(interval);
   }, []);
 
+  const hasNarrative = Boolean(streamingNarrative && streamingNarrative.length > 0);
+
   return (
-    <article className="message assistant generating">
+    <article
+      className={cn("message assistant", !hasNarrative && "generating")}
+      data-streaming-state={
+        hasNarrative ? "narrative" : isThinking ? "thinking" : "waiting"
+      }
+    >
       <div className="message-header">
         <div className="message-header-info">
           <strong>BobbinLoom</strong>
@@ -361,7 +373,20 @@ export function GeneratingResponse({
         </div>
       </div>
       <Separator spacing="xs" />
-      <p className="generating-placeholder">Generating response…</p>
+      {hasNarrative ? (
+        <MarkdownView
+          content={streamingNarrative!}
+          surfaceRole="ai"
+          allowHtml={false}
+        />
+      ) : isThinking ? (
+        <div className="inline-flex items-center gap-2 rounded-control bg-ai-subtle px-2.5 py-1 text-xs font-medium text-ai animate-pulse">
+          <Icon name="Sparkles" size={13} />
+          <span>Thinking…</span>
+        </div>
+      ) : (
+        <p className="generating-placeholder">Generating response…</p>
+      )}
     </article>
   );
 }

@@ -3,29 +3,33 @@
  * across both the headless engine (client + server) and provider parsers.
  */
 
-const THINK_TAG_NAMES =
+export const THINK_TAG_NAMES =
   "think|thinking|thought|thoughts|reasoning|internal_monologue";
+const SELF_CLOSING_THINK_RE = new RegExp(
+  `<(?:${THINK_TAG_NAMES})(?:\\s[^>]*)?\\s*\\/>`,
+  "gi",
+);
 const CLOSED_THINK_RE = new RegExp(
-  `<(${THINK_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1>`,
+  `<(${THINK_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1\\s*>`,
   "gi",
 );
 const LEADING_CLOSED_THINK_RE = new RegExp(
-  `^(?:\\s*<(${THINK_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1>)+\\s*`,
+  `^(?:\\s*(?:<(?:${THINK_TAG_NAMES})(?:\\s[^>]*)?\\s*\\/>|<(${THINK_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1\\s*>|<\\/(?:${THINK_TAG_NAMES})\\s*>))+\\s*`,
   "i",
 );
 const LEADING_ORPHAN_CLOSE_RE = new RegExp(
-  `^[\\s\\S]*?<\\/(?:${THINK_TAG_NAMES})>`,
+  `^[\\s\\S]*?<\\/(?:${THINK_TAG_NAMES})\\s*>`,
   "i",
 );
 const UNCLOSED_THINK_RE = new RegExp(
-  `<(?:${THINK_TAG_NAMES})\\b[^>]*>[\\s\\S]*$`,
+  `<(?:${THINK_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*$`,
   "i",
 );
 
 /**
- * Remove only leading closed reasoning wrapper blocks (`<think>...</think>`)
- * at the start of a response without touching `<thought>` tags that may appear
- * inside a subsequent JSON string literal.
+ * Remove only leading closed reasoning wrapper blocks (`<think>...</think>` or
+ * `<think />`) at the start of a response without touching `<thought>` tags
+ * that may appear inside a subsequent JSON string literal.
  */
 export function stripLeadingThinkBlocks(text: string): string {
   if (!text) return "";
@@ -35,12 +39,14 @@ export function stripLeadingThinkBlocks(text: string): string {
 /**
  * Remove reasoning blocks (`<think>`, `<thinking>`, `<thought>`, `<thoughts>`,
  * `<reasoning>`, `<internal_monologue>`) emitted by thinking models or ST CoT prompts.
- * Handles closed blocks, leading orphan closing tags (when an opening tag was in a
- * prefill/prompt), and unclosed trailing blocks truncated at `max_tokens`.
+ * Handles self-closing tags, closed blocks, leading orphan closing tags (when an
+ * opening tag was in a prefill/prompt), and unclosed trailing blocks truncated at
+ * `max_tokens`.
  */
 export function stripThinkBlocks(text: string): string {
   if (!text) return "";
-  let cleaned = text.replace(CLOSED_THINK_RE, "");
+  let cleaned = text.replace(SELF_CLOSING_THINK_RE, "");
+  cleaned = cleaned.replace(CLOSED_THINK_RE, "");
   cleaned = cleaned.replace(LEADING_ORPHAN_CLOSE_RE, "");
   cleaned = cleaned.replace(UNCLOSED_THINK_RE, "");
   return cleaned.trim();

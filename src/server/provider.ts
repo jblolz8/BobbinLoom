@@ -4,6 +4,7 @@ import {
   COMPACT_TRIGGER_COUNT,
   IMPORTANCE_FLOOR,
 } from "../engine/engine";
+import type { TurnStreamEvent } from "../engine/turnStreamParser";
 import type {
   AssistantTurn,
   CharacterFormat,
@@ -89,6 +90,8 @@ export interface EmbeddingProvider {
   embedTexts(texts: string[], signal?: AbortSignal): Promise<number[][]>;
 }
 
+export type { TurnStreamEvent };
+
 export interface TurnProvider {
   generateTurn(
     input: ParsedUserInput,
@@ -99,6 +102,7 @@ export interface TurnProvider {
     globalRegexScripts?: RegexScript[],
     queryEmbedding?: number[],
     activeEmbeddingModel?: string | null,
+    onStreamEvent?: (event: TurnStreamEvent) => void,
   ): Promise<ProviderTurn>;
 
   generateScenarioSeed(

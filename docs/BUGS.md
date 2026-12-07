@@ -1,12 +1,36 @@
 # Known Bugs
 
-**Next ID:** BUG-087
+**Next ID:** BUG-093
 
 ## Open
 
-_(None currently tracked — all Phase 5.6, Phase 6C, and Phase 6D bugs `BUG-059`–`BUG-086` are resolved.)_
+_(None currently tracked — all Phase 5.6, Phase 6C, Phase 6D, and Phase 7 bugs `BUG-059`–`BUG-092` are resolved.)_
 
 ## Resolved
+
+### BUG-092 — `sendTurnStream` Discarded Already-Received `event: done` When Trailing `reader.read()` Threw `AbortError` (Resolved in Phase 7)
+- **Location:** `src/client/api/playthroughs.ts`
+- **Resolution:** Added an `if (finalResponse) return finalResponse;` guard at the top of `sendTurnStream`'s `catch` block (after cancelling the reader) so a late client abort after a committed `event: done` payload landed preserves the server-committed turn.
+
+### BUG-091 — Invalid Numeric `error.status` (e.g. `0`) Shadowed Valid HTTP `error.code` (e.g. `401`) in `extractUpstreamError` (Resolved in Phase 7)
+- **Location:** `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Validated candidate HTTP error statuses (`Number.isInteger(v) && v >= 400 && v <= 599`) before choosing `obj.status` over `obj.code` so `401`/`403`/`429` error envelopes preserve `NonRetryableHttpError` classification.
+
+### BUG-090 — Leading Orphan `</think>` Before JSON Stripped Inner `<thought>...</thought>` Prose in `extractJsonPayload` (Resolved in Phase 7)
+- **Location:** `src/engine/jsonRepair.ts`
+- **Resolution:** Added leading orphan closing reasoning tags (`<\\/(?:${THINK_TAG_NAMES})\\s*>`) to `LEADING_CLOSED_THINK_RE` inside `stripLeadingThinkBlocks` so `extractJsonPayload` parses JSON on the first pass without stripping inner `<thought>` story tags.
+
+### BUG-089 — Escaped JSON Object Keys Corrupted Depth-1 `"narrative"` Matching in `createTurnStreamParser` (Resolved in Phase 7)
+- **Location:** `src/engine/turnStreamParser.ts`
+- **Resolution:** Decoded standard RFC 8259 JSON escapes and `\uXXXX` unicode escapes while accumulating depth-1 object keys so `"narr\u0061tive"` matches `"narrative"` and `"nar\rative"` never false-matches.
+
+### BUG-088 — Multi-Line JSON Opening on a Markdown Fence Header Line Dropped Its First Line During Streaming (Resolved in Phase 7)
+- **Location:** `src/engine/turnStreamParser.ts`
+- **Resolution:** Evaluated `SINGLE_LINE_FENCE_JSON_RE` ahead of `eolIdx` in `drainPreambleAndThink` so fences like ```` ```json {"narrative":"...",\n"choices":[]}``` ```` strip only the fence header and stream the opening JSON line verbatim.
+
+### BUG-087 — Split Self-Closing `<think/>` and Split Closing `</think >` Tags Leaked Raw Markup into `plain_text` Stream (Resolved in Phase 7)
+- **Location:** `src/engine/turnStreamParser.ts`
+- **Resolution:** Updated `couldBeLeadingThinkTagPrefix` to retain opening tag prefixes ending in `/` (`<think/`) and closing tag prefixes with trailing whitespace (`</think `) in preamble until `>` arrives.
 
 ### BUG-086 — `AvatarBadge` Allowed Negative Numeric `size` Values in Inline Dimensions (Resolved in Phase 6D)
 - **Location:** `src/client/components/base/AvatarBadge/AvatarBadge.tsx`

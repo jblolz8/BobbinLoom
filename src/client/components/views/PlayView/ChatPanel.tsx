@@ -130,6 +130,49 @@ export type ChatPanelProps = {
   displayRegexScripts?: readonly RegexScript[];
 };
 
+const STREAM_FOLLOW_THRESHOLD_PX = 160;
+
+/**
+ * Leaf-only subscriber for `streamingTurn` so incremental SSE deltas re-render
+ * ONLY the generating bubble without re-rendering `ChatPanel` message cards or
+ * `PlayView`.
+ */
+function LiveGeneratingResponse({
+  playthroughId,
+  showGenerationTime,
+  autoScrollBehavior,
+  scrollContainerRef,
+}: {
+  playthroughId: string;
+  showGenerationTime: boolean;
+  autoScrollBehavior: AutoScrollBehavior;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const streamingTurn = usePlaythroughStore((s) => s.streamingTurn);
+  const activeStream =
+    streamingTurn && streamingTurn.targetPlaythroughId === playthroughId
+      ? streamingTurn
+      : null;
+
+  useEffect(() => {
+    if (autoScrollBehavior !== "bottom" || !activeStream?.narrative) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= STREAM_FOLLOW_THRESHOLD_PX) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [activeStream?.narrative, autoScrollBehavior, scrollContainerRef]);
+
+  return (
+    <GeneratingResponse
+      showGenerationTime={showGenerationTime}
+      streamingNarrative={activeStream?.narrative}
+      isThinking={activeStream?.thinking}
+    />
+  );
+}
+
 export function ChatPanel(props: ChatPanelProps) {
   const storeInput = usePlaythroughStore((s) => s.input);
   const storeSetInput = usePlaythroughStore((s) => s.setInput);
@@ -323,7 +366,7 @@ export function ChatPanel(props: ChatPanelProps) {
     const el = messagesContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowScrollBottom(distanceFromBottom > 160);
+    setShowScrollBottom(distanceFromBottom > STREAM_FOLLOW_THRESHOLD_PX);
   }, []);
 
   const scrollToBottom = useCallback(() => {
@@ -668,12 +711,22 @@ export function ChatPanel(props: ChatPanelProps) {
                 showMessageNumbers={showMessageNumbers}
                 showMessageTimestamps={showMessageTimestamps}
               />
-              <GeneratingResponse showGenerationTime={showGenerationTime} />
+              <LiveGeneratingResponse
+                playthroughId={playthrough.id}
+                showGenerationTime={showGenerationTime}
+                autoScrollBehavior={autoScrollBehavior}
+                scrollContainerRef={messagesContainerRef}
+              />
             </>
           ) : null}
 
           {!sendingMessage && loading ? (
-            <GeneratingResponse showGenerationTime={showGenerationTime} />
+            <LiveGeneratingResponse
+              playthroughId={playthrough.id}
+              showGenerationTime={showGenerationTime}
+              autoScrollBehavior={autoScrollBehavior}
+              scrollContainerRef={messagesContainerRef}
+            />
           ) : null}
 
           {cancelledNotice ? (
