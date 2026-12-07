@@ -5,7 +5,7 @@
  * substituteRegex (NONE / RAW / ESCAPED), LRU RegExp caching, and synchronous
  * length/time ReDoS safety bounds.
  */
-import { RegexScriptSchema, type RegexScript } from "../schemas";
+import type { RegexScript } from "../schemas";
 import { expandMacros } from "./macros";
 
 export const REGEX_PLACEMENT = {
@@ -311,12 +311,12 @@ export function parseStRegexArray(
   let skipped = 0;
 
   for (const item of raw) {
-    if (!item || typeof item !== "object") {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
       skipped += 1;
       continue;
     }
     const obj = item as Record<string, unknown>;
-    const candidate = {
+    const candidate: RegexScript = {
       id:
         typeof obj.id === "string" && obj.id.trim().length > 0
           ? obj.id.trim()
@@ -333,8 +333,14 @@ export function parseStRegexArray(
         : [],
       placement: Array.isArray(obj.placement)
         ? obj.placement
-            .map((n) => Number(n))
-            .filter((n) => Number.isInteger(n))
+            .map((n) => {
+              if (typeof n === "number") return n;
+              if (typeof n === "string" && n.trim().length > 0) {
+                return Number(n);
+              }
+              return Number.NaN;
+            })
+            .filter((n) => Number.isSafeInteger(n))
         : [REGEX_PLACEMENT.AI_OUTPUT],
       disabled: Boolean(obj.disabled),
       markdownOnly: Boolean(obj.markdownOnly),
@@ -342,27 +348,26 @@ export function parseStRegexArray(
       runOnEdit: Boolean(obj.runOnEdit),
       substituteRegex:
         typeof obj.substituteRegex === "number" &&
-        Number.isInteger(obj.substituteRegex) &&
+        Number.isSafeInteger(obj.substituteRegex) &&
         obj.substituteRegex >= 0 &&
         obj.substituteRegex <= 2
           ? obj.substituteRegex
           : 0,
       minDepth:
-        typeof obj.minDepth === "number" && Number.isFinite(obj.minDepth)
-          ? Math.trunc(obj.minDepth)
+        typeof obj.minDepth === "number" &&
+        Number.isFinite(obj.minDepth) &&
+        Number.isSafeInteger(Math.trunc(obj.minDepth))
+          ? Math.trunc(obj.minDepth) || 0
           : null,
       maxDepth:
-        typeof obj.maxDepth === "number" && Number.isFinite(obj.maxDepth)
-          ? Math.trunc(obj.maxDepth)
+        typeof obj.maxDepth === "number" &&
+        Number.isFinite(obj.maxDepth) &&
+        Number.isSafeInteger(Math.trunc(obj.maxDepth))
+          ? Math.trunc(obj.maxDepth) || 0
           : null,
     };
 
-    const parsed = RegexScriptSchema.safeParse(candidate);
-    if (parsed.success) {
-      scripts.push(parsed.data);
-    } else {
-      skipped += 1;
-    }
+    scripts.push(candidate);
   }
 
   return { scripts, skipped };

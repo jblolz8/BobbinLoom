@@ -1,32 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
-import type { RevertTarget } from "../../../../engine/chapterRevert";
-import type {
-  AutoScrollBehavior,
-  ChatMessage,
-  MessageFontSize,
-  Playthrough,
-  RegexScript,
-} from "../../../../schemas";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import type { RegexScript } from "../../../../schemas";
 import {
   buildImageUrl,
   getAppearanceSettings,
-  getContextUsage,
   getGlobalRegexScripts,
   getPromptConfig,
   listProviderConnections,
-  type ImageGenerationProgress,
-  type Persona,
-  type TokenUsage,
-  type WorldStateAction,
+  resolveActiveImageConnection,
 } from "../../../api";
-import type {
-  DeleteImageTarget,
-  FailedResponseNotice,
-  ImageGenerationOverrides,
-  ImagePromptRequest,
-  ImageRequestEditorState,
-  RetryImageTarget,
-} from "../../../hooks/usePlaythrough";
+import { resolveContinueTurn } from "../../../engine/playthroughSession";
+import { usePlaythroughStore } from "../../../stores/playthroughStore";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
 import {
   Card,
   CheckboxRow,
@@ -35,105 +19,34 @@ import {
   Text,
   TextInput,
 } from "../../base";
-import { ConfirmModal, PlayWorkspace, RevertConfirmModal } from "../../common";
+import {
+  ConfirmModal,
+  ErrorBoundary,
+  PlayWorkspace,
+  RevertConfirmModal,
+} from "../../common";
 import { PlaythroughLibrary } from "../../library/PlaythroughLibrary";
-import { TimelineModal } from "../../modals/TimelineModal";
 import { ChatPanel } from "./ChatPanel";
 import { ImageRequestBodyModal } from "./ImageRequestBodyModal";
 import { InfoPanel } from "./InfoPanel/InfoPanel";
 import { ScenePanel } from "./ScenePanel";
 
+const TimelineModal = lazy(() =>
+  import("../../modals/TimelineModal").then((m) => ({
+    default: m.TimelineModal,
+  })),
+);
+
 export type PlayViewProps = {
-  playthrough: Playthrough;
-  setPlaythrough: (
-    updater:
-      | Playthrough
-      | null
-      | ((prev: Playthrough | null) => Playthrough | null),
-  ) => void;
-  resetTurnState: (
-    newPlaythrough: Playthrough | null,
-    initialChoices?: string[],
-    options?: { skipDraftFlush?: boolean },
-  ) => void;
-  onGoHome: () => void;
+  onGoHome: (options?: { replace?: boolean; skipDraftFlush?: boolean }) => void;
   onOpenSetup: () => void;
-  choicesEnabled: boolean;
-  setChoicesEnabled: (val: boolean) => void;
-  showDebug: boolean;
-  setShowDebug: (val: boolean) => void;
-  showContextUsage: boolean;
-  setShowContextUsage: (val: boolean) => void;
-  showGenerationTime?: boolean;
-  setShowGenerationTime?: (val: boolean) => void;
-  showMessageTimestamps?: boolean;
-  setShowMessageTimestamps?: (val: boolean) => void;
-  showModelName?: boolean;
-  setShowModelName?: (val: boolean) => void;
-  showMessageNumbers?: boolean;
-  setShowMessageNumbers?: (val: boolean) => void;
-  autoScrollBehavior?: AutoScrollBehavior;
-  setAutoScrollBehavior?: (val: AutoScrollBehavior) => void;
-  messageFontSize?: MessageFontSize;
-  setMessageFontSize?: (val: MessageFontSize) => void;
-  choices: string[];
-  input: string;
-  setInput: (val: string) => void;
-  loading: boolean;
-  error: string | null;
-  setError: (val: string | null) => void;
-  lastPatchInfo: { applied: string[]; rejected: string[]; warnings: string[] };
-  sendingMessage: string | null;
-  cancelledNotice: string | null;
-  failedNotice?: FailedResponseNotice | null;
-  tokenUsage: TokenUsage | null;
-  setTokenUsage: (tu: TokenUsage | null) => void;
-  rawInput: string | null;
-  rawOutput: string | null;
-  editingMessageId: string | null;
-  editDraft: string;
-  setEditDraft: (val: string) => void;
-  retryTarget: ChatMessage | null;
-  /** The response whose confirm dialog is open. */
-  setRetryTarget: (msg: ChatMessage | null) => void;
-  /** The response a retry is replacing while the turn runs inline, so the chat can mark it. */
-  retryingTarget?: { messageId: string } | null;
-  truncateTarget: ChatMessage | null;
-  setTruncateTarget: (msg: ChatMessage | null) => void;
-  revertTarget: RevertTarget | null;
-  setRevertTarget: (target: RevertTarget | null) => void;
-  canContinue: boolean;
-  continueTooltip?: string;
-  actionLoading: boolean;
-  resummarizingChapterId: string | null;
-  viewingChapterId: string | null;
-  setViewingChapterId: (id: string | null) => void;
-  loadPlaythrough: (id: string) => Promise<void>;
-  handleSend: () => Promise<void>;
-  handleCancel: () => void;
-  startEdit: (msg: ChatMessage) => void;
-  cancelEdit: () => void;
-  saveEdit: () => Promise<void>;
-  startRetry: () => Promise<void>;
-  confirmTruncate: () => Promise<void>;
-  confirmRevert: () => Promise<void>;
-  branchTarget: ChatMessage | null;
-  setBranchTarget: (msg: ChatMessage | null) => void;
-  confirmBranch: (branchName?: string) => Promise<void>;
-  handleResummarizeChapter: (chapterId: string) => Promise<void>;
-  refreshContextUsage?: (playthroughId: string) => void;
-  handleWorldStateAction: (
-    worldStateId: string,
-    action: WorldStateAction,
-    name?: string,
-    description?: string,
-  ) => Promise<string | null>;
-  handleDismissNotice: () => void;
-  handleDismissFailedNotice?: () => void;
-  openPersonaManager: () => void;
+  onSwitchPlaythrough: (
+    id: string,
+    options?: { replace?: boolean; skipDraftFlush?: boolean },
+  ) => Promise<void>;
+  onPlaythroughNavigated: (id: string, options?: { replace?: boolean }) => void;
   openCharacterManager: (editingId?: string) => void;
   onOpenTagSettings?: () => void;
-  handlePersonasChanged: (refreshed: Persona[]) => void;
   handleStartNewWithSameScenario: (
     scenarioDescription: string,
     personaId: string | undefined,
@@ -143,173 +56,139 @@ export type PlayViewProps = {
   isMobile: boolean;
   mobileTab: "scene" | "chat" | "info";
   setMobileTab: (tab: "scene" | "chat" | "info") => void;
-  moreMenuOpen: boolean;
-  setMoreMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  moreMenuRef: React.RefObject<HTMLDivElement | null>;
-  settingsOpen: boolean;
   saveLoadOpen: boolean;
   setSaveLoadOpen: (open: boolean) => void;
-  // ── Generated images (owned by usePlaythrough in App, passed straight down) ──
-  imagePromptPreview?: boolean;
-  setImagePromptPreview?: (show: boolean) => void;
-  imageGeneratingId?: string | null;
-  imagePreviewMessageId?: string | null;
-  imageDeletingId?: string | null;
-  /** Generate an image after every completed turn (per-device chat setting). */
-  autoImageAfterTurn?: boolean;
-  setAutoImageAfterTurn?: (auto: boolean) => void;
-  /** Phase start stamps for the live counters, owned by the hook. */
-  imagePromptStartedAt?: number | null;
-  imageGeneratingStartedAt?: number | null;
-  /** Live a1111 sampling progress for the image in flight, straight from the
-   *  hook. Null whenever nothing is running (and for dialects that cannot
-   *  report progress). */
-  imageProgress?: ImageGenerationProgress | null;
-  imagePromptRequest?: ImagePromptRequest | null;
-  imagePromptError?: string | null;
-  setImagePromptError?: (err: string | null) => void;
-  handleGenerateImage?: (
-    msg: ChatMessage,
-    overrides?: ImageGenerationOverrides,
-  ) => Promise<void>;
-  handleCancelImage?: () => void;
-  closeImagePrompt?: () => void;
-  rerunImagePrompt?: () => Promise<void>;
-  requestDeleteImage?: (msg: ChatMessage, file: string) => void;
-  confirmDeleteImage?: () => Promise<void>;
-  deleteImageTarget: DeleteImageTarget | null;
-  setDeleteImageTarget: (target: DeleteImageTarget | null) => void;
-  // ── Image request re-send & JSON editor ──
-  retryImageTarget?: RetryImageTarget | null;
-  requestImageRetry?: (msg: ChatMessage, file: string) => void;
-  confirmImageRetry?: (discardAlways: boolean) => Promise<void>;
-  cancelImageRetry?: () => void;
-  imageRequestEditor?: ImageRequestEditorState | null;
-  openImageRequestEditor?: (msg: ChatMessage, file: string) => Promise<void>;
-  closeImageRequestEditor?: () => void;
-  saveImageRequestBody?: (body: string) => Promise<string | null>;
-  resendEditedImageRequest?: (body: string) => Promise<string | null>;
-  generateNewFromImageRequest?: (body: string) => Promise<string | null>;
-  imageSaving?: boolean;
-  alwaysDiscardOldImage?: boolean;
-  setAlwaysDiscardOldImage?: (always: boolean) => void;
 };
 
-export function PlayView(props: PlayViewProps) {
-  const {
-    playthrough,
-    setPlaythrough,
-    resetTurnState,
-    onGoHome,
-    onOpenSetup,
-    choicesEnabled,
-    showDebug,
-    showContextUsage,
-    showGenerationTime = true,
-    showMessageTimestamps = true,
-    showModelName = true,
-    showMessageNumbers = true,
-    autoScrollBehavior = "start",
-    messageFontSize = "standard",
-    choices,
-    input,
-    setInput,
-    loading,
-    error,
-    setError,
-    lastPatchInfo,
-    sendingMessage,
-    cancelledNotice,
-    failedNotice,
-    tokenUsage,
-    setTokenUsage,
-    rawInput,
-    rawOutput,
-    editingMessageId,
-    editDraft,
-    setEditDraft,
-    retryTarget,
-    setRetryTarget,
-    retryingTarget,
-    truncateTarget,
-    setTruncateTarget,
-    revertTarget,
-    setRevertTarget,
-    canContinue,
-    continueTooltip,
-    actionLoading,
-    resummarizingChapterId,
-    viewingChapterId,
-    setViewingChapterId,
-    loadPlaythrough,
-    handleSend,
-    handleCancel,
-    startEdit,
-    cancelEdit,
-    saveEdit,
-    startRetry,
-    confirmTruncate,
-    confirmRevert,
-    branchTarget,
-    setBranchTarget,
-    confirmBranch,
-    handleResummarizeChapter,
-    handleWorldStateAction,
-    handleDismissNotice,
-    handleDismissFailedNotice,
-    openCharacterManager,
-    onOpenTagSettings,
-    handleStartNewWithSameScenario,
-    isMobile,
-    mobileTab,
-    setMobileTab,
-    settingsOpen,
-    saveLoadOpen,
-    setSaveLoadOpen,
-    imageGeneratingId = null,
-    imagePreviewMessageId = null,
-    imageDeletingId = null,
-    imagePromptStartedAt = null,
-    imageGeneratingStartedAt = null,
-    imageProgress = null,
-    imagePromptRequest = null,
-    imagePromptError = null,
-    setImagePromptError,
-    handleGenerateImage,
-    handleCancelImage,
-    closeImagePrompt,
-    rerunImagePrompt,
-    requestDeleteImage,
-    confirmDeleteImage,
-    deleteImageTarget,
-    setDeleteImageTarget,
-    retryImageTarget = null,
-    requestImageRetry,
-    confirmImageRetry,
-    cancelImageRetry,
-    imageRequestEditor = null,
-    openImageRequestEditor,
-    closeImageRequestEditor,
-    saveImageRequestBody,
-    resendEditedImageRequest,
-    generateNewFromImageRequest,
-    imageSaving = false,
-  } = props;
+export function PlayView({
+  onGoHome,
+  onOpenSetup,
+  onSwitchPlaythrough,
+  onPlaythroughNavigated,
+  openCharacterManager,
+  onOpenTagSettings,
+  handleStartNewWithSameScenario,
+  isMobile,
+  mobileTab,
+  setMobileTab,
+  saveLoadOpen,
+  setSaveLoadOpen,
+}: PlayViewProps) {
+  // ── Playthrough store (atomic selectors; hot-frequency composer/progress state lives in ChatPanel) ──
+  const playthrough = usePlaythroughStore((s) => s.playthrough);
+  const setPlaythrough = usePlaythroughStore((s) => s.setPlaythrough);
+  const setInput = usePlaythroughStore((s) => s.setInput);
+  const choices = usePlaythroughStore((s) => s.choices);
+  const loading = usePlaythroughStore((s) => s.loading);
+  const error = usePlaythroughStore((s) => s.error);
+  const setError = usePlaythroughStore((s) => s.setError);
+  const lastPatchInfo = usePlaythroughStore((s) => s.lastPatchInfo);
+  const sendingMessage = usePlaythroughStore((s) => s.sendingMessage);
+  const cancelledNotice = usePlaythroughStore((s) => s.cancelledNotice);
+  const setCancelledNotice = usePlaythroughStore((s) => s.setCancelledNotice);
+  const failedNotice = usePlaythroughStore((s) => s.failedNotice);
+  const setFailedNotice = usePlaythroughStore((s) => s.setFailedNotice);
+  const tokenUsage = usePlaythroughStore((s) => s.tokenUsage);
+  const setTokenUsage = usePlaythroughStore((s) => s.setTokenUsage);
+  const refreshContextUsage = usePlaythroughStore((s) => s.refreshContextUsage);
+  const rawInput = usePlaythroughStore((s) => s.rawInput);
+  const rawOutput = usePlaythroughStore((s) => s.rawOutput);
+  const editingMessageId = usePlaythroughStore((s) => s.editingMessageId);
+  const setEditDraft = usePlaythroughStore((s) => s.setEditDraft);
+  const retryTarget = usePlaythroughStore((s) => s.retryTarget);
+  const setRetryTarget = usePlaythroughStore((s) => s.setRetryTarget);
+  const retryingTarget = usePlaythroughStore((s) => s.retryingTarget);
+  const truncateTarget = usePlaythroughStore((s) => s.truncateTarget);
+  const setTruncateTarget = usePlaythroughStore((s) => s.setTruncateTarget);
+  const revertTarget = usePlaythroughStore((s) => s.revertTarget);
+  const setRevertTarget = usePlaythroughStore((s) => s.setRevertTarget);
+  const branchTarget = usePlaythroughStore((s) => s.branchTarget);
+  const setBranchTarget = usePlaythroughStore((s) => s.setBranchTarget);
+  const actionLoading = usePlaythroughStore((s) => s.actionLoading);
+  const resummarizingChapterId = usePlaythroughStore(
+    (s) => s.resummarizingChapterId,
+  );
+  const viewingChapterId = usePlaythroughStore((s) => s.viewingChapterId);
+  const setViewingChapterId = usePlaythroughStore((s) => s.setViewingChapterId);
+  const handleSend = usePlaythroughStore((s) => s.handleSend);
+  const handleCancel = usePlaythroughStore((s) => s.handleCancel);
+  const startEdit = usePlaythroughStore((s) => s.startEdit);
+  const cancelEdit = usePlaythroughStore((s) => s.cancelEdit);
+  const saveEdit = usePlaythroughStore((s) => s.saveEdit);
+  const startRetry = usePlaythroughStore((s) => s.startRetry);
+  const confirmTruncate = usePlaythroughStore((s) => s.confirmTruncate);
+  const confirmRevert = usePlaythroughStore((s) => s.confirmRevert);
+  const confirmBranch = usePlaythroughStore((s) => s.confirmBranch);
+  const handleResummarizeChapter = usePlaythroughStore(
+    (s) => s.handleResummarizeChapter,
+  );
+  const handleWorldStateAction = usePlaythroughStore(
+    (s) => s.handleWorldStateAction,
+  );
+  const imageGeneratingId = usePlaythroughStore((s) => s.imageGeneratingId);
+  const imagePreviewMessageId = usePlaythroughStore(
+    (s) => s.imagePreviewMessageId,
+  );
+  const imageDeletingId = usePlaythroughStore((s) => s.imageDeletingId);
+  const imagePromptRequest = usePlaythroughStore((s) => s.imagePromptRequest);
+  const imagePromptError = usePlaythroughStore((s) => s.imagePromptError);
+  const setImagePromptError = usePlaythroughStore((s) => s.setImagePromptError);
+  const handleGenerateImage = usePlaythroughStore((s) => s.handleGenerateImage);
+  const handleCancelImage = usePlaythroughStore((s) => s.handleCancelImage);
+  const closeImagePrompt = usePlaythroughStore((s) => s.closeImagePrompt);
+  const rerunImagePrompt = usePlaythroughStore((s) => s.rerunImagePrompt);
+  const requestDeleteImage = usePlaythroughStore((s) => s.requestDeleteImage);
+  const confirmDeleteImage = usePlaythroughStore((s) => s.confirmDeleteImage);
+  const deleteImageTarget = usePlaythroughStore((s) => s.deleteImageTarget);
+  const setDeleteImageTarget = usePlaythroughStore(
+    (s) => s.setDeleteImageTarget,
+  );
+  const retryImageTarget = usePlaythroughStore((s) => s.retryImageTarget);
+  const requestImageRetry = usePlaythroughStore((s) => s.requestImageRetry);
+  const confirmImageRetry = usePlaythroughStore((s) => s.confirmImageRetry);
+  const cancelImageRetry = usePlaythroughStore((s) => s.cancelImageRetry);
+  const imageRequestEditor = usePlaythroughStore((s) => s.imageRequestEditor);
+  const openImageRequestEditor = usePlaythroughStore(
+    (s) => s.openImageRequestEditor,
+  );
+  const closeImageRequestEditor = usePlaythroughStore(
+    (s) => s.closeImageRequestEditor,
+  );
+  const saveImageRequestBody = usePlaythroughStore(
+    (s) => s.saveImageRequestBody,
+  );
+  const resendEditedImageRequest = usePlaythroughStore(
+    (s) => s.resendEditedImageRequest,
+  );
+  const generateNewFromImageRequest = usePlaythroughStore(
+    (s) => s.generateNewFromImageRequest,
+  );
+  const imageSaving = usePlaythroughStore((s) => s.imageSaving);
+
+  // ── Preferences store (atomic selectors) ──
+  const chatPrefs = usePreferencesStore((s) => s.chat);
+  const providersRevision = usePreferencesStore((s) => s.providersRevision);
+  const settingsSavedRevision = usePreferencesStore(
+    (s) => s.settingsSavedRevision,
+  );
+
+  const continueTurn = useMemo(
+    () => (playthrough ? resolveContinueTurn(playthrough.messages) : null),
+    [playthrough],
+  );
+  const canContinue = continueTurn !== null;
+  const continueTooltip = continueTurn?.tooltip;
 
   const [paneSwipeEnabled, setPaneSwipeEnabled] = useState(true);
   const refreshPaneSwipe = useCallback(() => {
     void getAppearanceSettings()
       .then((res) => setPaneSwipeEnabled(res.paneSwipeEnabled ?? true))
       .catch(() => {
-        /* keep the last known value — the gesture must not flap on a failed read */
+        /* keep last known value */
       });
   }, []);
-  useEffect(() => {
-    refreshPaneSwipe();
-  }, [refreshPaneSwipe]);
 
   const [retryDiscardAlways, setRetryDiscardAlways] = useState(false);
-
   const [timelinesOpen, setTimelinesOpen] = useState(false);
   const [branchNameInput, setBranchNameInput] = useState("");
 
@@ -323,27 +202,17 @@ export function PlayView(props: PlayViewProps) {
   const refreshImageProvider = useCallback(async () => {
     try {
       const registry = await listProviderConnections();
-      const imageConnections = registry.connections.filter(
-        (c) => c.kind === "image",
-      );
-      const active =
-        imageConnections.find((c) => c.id === registry.activeImageProviderId) ??
-        imageConnections[0] ??
-        null;
-      setHasImageProvider(imageConnections.length > 0);
+      const active = resolveActiveImageConnection(registry);
+      setHasImageProvider(active !== null);
       setImageConnection(
         active
           ? { label: active.label, model: active.model, seed: active.seed }
           : null,
       );
     } catch {
-      /* keep the last known state — the button must not flap on a failed read */
+      /* keep last known state */
     }
   }, []);
-
-  useEffect(() => {
-    void refreshImageProvider();
-  }, [refreshImageProvider]);
 
   const [imageCharacterLimit, setImageCharacterLimit] = useState<
     number | undefined
@@ -366,39 +235,47 @@ export function PlayView(props: PlayViewProps) {
       ]);
     });
   }, []);
+
+  // Hydrate PlayView-scoped server metadata on mount and whenever providers or Settings change.
   useEffect(() => {
-    refreshImageCharacterLimit();
-  }, [refreshImageCharacterLimit]);
+    if (providersRevision < 0 || settingsSavedRevision < 0) return;
+    void refreshImageProvider();
+  }, [refreshImageProvider, providersRevision, settingsSavedRevision]);
 
   useEffect(() => {
-    if (!settingsOpen) {
-      void refreshImageProvider();
-      refreshImageCharacterLimit();
-      refreshPaneSwipe();
-      // Prompt presets, regex scripts, or active text connection contextWindow may have changed
-      // while Settings was open — refresh the context meter immediately (BUG-003).
-      void getContextUsage(playthrough.id, choicesEnabled)
-        .then(setTokenUsage)
-        .catch(() => {
-          /* meter keeps last known value on failure */
-        });
+    if (settingsSavedRevision < 0) return;
+    refreshImageCharacterLimit();
+    refreshPaneSwipe();
+  }, [refreshImageCharacterLimit, refreshPaneSwipe, settingsSavedRevision]);
+
+  const activePlaythroughId = playthrough?.id ?? null;
+  useEffect(() => {
+    if (
+      !activePlaythroughId ||
+      (settingsSavedRevision === 0 && providersRevision === 0)
+    ) {
+      return;
     }
+    // Prompt presets, regex scripts, or active text connection contextWindow may have changed
+    // while Settings was open — refresh the context meter through the fenced store action (BUG-003).
+    refreshContextUsage(activePlaythroughId);
   }, [
-    settingsOpen,
-    playthrough.id,
-    choicesEnabled,
-    setTokenUsage,
-    refreshImageProvider,
-    refreshImageCharacterLimit,
-    refreshPaneSwipe,
+    activePlaythroughId,
+    settingsSavedRevision,
+    providersRevision,
+    refreshContextUsage,
   ]);
+
+  if (!playthrough) return null;
 
   function handleCurrentDeleted(remainingIds: string[]) {
     if (remainingIds.length > 0) {
-      void loadPlaythrough(remainingIds[0]);
+      void onSwitchPlaythrough(remainingIds[0], {
+        replace: true,
+        skipDraftFlush: true,
+      });
     } else {
-      resetTurnState(null, [], { skipDraftFlush: true });
-      onGoHome();
+      onGoHome({ replace: true, skipDraftFlush: true });
     }
   }
 
@@ -429,7 +306,6 @@ export function PlayView(props: PlayViewProps) {
         <ChatPanel
           playthrough={playthrough}
           onPlaythroughChange={setPlaythrough}
-          input={input}
           onInputChange={setInput}
           onSend={() => {
             void handleSend();
@@ -437,19 +313,18 @@ export function PlayView(props: PlayViewProps) {
           loading={loading}
           actionLoading={actionLoading}
           choices={choices}
-          choicesEnabled={choicesEnabled}
-          showDebug={showDebug}
-          showContextUsage={showContextUsage}
-          showGenerationTime={showGenerationTime}
-          showMessageTimestamps={showMessageTimestamps}
-          showModelName={showModelName}
-          showMessageNumbers={showMessageNumbers}
-          autoScrollBehavior={autoScrollBehavior}
-          messageFontSize={messageFontSize}
+          choicesEnabled={chatPrefs.choicesEnabled}
+          showDebug={chatPrefs.showDebug}
+          showContextUsage={chatPrefs.showContextUsage}
+          showGenerationTime={chatPrefs.showGenerationTime}
+          showMessageTimestamps={chatPrefs.showMessageTimestamps}
+          showModelName={chatPrefs.showModelName}
+          showMessageNumbers={chatPrefs.showMessageNumbers}
+          autoScrollBehavior={chatPrefs.autoScrollBehavior}
+          messageFontSize={chatPrefs.messageFontSize}
           canContinue={canContinue}
           onChoiceSelect={setInput}
           editingMessageId={editingMessageId}
-          editDraft={editDraft}
           onEditDraftChange={setEditDraft}
           onStartEdit={startEdit}
           onSaveEdit={() => {
@@ -467,8 +342,8 @@ export function PlayView(props: PlayViewProps) {
           sendingMessage={sendingMessage}
           cancelledNotice={cancelledNotice}
           failedNotice={failedNotice}
-          onDismissNotice={handleDismissNotice}
-          onDismissFailedNotice={handleDismissFailedNotice}
+          onDismissNotice={() => setCancelledNotice(null)}
+          onDismissFailedNotice={() => setFailedNotice(null)}
           onCancel={handleCancel}
           tokenUsage={tokenUsage}
           rawInput={rawInput}
@@ -481,37 +356,34 @@ export function PlayView(props: PlayViewProps) {
           imageGeneratingId={imageGeneratingId}
           imagePreviewMessageId={imagePreviewMessageId}
           imageDeletingId={imageDeletingId}
-          imagePromptStartedAt={imagePromptStartedAt}
-          imageGeneratingStartedAt={imageGeneratingStartedAt}
-          imageProgress={imageProgress}
           imagePromptRequest={imagePromptRequest}
           imagePromptError={imagePromptError}
-          onDismissImagePromptError={() => setImagePromptError?.(null)}
+          onDismissImagePromptError={() => setImagePromptError(null)}
           imageDefaultSeed={imageConnection?.seed}
           imageCharacterLimit={imageCharacterLimit}
           imageProviderLabel={imageConnection?.label}
           imageProviderModel={imageConnection?.model}
           continueTooltip={continueTooltip}
           onGenerateImage={(msg) => {
-            void handleGenerateImage?.(msg);
+            void handleGenerateImage(msg);
           }}
           onCancelImage={handleCancelImage}
-          onDeleteImage={(msg, file) => requestDeleteImage?.(msg, file)}
-          onRetryImage={(msg, file) => requestImageRetry?.(msg, file)}
+          onDeleteImage={(msg, file) => requestDeleteImage(msg, file)}
+          onRetryImage={(msg, file) => requestImageRetry(msg, file)}
           onEditImageRequest={(msg, file) => {
-            void openImageRequestEditor?.(msg, file);
+            void openImageRequestEditor(msg, file);
           }}
           onImagePromptGenerate={(prompt, negativePrompt, seed) => {
             const request = imagePromptRequest;
             if (!request) return;
-            void handleGenerateImage?.(request.message, {
+            void handleGenerateImage(request.message, {
               promptOverride: prompt,
               negativeOverride: negativePrompt,
               seed,
             });
           }}
           onImagePromptRerun={() => {
-            void rerunImagePrompt?.();
+            void rerunImagePrompt();
           }}
           onImagePromptClose={closeImagePrompt}
           displayRegexScripts={displayRegexScripts}
@@ -525,10 +397,7 @@ export function PlayView(props: PlayViewProps) {
           onPlaythroughChange={(updater) => {
             setPlaythrough((prev) => {
               if (!prev) return typeof updater === "function" ? null : updater;
-              if (typeof updater === "function") return updater(prev);
-              // Guard against late async responses from a previous playthrough overwriting the active one.
-              if (prev.id !== updater.id) return prev;
-              return updater;
+              return typeof updater === "function" ? updater(prev) : updater;
             });
           }}
           onViewChapter={(chapterId) => {
@@ -548,38 +417,40 @@ export function PlayView(props: PlayViewProps) {
           }
           onOpenLibrary={(templateId) => openCharacterManager(templateId)}
           onOpenTimelines={() => setTimelinesOpen(true)}
-          onRefreshContextUsage={props.refreshContextUsage}
+          onRefreshContextUsage={refreshContextUsage}
           actionLoading={actionLoading}
-          imagePromptPreview={props.imagePromptPreview}
+          imagePromptPreview={chatPrefs.imagePromptPreview}
           {...paneProps}
         />
       )}
     >
-      <PlaythroughLibrary
-        variant="dialog"
-        open={saveLoadOpen}
-        currentPlaythroughId={playthrough.id}
-        onOpen={(id) => {
-          void loadPlaythrough(id);
-          setSaveLoadOpen(false);
-        }}
-        onNewPlaythrough={() => {
-          setSaveLoadOpen(false);
-          onOpenSetup();
-        }}
-        onClose={() => setSaveLoadOpen(false)}
-        onCurrentDeleted={handleCurrentDeleted}
-        onCurrentRenamed={setPlaythrough}
-        onOpenTagSettings={
-          onOpenTagSettings
-            ? () => {
-                setSaveLoadOpen(false);
-                onOpenTagSettings();
-              }
-            : undefined
-        }
-        onError={setError}
-      />
+      {saveLoadOpen ? (
+        <PlaythroughLibrary
+          variant="dialog"
+          open={saveLoadOpen}
+          currentPlaythroughId={playthrough.id}
+          onOpen={(id) => {
+            setSaveLoadOpen(false);
+            void onSwitchPlaythrough(id);
+          }}
+          onNewPlaythrough={() => {
+            setSaveLoadOpen(false);
+            onOpenSetup();
+          }}
+          onClose={() => setSaveLoadOpen(false)}
+          onCurrentDeleted={handleCurrentDeleted}
+          onCurrentRenamed={setPlaythrough}
+          onOpenTagSettings={
+            onOpenTagSettings
+              ? () => {
+                  setSaveLoadOpen(false);
+                  onOpenTagSettings();
+                }
+              : undefined
+          }
+          onError={setError}
+        />
+      ) : null}
 
       {deleteImageTarget ? (
         <ConfirmModal
@@ -598,7 +469,7 @@ export function PlayView(props: PlayViewProps) {
           maxWidth={420}
           isLoading={imageDeletingId === deleteImageTarget.messageId}
           onConfirm={() => {
-            void confirmDeleteImage?.();
+            void confirmDeleteImage();
           }}
           onCancel={() => setDeleteImageTarget(null)}
         >
@@ -620,20 +491,12 @@ export function PlayView(props: PlayViewProps) {
           connection={imageRequestEditor.connection}
           image={imageRequestEditor.image}
           saving={imageSaving}
-          onSave={async (body) =>
-            saveImageRequestBody ? await saveImageRequestBody(body) : null
+          onSave={async (body) => await saveImageRequestBody(body)}
+          onResend={async (body) => await resendEditedImageRequest(body)}
+          onGenerateNew={async (body) =>
+            await generateNewFromImageRequest(body)
           }
-          onResend={
-            resendEditedImageRequest
-              ? async (body) => await resendEditedImageRequest(body)
-              : undefined
-          }
-          onGenerateNew={
-            generateNewFromImageRequest
-              ? async (body) => await generateNewFromImageRequest(body)
-              : undefined
-          }
-          onClose={() => closeImageRequestEditor?.()}
+          onClose={closeImageRequestEditor}
         />
       ) : null}
 
@@ -650,11 +513,11 @@ export function PlayView(props: PlayViewProps) {
           maxWidth={460}
           isLoading={imageGeneratingId === retryImageTarget.message.id}
           onConfirm={() => {
-            void confirmImageRetry?.(retryDiscardAlways);
+            void confirmImageRetry(retryDiscardAlways);
           }}
           onCancel={() => {
             setRetryDiscardAlways(false);
-            cancelImageRetry?.();
+            cancelImageRetry();
           }}
         >
           <Stack direction="column" align="stretch" gap="sm" fullWidth>
@@ -743,7 +606,10 @@ export function PlayView(props: PlayViewProps) {
           onConfirm={async () => {
             const name = branchNameInput.trim();
             setBranchNameInput("");
-            await confirmBranch(name || undefined);
+            const branched = await confirmBranch(name || undefined);
+            if (branched) {
+              onPlaythroughNavigated(branched.id);
+            }
           }}
           onCancel={() => {
             setBranchTarget(null);
@@ -775,12 +641,23 @@ export function PlayView(props: PlayViewProps) {
         </ConfirmModal>
       ) : null}
 
-      <TimelineModal
-        open={timelinesOpen}
-        onClose={() => setTimelinesOpen(false)}
-        activePlaythrough={playthrough}
-        onSwitchPlaythrough={loadPlaythrough}
-      />
+      {timelinesOpen ? (
+        <ErrorBoundary
+          resetKeys={[timelinesOpen]}
+          fallbackTitle="Timelines dialog encountered a display error"
+          onReset={() => setTimelinesOpen(false)}
+          showReload
+        >
+          <Suspense fallback={null}>
+            <TimelineModal
+              open={timelinesOpen}
+              onClose={() => setTimelinesOpen(false)}
+              activePlaythrough={playthrough}
+              onSwitchPlaythrough={onSwitchPlaythrough}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
     </PlayWorkspace>
   );
 }

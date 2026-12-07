@@ -25,6 +25,7 @@ import type {
   ProviderConnectionPayload,
   ProviderModelCapabilities,
 } from "../../../api";
+import type { TextJsonMode } from "../../../../schemas";
 import {
   DEFAULT_PROVIDER_TEST_PROMPT,
   OPTIONAL_TEXT_SAMPLER_KEYS,
@@ -35,9 +36,8 @@ import {
   isParamSupportedBySource,
   resolveTextProviderSource,
   type OptionalTextSamplerKey,
-  type TextJsonMode,
   type TextProviderSource,
-} from "../../../../schemas";
+} from "../../../../schemas/textProviderSources";
 import { ApiKeyField, type ApiKeyFieldProps } from "./ApiKeyField";
 import { EditorActionBar, type EditorFooterStatus } from "./EditorActionBar";
 

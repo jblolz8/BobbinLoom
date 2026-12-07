@@ -1,12 +1,40 @@
 # Known Bugs
 
-**Next ID:** BUG-070
+**Next ID:** BUG-077
 
 ## Open
 
-_(None currently tracked — all Phase 5.6 bugs `BUG-059`–`BUG-069` are resolved.)_
+_(None currently tracked — all Phase 5.6 and Phase 6C bugs `BUG-059`–`BUG-076` are resolved.)_
 
 ## Resolved
+
+### BUG-076 — `ErrorBoundary.componentDidUpdate` Omitted `prevState.hasError` Guard, Causing Double-Throw When Navigating to a Broken View (Resolved in Phase 6C)
+- **Location:** `src/client/components/common/ErrorBoundary/ErrorBoundary.tsx`
+- **Resolution:** Tracked `hasError: boolean` in state and guarded `componentDidUpdate(prevProps, prevState)` with `prevState.hasError && this.state.hasError` so a newly mounted throwing child with changed `resetKeys` does not immediately reset and throw twice.
+
+### BUG-075 — `ErrorBoundary.render()` Used Truthiness (`!error`) Instead of Explicit `hasError`, Bypassing Fallback on Falsy Throws (Resolved in Phase 6C)
+- **Location:** `src/client/components/common/ErrorBoundary/ErrorBoundary.tsx`
+- **Resolution:** Switched `ErrorBoundaryState` to `{ hasError: boolean; error: unknown }` so falsy thrown values (such as `""`) render the fallback UI cleanly instead of re-rendering broken children.
+
+### BUG-074 — `createPreferencesStore.resetForTests()` Zeroed `taxonomyVersion` and Lacked a Hydration Epoch Fence (Resolved in Phase 6C)
+- **Location:** `src/client/stores/preferencesStore.ts`
+- **Resolution:** Added monotonic `hydrateVersion` fencing in `hydratePreferences()` and incremented both `hydrateVersion` and `taxonomyVersion` inside `resetForTests()` so pre-reset pending promises cannot clobber post-reset state.
+
+### BUG-073 — `createPlaythroughStore.resetForTests()` Zeroed `loadSeq` and `contextUsageSeq`, Enabling Pre-Reset Pending Promise Collisions (Resolved in Phase 6C)
+- **Location:** `src/client/stores/playthroughStore.ts`
+- **Resolution:** Updated `resetForTests()` to monotonically advance `beginPlaythroughLoad(runtime.session)`, `advancePlaythroughSession(runtime.session, null)`, and `runtime.contextUsageSeq += 1` instead of zeroing counters.
+
+### BUG-072 — `parseStRegexArray` Leaked `-0` for Fractional Negative Depths via `Math.trunc(-0.5)` (Resolved in Phase 6C)
+- **Location:** `src/engine/regexEngine.ts`
+- **Resolution:** Normalized truncated `minDepth` and `maxDepth` values with `Math.trunc(val) || 0` so `-0` becomes canonical `0`.
+
+### BUG-071 — `resolveDraft` Let Corrupt `draftUpdatedAt` (`NaN`) Beat Valid Local Drafts (Resolved in Phase 6C)
+- **Location:** `src/client/engine/playthroughSession.ts`
+- **Resolution:** Guarded `new Date(draftUpdatedAt).getTime()` with `Number.isFinite(parsedServerAt) ? parsedServerAt : 0` so unparseable server timestamps never poison `local.at > serverAt`.
+
+### BUG-070 — `readLocalDraft` Accepted Non-Finite `Infinity` Timestamps, Permanently Poisoning `resolveDraft` (Resolved in Phase 6C)
+- **Location:** `src/client/engine/playthroughSession.ts`
+- **Resolution:** Added `!Number.isFinite(parsed.at)` rejection in `readLocalDraft` so non-finite timestamps return `null`.
 
 ### BUG-069 — `parseOptionalSeed("-0")` Returned Negative Zero (`-0`) Instead of Canonical `0` (Resolved in Phase 5.6)
 - **Location:** `src/client/engine/editorDrafts.ts`

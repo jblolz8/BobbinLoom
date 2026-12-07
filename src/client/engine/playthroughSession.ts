@@ -216,3 +216,110 @@ export function isImageActionBusy(flags: ImageActionBusyFlags): boolean {
       flags.hasImageAbort,
   );
 }
+
+export type DraftStorageLike = Pick<
+  Storage,
+  "getItem" | "setItem" | "removeItem"
+>;
+
+const DRAFT_KEY_PREFIX = "bobbinloom_draft_";
+
+export function draftStorageKey(playthroughId: string): string {
+  return `${DRAFT_KEY_PREFIX}${playthroughId}`;
+}
+
+export function defaultDraftStorage(): DraftStorageLike | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readLocalDraft(
+  playthroughId: string,
+  storage: DraftStorageLike | null = defaultDraftStorage(),
+): { text: string; at: number } | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(draftStorageKey(playthroughId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { text?: unknown; at?: unknown };
+    if (
+      typeof parsed.text !== "string" ||
+      typeof parsed.at !== "number" ||
+      !Number.isFinite(parsed.at)
+    ) {
+      return null;
+    }
+    return { text: parsed.text, at: parsed.at };
+  } catch {
+    return null;
+  }
+}
+
+export function writeLocalDraft(
+  playthroughId: string,
+  text: string,
+  storage: DraftStorageLike | null = defaultDraftStorage(),
+  now: number = Date.now(),
+): void {
+  if (!storage) return;
+  try {
+    if (text) {
+      storage.setItem(
+        draftStorageKey(playthroughId),
+        JSON.stringify({ text, at: now }),
+      );
+    } else {
+      storage.removeItem(draftStorageKey(playthroughId));
+    }
+  } catch {
+    /* ignore storage quota / private-mode failures */
+  }
+}
+
+/** Newer-wins resolution between the local and server draft copies. */
+export function resolveDraft(
+  playthrough: { id: string; draft?: string; draftUpdatedAt?: string } | null,
+  storage: DraftStorageLike | null = defaultDraftStorage(),
+): {
+  text: string;
+  localWins: boolean;
+} {
+  if (!playthrough) return { text: "", localWins: false };
+  const local = readLocalDraft(playthrough.id, storage);
+  const serverText = playthrough.draft ?? "";
+  const parsedServerAt = playthrough.draftUpdatedAt
+    ? new Date(playthrough.draftUpdatedAt).getTime()
+    : 0;
+  const serverAt = Number.isFinite(parsedServerAt) ? parsedServerAt : 0;
+  if (local) {
+    return local.at > serverAt
+      ? { text: local.text, localWins: true }
+      : { text: serverText, localWins: false };
+  }
+  return { text: serverText, localWins: false };
+}
+
+export function extractRawError(error: unknown): string {
+  if (
+    error &&
+    typeof error === "object" &&
+    "rawBody" in error &&
+    typeof (error as { rawBody?: unknown }).rawBody === "string" &&
+    (error as { rawBody: string }).rawBody.length > 0
+  ) {
+    return (error as { rawBody: string }).rawBody;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}

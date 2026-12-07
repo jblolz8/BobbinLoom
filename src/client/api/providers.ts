@@ -200,14 +200,42 @@ export type PromptConfigState = {
   promptConfig: PromptConfig;
 };
 
+const providersUpdatedListeners = new Set<() => void>();
+
+/** Subscribe to provider-registry mutations without window custom events. */
+export function onProvidersUpdated(listener: () => void): () => void {
+  providersUpdatedListeners.add(listener);
+  return () => {
+    providersUpdatedListeners.delete(listener);
+  };
+}
+
 function notifyProvidersUpdated(): void {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("bobbinloom:providers-updated"));
+  for (const listener of providersUpdatedListeners) {
+    listener();
   }
 }
 
 export function listProviderConnections(): Promise<ProviderRegistry> {
   return request<ProviderRegistry>("/api/settings/providers");
+}
+
+/** Resolve which image connection a request uses: explicit override -> active image slot -> first image connection. */
+export function resolveActiveImageConnection(
+  registry: ProviderRegistry,
+  overrideId?: string,
+): ProviderConnection | null {
+  const imageConnections = registry.connections.filter(
+    (c) => c.kind === "image",
+  );
+  return (
+    (overrideId
+      ? imageConnections.find((c) => c.id === overrideId)
+      : undefined) ??
+    imageConnections.find((c) => c.id === registry.activeImageProviderId) ??
+    imageConnections[0] ??
+    null
+  );
 }
 export async function createProviderConnection(
   p: ProviderConnectionPayload,

@@ -28,14 +28,16 @@ import {
   resolveProviderPreferences,
   updateViewPreferences,
 } from "../../api";
+import type {
+  ImageApiStyle,
+  ProviderKind,
+  ViewPreferences,
+} from "../../../schemas";
 import {
   DEFAULT_PROVIDER_TEST_PROMPT,
   TEXT_PROVIDER_SOURCES,
   resolveTextProviderSource,
-  type ImageApiStyle,
-  type ProviderKind,
-  type ViewPreferences,
-} from "../../../schemas";
+} from "../../../schemas/textProviderSources";
 import { ApiKeyField, type ApiKeyFieldProps } from "./providers/ApiKeyField";
 import { ImageConnectionEditor } from "./providers/ImageConnectionEditor";
 import {

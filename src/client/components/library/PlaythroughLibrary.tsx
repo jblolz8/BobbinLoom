@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -36,6 +38,7 @@ import { sortPlaythroughTags } from "../../../engine/playthroughTagTaxonomy";
 import { totalPagesFor, type PageSize } from "../../engine/pagination";
 import { useServerPagination } from "../../hooks/useServerPagination";
 import { useTagTaxonomy } from "../../hooks/useTagTaxonomy";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   ActionsMenu,
   Badge,
@@ -62,8 +65,16 @@ import {
   Tooltip,
   type ActionsMenuItem,
 } from "../base";
-import { ConfirmModal, EditTagsModal, RenameModal } from "../common";
-import { TimelineModal } from "../modals/TimelineModal";
+import {
+  ConfirmModal,
+  EditTagsModal,
+  ErrorBoundary,
+  RenameModal,
+} from "../common";
+
+const TimelineModal = lazy(() =>
+  import("../modals/TimelineModal").then((m) => ({ default: m.TimelineModal })),
+);
 
 export type PlaythroughLibraryVariant = "page" | "dialog";
 export type PlaythroughViewMode = "grid" | "list";
@@ -266,33 +277,23 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
     };
   }, []);
 
+  const libraryPrefsRevision = usePreferencesStore(
+    (s) => s.libraryPrefsRevision,
+  );
+  const lastLibraryPatch = usePreferencesStore((s) => s.lastLibraryPatch);
+
   useEffect(() => {
-    function handlePrefsUpdated(event: Event) {
-      const detail = (
-        event as CustomEvent<NonNullable<ViewPreferences["library"]>>
-      ).detail;
-      if (!detail) return;
-      if (typeof detail.playthroughCompactLandscape === "boolean") {
-        applyLandscapeCardWidth(detail.playthroughCompactLandscape);
-      }
-      if (typeof detail.playthroughShowFullTitle === "boolean") {
-        setShowFullTitle(detail.playthroughShowFullTitle);
-      }
-      if (typeof detail.playthroughShowAllTags === "boolean") {
-        setShowAllTags(detail.playthroughShowAllTags);
-      }
+    if (libraryPrefsRevision === 0 || !lastLibraryPatch) return;
+    if (typeof lastLibraryPatch.playthroughCompactLandscape === "boolean") {
+      applyLandscapeCardWidth(lastLibraryPatch.playthroughCompactLandscape);
     }
-    window.addEventListener(
-      "bobbinloom:library-prefs-updated",
-      handlePrefsUpdated,
-    );
-    return () => {
-      window.removeEventListener(
-        "bobbinloom:library-prefs-updated",
-        handlePrefsUpdated,
-      );
-    };
-  }, []);
+    if (typeof lastLibraryPatch.playthroughShowFullTitle === "boolean") {
+      setShowFullTitle(lastLibraryPatch.playthroughShowFullTitle);
+    }
+    if (typeof lastLibraryPatch.playthroughShowAllTags === "boolean") {
+      setShowAllTags(lastLibraryPatch.playthroughShowAllTags);
+    }
+  }, [libraryPrefsRevision, lastLibraryPatch]);
 
   const [totalPlaythroughs, setTotalPlaythroughs] = useState(0);
 
@@ -697,21 +698,30 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
   ) : null;
 
   const timelineDialog = timelineTarget ? (
-    <TimelineModal
-      open
-      onClose={() => setTimelineTarget(null)}
-      playthroughId={timelineTarget.id}
-      playthroughName={timelineTarget.name}
-      currentPlaythroughId={currentPlaythroughId}
-      onSwitchPlaythrough={(id) => {
-        setTimelineTarget(null);
-        openCard(id);
-      }}
-      onTimelinesChanged={() => {
-        pageCacheRef.current.clear();
-        void refresh({ force: true });
-      }}
-    />
+    <ErrorBoundary
+      resetKeys={[timelineTarget.id]}
+      fallbackTitle="Timelines dialog encountered a display error"
+      onReset={() => setTimelineTarget(null)}
+      showReload
+    >
+      <Suspense fallback={null}>
+        <TimelineModal
+          open
+          onClose={() => setTimelineTarget(null)}
+          playthroughId={timelineTarget.id}
+          playthroughName={timelineTarget.name}
+          currentPlaythroughId={currentPlaythroughId}
+          onSwitchPlaythrough={(id) => {
+            setTimelineTarget(null);
+            openCard(id);
+          }}
+          onTimelinesChanged={() => {
+            pageCacheRef.current.clear();
+            void refresh({ force: true });
+          }}
+        />
+      </Suspense>
+    </ErrorBoundary>
   ) : null;
 
   const importInput = (

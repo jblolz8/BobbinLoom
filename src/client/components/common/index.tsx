@@ -6,6 +6,7 @@ export * from "./ChatMessageCard/ChatMessageCard";
 export * from "./ConfirmModal/ConfirmModal";
 export * from "./ContextMeter/ContextMeter";
 export * from "./EditTagsModal/EditTagsModal";
+export * from "./ErrorBoundary/ErrorBoundary";
 export * from "./FleshOutPreview/FleshOutPreview";
 export * from "./GuidedTextArea/GuidedTextArea";
 export * from "./HierarchyGraph/HierarchyGraph";

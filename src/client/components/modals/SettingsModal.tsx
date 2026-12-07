@@ -76,12 +76,12 @@ export type SettingsModalProps = {
     taxonomyScope?: TaxonomyScope;
     nonce: number;
   };
-  choicesEnabled: boolean;
-  setChoicesEnabled: (enabled: boolean) => void;
-  showDebug: boolean;
-  setShowDebug: (show: boolean) => void;
-  showContextUsage: boolean;
-  setShowContextUsage: (show: boolean) => void;
+  choicesEnabled?: boolean;
+  setChoicesEnabled?: (enabled: boolean) => void;
+  showDebug?: boolean;
+  setShowDebug?: (show: boolean) => void;
+  showContextUsage?: boolean;
+  setShowContextUsage?: (show: boolean) => void;
   showGenerationTime?: boolean;
   setShowGenerationTime?: (show: boolean) => void;
   showMessageTimestamps?: boolean;
@@ -120,23 +120,23 @@ export function SettingsModal(props: SettingsModalProps) {
     setShowDebug,
     showContextUsage,
     setShowContextUsage,
-    showGenerationTime = true,
+    showGenerationTime,
     setShowGenerationTime,
-    showMessageTimestamps = true,
+    showMessageTimestamps,
     setShowMessageTimestamps,
-    showModelName = true,
+    showModelName,
     setShowModelName,
-    showMessageNumbers = true,
+    showMessageNumbers,
     setShowMessageNumbers,
-    imagePromptPreview = true,
-    autoImageAfterTurn = false,
+    imagePromptPreview,
+    autoImageAfterTurn,
     setAutoImageAfterTurn,
-    alwaysDiscardOldImage = false,
+    alwaysDiscardOldImage,
     setAlwaysDiscardOldImage,
     setImagePromptPreview,
-    autoScrollBehavior = "start",
+    autoScrollBehavior,
     setAutoScrollBehavior,
-    messageFontSize = "standard",
+    messageFontSize,
     setMessageFontSize,
   } = props;
 

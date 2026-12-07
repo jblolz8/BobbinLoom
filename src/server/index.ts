@@ -126,7 +126,8 @@ export async function buildApp(
       });
       const shellPath = join(distPath, "index.html");
       app.setNotFoundHandler((req, reply) => {
-        if (req.url.startsWith("/api/")) {
+        const pathname = req.url.split("?")[0] ?? req.url;
+        if (pathname.startsWith("/api/") || pathname.startsWith("/assets/")) {
           reply.code(404).send({ error: "Not found" });
           return;
         }
@@ -140,6 +141,7 @@ export async function buildApp(
           return;
         }
         reply
+          .code(200)
           .header("cache-control", "no-store")
           .type("text/html")
           .send(

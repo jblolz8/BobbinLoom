@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useSyncExternalStore } from "react";
-import { THEME_UPDATED_EVENT } from "../../../api/settings";
+import { preferencesStore } from "../../../stores/preferencesStore";
 import {
   containsHtmlMarkup,
   renderDisplayMarkdownHtml,
@@ -39,7 +39,8 @@ const DEFAULT_DISPLAY_THEME_SNAPSHOT: DisplayThemeStoreSnapshot = {
 let cachedDisplayThemeSnapshot: DisplayThemeStoreSnapshot =
   DEFAULT_DISPLAY_THEME_SNAPSHOT;
 const displayThemeListeners = new Set<() => void>();
-let displayThemeBound = false;
+let unsubscribeThemeStore: (() => void) | null = null;
+let lastObservedThemeRevision = -1;
 
 function readGlobalDisplayThemeSnapshot(): DisplayThemeStoreSnapshot {
   if (typeof document === "undefined" || typeof window === "undefined") {
@@ -94,16 +95,21 @@ function handleGlobalThemeUpdated() {
 function subscribeDisplayTheme(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   displayThemeListeners.add(listener);
-  if (!displayThemeBound) {
+  if (!unsubscribeThemeStore) {
     refreshDisplayThemeCache();
-    window.addEventListener(THEME_UPDATED_EVENT, handleGlobalThemeUpdated);
-    displayThemeBound = true;
+    lastObservedThemeRevision = preferencesStore.getState().themeRevision;
+    unsubscribeThemeStore = preferencesStore.subscribe((state) => {
+      if (state.themeRevision !== lastObservedThemeRevision) {
+        lastObservedThemeRevision = state.themeRevision;
+        handleGlobalThemeUpdated();
+      }
+    });
   }
   return () => {
     displayThemeListeners.delete(listener);
-    if (displayThemeListeners.size === 0 && displayThemeBound) {
-      window.removeEventListener(THEME_UPDATED_EVENT, handleGlobalThemeUpdated);
-      displayThemeBound = false;
+    if (displayThemeListeners.size === 0 && unsubscribeThemeStore) {
+      unsubscribeThemeStore();
+      unsubscribeThemeStore = null;
     }
   };
 }

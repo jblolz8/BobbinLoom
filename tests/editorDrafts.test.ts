@@ -10,10 +10,8 @@ import {
   parseContentDispositionFilename,
   sanitizeFilenameSlug,
 } from "../src/client/utils/download";
-import {
-  buildExportablePromptPreset,
-  tryImportNativePromptPreset,
-} from "../src/engine/promptEditorState";
+import { tryImportNativePromptPreset } from "../src/engine/nativePromptPresetImport";
+import { buildExportablePromptPreset } from "../src/engine/promptEditorState";
 import { createInitialPlaythrough } from "../src/engine/playthroughFactory";
 import { DEFAULT_CHARACTER_FORMAT } from "../src/engine/characterFormat";
 import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../src/engine/imageDefaults";

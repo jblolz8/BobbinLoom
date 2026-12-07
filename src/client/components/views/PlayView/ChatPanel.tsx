@@ -24,7 +24,8 @@ import { useElapsed } from "../../../hooks/useElapsed";
 import type {
   FailedResponseNotice,
   ImagePromptRequest,
-} from "../../../hooks/usePlaythrough";
+} from "../../../stores/playthroughTypes";
+import { usePlaythroughStore } from "../../../stores/playthroughStore";
 import { findPreviousChapterForOpening } from "../../../../engine/chapterLifecycle";
 import { triggerHaptic } from "../../../utils/haptics";
 import { Button, Icon, Stack, StatusMessage } from "../../base";
@@ -47,8 +48,8 @@ import { ImagePromptModal } from "./ImagePromptModal";
 export type ChatPanelProps = {
   playthrough: Playthrough;
   onPlaythroughChange?: (updated: Playthrough) => void;
-  input: string;
-  onInputChange: (value: string) => void;
+  input?: string;
+  onInputChange?: (value: string) => void;
   onSend: () => void;
   loading: boolean;
   actionLoading: boolean;
@@ -65,8 +66,8 @@ export type ChatPanelProps = {
   canContinue: boolean;
   onChoiceSelect: (choice: string) => void;
   editingMessageId: string | null;
-  editDraft: string;
-  onEditDraftChange: (value: string) => void;
+  editDraft?: string;
+  onEditDraftChange?: (value: string) => void;
   onStartEdit: (msg: ChatMessage) => void;
   onSaveEdit: () => void;
   onCancelEdit: () => void;
@@ -130,11 +131,23 @@ export type ChatPanelProps = {
 };
 
 export function ChatPanel(props: ChatPanelProps) {
+  const storeInput = usePlaythroughStore((s) => s.input);
+  const storeSetInput = usePlaythroughStore((s) => s.setInput);
+  const storeEditDraft = usePlaythroughStore((s) => s.editDraft);
+  const storeSetEditDraft = usePlaythroughStore((s) => s.setEditDraft);
+  const storeImagePromptStartedAt = usePlaythroughStore(
+    (s) => s.imagePromptStartedAt,
+  );
+  const storeImageGeneratingStartedAt = usePlaythroughStore(
+    (s) => s.imageGeneratingStartedAt,
+  );
+  const storeImageProgress = usePlaythroughStore((s) => s.imageProgress);
+
   const {
     playthrough,
     onPlaythroughChange,
-    input,
-    onInputChange,
+    input: propInput,
+    onInputChange: propOnInputChange,
     onSend,
     loading,
     actionLoading,
@@ -152,8 +165,8 @@ export function ChatPanel(props: ChatPanelProps) {
     continueTooltip,
     onChoiceSelect,
     editingMessageId,
-    editDraft,
-    onEditDraftChange,
+    editDraft: propEditDraft,
+    onEditDraftChange: propOnEditDraftChange,
     onStartEdit,
     onSaveEdit,
     onCancelEdit,
@@ -180,10 +193,10 @@ export function ChatPanel(props: ChatPanelProps) {
     hasImageProvider = false,
     imageGeneratingId = null,
     imagePreviewMessageId = null,
-    imagePromptStartedAt = null,
-    imageGeneratingStartedAt = null,
+    imagePromptStartedAt: propImagePromptStartedAt,
+    imageGeneratingStartedAt: propImageGeneratingStartedAt,
     imageDeletingId = null,
-    imageProgress = null,
+    imageProgress: propImageProgress,
     imagePromptRequest = null,
     imagePromptError = null,
     onDismissImagePromptError,
@@ -201,6 +214,21 @@ export function ChatPanel(props: ChatPanelProps) {
     onImagePromptClose,
     displayRegexScripts,
   } = props;
+
+  const input = propInput ?? storeInput;
+  const onInputChange = propOnInputChange ?? storeSetInput;
+  const editDraft = propEditDraft ?? storeEditDraft;
+  const onEditDraftChange = propOnEditDraftChange ?? storeSetEditDraft;
+  const imagePromptStartedAt =
+    propImagePromptStartedAt !== undefined
+      ? propImagePromptStartedAt
+      : storeImagePromptStartedAt;
+  const imageGeneratingStartedAt =
+    propImageGeneratingStartedAt !== undefined
+      ? propImageGeneratingStartedAt
+      : storeImageGeneratingStartedAt;
+  const imageProgress =
+    propImageProgress !== undefined ? propImageProgress : storeImageProgress;
 
   const activeDisplayScripts = useMemo(
     () =>

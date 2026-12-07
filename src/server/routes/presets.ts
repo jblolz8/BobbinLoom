@@ -28,7 +28,7 @@ import {
 import { DEFAULT_APP_SETTINGS } from "../appSettingsStore";
 import { promptConfigFromPreset } from "../promptConfigStore";
 import { importSillyTavernPreset } from "../../engine/stPresetImport";
-import { tryImportNativePromptPreset } from "../../engine/promptEditorState";
+import { tryImportNativePromptPreset } from "../../engine/nativePromptPresetImport";
 import { parseStRegexArray } from "../../engine/regexEngine";
 
 const CreatePresetBody = z.object({
@@ -250,10 +250,20 @@ export async function presetRoutes(
         error: "Invalid regex suite: expected a JSON array of SillyTavern regex scripts.",
       });
     }
-    const { scripts: imported, skipped } = parseStRegexArray(
+    const { scripts: parsedScripts, skipped: parseSkipped } = parseStRegexArray(
       parsed.data.contents,
       () => `rx_${randomUUID()}`,
     );
+    const imported: z.infer<typeof RegexScriptSchema>[] = [];
+    let skipped = parseSkipped;
+    for (const candidate of parsedScripts) {
+      const checked = RegexScriptSchema.safeParse(candidate);
+      if (checked.success) {
+        imported.push(checked.data);
+      } else {
+        skipped += 1;
+      }
+    }
     const settings = loadAppSettings(settingsDir);
     const merged = parsed.data.replace
       ? imported

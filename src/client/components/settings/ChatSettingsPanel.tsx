@@ -1,5 +1,6 @@
 import type { AutoScrollBehavior, MessageFontSize } from "../../../schemas";
 import { MESSAGE_FONT_SIZE_VALUES } from "../../api";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   Badge,
   Card,
@@ -71,12 +72,12 @@ const AUTOSCROLL_OPTIONS: Array<{
 ];
 
 export interface ChatSettingsPanelProps {
-  choicesEnabled: boolean;
-  setChoicesEnabled: (enabled: boolean) => void;
-  showDebug: boolean;
-  setShowDebug: (show: boolean) => void;
-  showContextUsage: boolean;
-  setShowContextUsage: (show: boolean) => void;
+  choicesEnabled?: boolean;
+  setChoicesEnabled?: (enabled: boolean) => void;
+  showDebug?: boolean;
+  setShowDebug?: (show: boolean) => void;
+  showContextUsage?: boolean;
+  setShowContextUsage?: (show: boolean) => void;
   showGenerationTime?: boolean;
   setShowGenerationTime?: (show: boolean) => void;
   showMessageTimestamps?: boolean;
@@ -97,32 +98,61 @@ export interface ChatSettingsPanelProps {
   setMessageFontSize?: (size: MessageFontSize) => void;
 }
 
-export function ChatSettingsPanel({
-  choicesEnabled,
-  setChoicesEnabled,
-  showDebug,
-  setShowDebug,
-  showContextUsage,
-  setShowContextUsage,
-  showGenerationTime = true,
-  setShowGenerationTime,
-  showMessageTimestamps = true,
-  setShowMessageTimestamps,
-  showModelName = true,
-  setShowModelName,
-  showMessageNumbers = true,
-  setShowMessageNumbers,
-  imagePromptPreview = true,
-  setImagePromptPreview,
-  autoImageAfterTurn = false,
-  setAutoImageAfterTurn,
-  alwaysDiscardOldImage = false,
-  setAlwaysDiscardOldImage,
-  autoScrollBehavior = "start",
-  setAutoScrollBehavior,
-  messageFontSize = "standard",
-  setMessageFontSize,
-}: ChatSettingsPanelProps) {
+export function ChatSettingsPanel(props: ChatSettingsPanelProps) {
+  const storeChat = usePreferencesStore((s) => s.chat);
+  const setChatPreference = usePreferencesStore((s) => s.setChatPreference);
+
+  const choicesEnabled = props.choicesEnabled ?? storeChat.choicesEnabled;
+  const setChoicesEnabled =
+    props.setChoicesEnabled ?? ((v) => setChatPreference("choicesEnabled", v));
+  const showDebug = props.showDebug ?? storeChat.showDebug;
+  const setShowDebug =
+    props.setShowDebug ?? ((v) => setChatPreference("showDebug", v));
+  const showContextUsage = props.showContextUsage ?? storeChat.showContextUsage;
+  const setShowContextUsage =
+    props.setShowContextUsage ??
+    ((v) => setChatPreference("showContextUsage", v));
+  const showGenerationTime =
+    props.showGenerationTime ?? storeChat.showGenerationTime;
+  const setShowGenerationTime =
+    props.setShowGenerationTime ??
+    ((v) => setChatPreference("showGenerationTime", v));
+  const showMessageTimestamps =
+    props.showMessageTimestamps ?? storeChat.showMessageTimestamps;
+  const setShowMessageTimestamps =
+    props.setShowMessageTimestamps ??
+    ((v) => setChatPreference("showMessageTimestamps", v));
+  const showModelName = props.showModelName ?? storeChat.showModelName;
+  const setShowModelName =
+    props.setShowModelName ?? ((v) => setChatPreference("showModelName", v));
+  const showMessageNumbers =
+    props.showMessageNumbers ?? storeChat.showMessageNumbers;
+  const setShowMessageNumbers =
+    props.setShowMessageNumbers ??
+    ((v) => setChatPreference("showMessageNumbers", v));
+  const imagePromptPreview =
+    props.imagePromptPreview ?? storeChat.imagePromptPreview;
+  const setImagePromptPreview =
+    props.setImagePromptPreview ??
+    ((v) => setChatPreference("imagePromptPreview", v));
+  const autoImageAfterTurn =
+    props.autoImageAfterTurn ?? storeChat.autoImageAfterTurn;
+  const setAutoImageAfterTurn =
+    props.setAutoImageAfterTurn ??
+    ((v) => setChatPreference("autoImageAfterTurn", v));
+  const alwaysDiscardOldImage =
+    props.alwaysDiscardOldImage ?? storeChat.alwaysDiscardOldImage;
+  const setAlwaysDiscardOldImage =
+    props.setAlwaysDiscardOldImage ??
+    ((v) => setChatPreference("alwaysDiscardOldImage", v));
+  const autoScrollBehavior =
+    props.autoScrollBehavior ?? storeChat.autoScrollBehavior;
+  const setAutoScrollBehavior =
+    props.setAutoScrollBehavior ??
+    ((v) => setChatPreference("autoScrollBehavior", v));
+  const messageFontSize = props.messageFontSize ?? storeChat.messageFontSize;
+  const setMessageFontSize =
+    props.setMessageFontSize ?? ((v) => setChatPreference("messageFontSize", v));
   return (
     <Stack direction="column" align="stretch" gap="md">
       <Stack direction="column" align="stretch" gap="2xs">

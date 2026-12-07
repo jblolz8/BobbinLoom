@@ -765,10 +765,27 @@ export function avatarBadgeRadius(shape: AvatarShape): string {
   return shape === "circle" ? "50%" : shape === "square" ? "2px" : "8px";
 }
 
+import {
+  WORKSPACE_WIDTH_DEFAULT,
+  WORKSPACE_WIDTH_MAX,
+  WORKSPACE_WIDTH_MIN,
+} from "../schemas/workspaceWidthDefaults";
+
+export {
+  WORKSPACE_WIDTH_DEFAULT,
+  WORKSPACE_WIDTH_MAX,
+  WORKSPACE_WIDTH_MIN,
+};
+
 /** Clamps a workspace width percentage to the valid [50, 100] range (defaulting to 80%). */
 export function clampWorkspaceWidthPercent(value?: number | null): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return 80;
-  return Math.min(100, Math.max(50, Math.round(value)));
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return WORKSPACE_WIDTH_DEFAULT;
+  }
+  return Math.min(
+    WORKSPACE_WIDTH_MAX,
+    Math.max(WORKSPACE_WIDTH_MIN, Math.round(value)),
+  );
 }
 
 /**

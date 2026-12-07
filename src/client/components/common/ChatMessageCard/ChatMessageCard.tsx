@@ -10,7 +10,7 @@ import {
   type TokenUsage,
 } from "../../../api";
 import { formatDuration, imageCaption } from "../../../engine/displayFormat";
-import type { FailedResponseNotice } from "../../../hooks/usePlaythrough";
+import type { FailedResponseNotice } from "../../../stores/playthroughTypes";
 import {
   Accordion,
   Badge,

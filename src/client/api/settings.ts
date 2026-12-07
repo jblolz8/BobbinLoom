@@ -42,24 +42,45 @@ export function getViewPreferences(): Promise<ViewPreferences> {
   ).then((result) => result.preferences ?? {});
 }
 
+const viewPreferencesListeners = new Set<(patch: ViewPreferences) => void>();
+const tagTaxonomyListeners = new Set<(config: TagTaxonomyConfig) => void>();
+const themeAppliedListeners = new Set<() => void>();
+
+/** Subscribe to client-side `updateViewPreferences` patches without window events. */
+export function onViewPreferencesUpdated(
+  listener: (patch: ViewPreferences) => void,
+): () => void {
+  viewPreferencesListeners.add(listener);
+  return () => {
+    viewPreferencesListeners.delete(listener);
+  };
+}
+
+/** Subscribe to saved tag taxonomy updates without window events. */
+export function onTagTaxonomyUpdated(
+  listener: (config: TagTaxonomyConfig) => void,
+): () => void {
+  tagTaxonomyListeners.add(listener);
+  return () => {
+    tagTaxonomyListeners.delete(listener);
+  };
+}
+
+/** Subscribe to live `applyTheme` updates (including OS color-scheme changes). */
+export function onThemeApplied(listener: () => void): () => void {
+  themeAppliedListeners.add(listener);
+  return () => {
+    themeAppliedListeners.delete(listener);
+  };
+}
+
 /** Merge a partial preferences patch server-side. Callers set their own state optimistically first,
  *  the way the appearance panel does. */
 export function updateViewPreferences(
   patch: ViewPreferences,
 ): Promise<ViewPreferences> {
-  if (typeof window !== "undefined" && patch.library) {
-    window.dispatchEvent(
-      new CustomEvent("bobbinloom:library-prefs-updated", {
-        detail: patch.library,
-      }),
-    );
-  }
-  if (typeof window !== "undefined" && patch.storage) {
-    window.dispatchEvent(
-      new CustomEvent("bobbinloom:storage-prefs-updated", {
-        detail: patch.storage,
-      }),
-    );
+  for (const listener of viewPreferencesListeners) {
+    listener(patch);
   }
   return request<{ preferences: ViewPreferences }>(
     "/api/settings/preferences",
@@ -425,8 +446,6 @@ export interface AppearanceSettings {
   paneSwipeEnabled: boolean;
 }
 
-export const TAG_TAXONOMY_UPDATED_EVENT = "bobbinloom:tag-taxonomy-updated";
-
 export function getTagTaxonomy(): Promise<{ tagTaxonomy: TagTaxonomyConfig }> {
   return request<{ tagTaxonomy: TagTaxonomyConfig }>(
     "/api/settings/tag-taxonomy",
@@ -443,12 +462,8 @@ export async function updateTagTaxonomy(
       body: JSON.stringify(config),
     },
   );
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<TagTaxonomyConfig>(TAG_TAXONOMY_UPDATED_EVENT, {
-        detail: res.tagTaxonomy,
-      }),
-    );
+  for (const listener of tagTaxonomyListeners) {
+    listener(res.tagTaxonomy);
   }
   return res;
 }
@@ -600,8 +615,6 @@ export function applyMessageFontSize(size: MessageFontSize) {
 /** Applies CSS variables, data-theme attribute, and custom colors globally. The tokens come from the
  *  shared compiler (`src/engine/theme.ts`), which the server also uses to paint the first frame — the two
  *  must agree leaf for leaf, or a reload would visibly correct itself. */
-export const THEME_UPDATED_EVENT = "bobbinloom:theme-updated";
-
 type AppliedThemeSettings = {
   themeMode?: ThemeMode;
   themePreset?: string;
@@ -721,8 +734,8 @@ export function applyTheme(settings: AppliedThemeSettings) {
   }
 
   updateFavicon(activeAccent, effectiveMode === "light");
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(THEME_UPDATED_EVENT));
+  for (const listener of themeAppliedListeners) {
+    listener();
   }
 }
 

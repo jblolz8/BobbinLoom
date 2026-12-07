@@ -1,0 +1,3 @@
+export const WORKSPACE_WIDTH_MIN = 50;
+export const WORKSPACE_WIDTH_MAX = 100;
+export const WORKSPACE_WIDTH_DEFAULT = 80;

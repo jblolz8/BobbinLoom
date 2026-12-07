@@ -13,6 +13,7 @@ import {
   getPromptConfig,
   listProviderConnections,
   previewCharacterPortraitPrompt,
+  resolveActiveImageConnection,
   setOrUploadCharacterPortrait,
   type ImagePromptPreview,
 } from "../../../../api";
@@ -112,11 +113,7 @@ export function CharacterPortraitModal({
     void listProviderConnections()
       .then((reg) => {
         if (cancelled) return;
-        const imageConns = reg.connections.filter((c) => c.kind === "image");
-        const active =
-          imageConns.find((c) => c.id === reg.activeImageProviderId) ??
-          imageConns[0] ??
-          null;
+        const active = resolveActiveImageConnection(reg);
         setImageConnection(
           active
             ? {

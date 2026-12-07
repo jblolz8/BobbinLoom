@@ -5,13 +5,13 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CHARACTER_FORMAT } from "../src/engine/characterFormat";
 import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../src/engine/imageDefaults";
+import { tryImportNativePromptPreset } from "../src/engine/nativePromptPresetImport";
 import {
   buildExportablePromptPreset,
   modulesEqual,
   normalizePresetForEditor,
   normalizePromptConfigForEditor,
   promptConfigDiffers,
-  tryImportNativePromptPreset,
 } from "../src/engine/promptEditorState";
 import type {
   PromptConfig,

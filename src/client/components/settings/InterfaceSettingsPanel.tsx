@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { AvatarShape, CoverAspect } from "../../../schemas";
 import {
   WORKSPACE_WIDTH_DEFAULT,
   WORKSPACE_WIDTH_MAX,
   WORKSPACE_WIDTH_MIN,
-  type AvatarShape,
-  type CoverAspect,
-} from "../../../schemas";
-import { clampWorkspaceWidthPercent } from "../../../engine/theme";
+  clampWorkspaceWidthPercent,
+} from "../../../engine/theme";
 import {
   LIBRARY_PREFERENCE_DEFAULTS,
   applyAvatarShapeTheme,

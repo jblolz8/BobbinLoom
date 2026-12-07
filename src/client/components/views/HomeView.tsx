@@ -1,24 +1,51 @@
-import { useState } from "react";
-import type { Playthrough } from "../../../schemas";
+import { lazy, Suspense, useState } from "react";
 import type { TaxonomyScope } from "../../../engine/tagTaxonomy";
-import { getPlaythrough, type Persona, type SettingsTab } from "../../api";
-import { PageShell, StatusMessage } from "../base";
+import type { Persona, SettingsTab } from "../../api";
+import type { HomeTab } from "../../engine/urlSync";
+import { PageShell, StatusMessage, Text } from "../base";
+import { ErrorBoundary } from "../common/ErrorBoundary/ErrorBoundary";
 import { PlaythroughLibrary } from "../library/PlaythroughLibrary";
-import { CharacterLibrary } from "../library/CharacterLibrary";
-import { LorebookLibrary } from "../library/LorebookLibrary";
-import { PersonaLibrary } from "../library/PersonaLibrary";
-import { DocsView } from "./DocsView";
 
-export type HomeTab =
-  | "playthroughs"
-  | "characters"
-  | "lorebooks"
-  | "personas"
-  | "docs";
+export type { HomeTab };
+
+const CharacterLibrary = lazy(() =>
+  import("../library/CharacterLibrary").then((m) => ({
+    default: m.CharacterLibrary,
+  })),
+);
+const LorebookLibrary = lazy(() =>
+  import("../library/LorebookLibrary").then((m) => ({
+    default: m.LorebookLibrary,
+  })),
+);
+const PersonaLibrary = lazy(() =>
+  import("../library/PersonaLibrary").then((m) => ({
+    default: m.PersonaLibrary,
+  })),
+);
+const DocsView = lazy(() =>
+  import("./DocsView").then((m) => ({
+    default: m.DocsView,
+  })),
+);
+
+function SectionLoadingFallback({ label }: { label: string }) {
+  return (
+    <PageShell.Section>
+      <div style={{ padding: "32px 16px", textAlign: "center" }}>
+        <Text as="p" size="sm" tone="secondary">
+          Loading {label}…
+        </Text>
+      </div>
+    </PageShell.Section>
+  );
+}
 
 export type HomeViewProps = {
   activeTab: HomeTab;
-  onOpenPlaythrough: (playthrough: Playthrough) => void;
+  externalError?: string | null;
+  onDismissExternalError?: () => void;
+  onOpenPlaythrough: (playthroughId: string) => void | Promise<void>;
   onNewPlaythrough: () => void;
   onOpenSettings: (
     tab?: SettingsTab,
@@ -29,72 +56,86 @@ export type HomeViewProps = {
 
 export function HomeView({
   activeTab,
+  externalError,
+  onDismissExternalError,
   onOpenPlaythrough,
   onNewPlaythrough,
   onOpenSettings,
   onPersonasChanged,
 }: HomeViewProps) {
   const [error, setError] = useState<string | null>(null);
-
-  // Opening a card installs the live playthrough, so the full document is read here: the list
-  // only carries the projection. The shelf itself owns everything else about the list — the
-  // read, the view modes, the search and the pager — because the play view mounts the same
-  // component as a dialog.
-  async function openPlaythrough(id: string) {
-    try {
-      onOpenPlaythrough(await getPlaythrough(id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
+  const bannerError = error ?? externalError ?? null;
 
   return (
     <PageShell>
-      {error ? (
-        <StatusMessage variant="banner" tone="err">
-          {error}
+      {bannerError ? (
+        <StatusMessage
+          variant="banner"
+          tone="err"
+          onDismiss={() => {
+            setError(null);
+            onDismissExternalError?.();
+          }}
+        >
+          {bannerError}
         </StatusMessage>
       ) : null}
 
-      {activeTab === "characters" ? (
-        <PageShell.Section>
-          <CharacterLibrary
-            variant="page"
-            onOpenTagSettings={() =>
-              onOpenSettings("tags", { taxonomyScope: "character" })
-            }
-          />
-        </PageShell.Section>
-      ) : activeTab === "lorebooks" ? (
-        <PageShell.Section>
-          <LorebookLibrary variant="page" />
-        </PageShell.Section>
-      ) : activeTab === "docs" ? (
-        <PageShell.Section>
-          <DocsView variant="page" />
-        </PageShell.Section>
-      ) : activeTab === "personas" ? (
-        <PageShell.Section>
-          <PersonaLibrary
-            variant="page"
-            onPersonasChanged={onPersonasChanged}
-          />
-        </PageShell.Section>
-      ) : (
-        <PageShell.Section>
-          <PlaythroughLibrary
-            variant="page"
-            onOpen={(id) => {
-              void openPlaythrough(id);
-            }}
-            onNewPlaythrough={onNewPlaythrough}
-            onOpenTagSettings={() =>
-              onOpenSettings("tags", { taxonomyScope: "playthrough" })
-            }
-            onError={setError}
-          />
-        </PageShell.Section>
-      )}
+      <ErrorBoundary
+        resetKeys={[activeTab]}
+        fallbackTitle="This section ran into a display error"
+        showReload
+      >
+        {activeTab === "characters" ? (
+          <Suspense fallback={<SectionLoadingFallback label="Characters" />}>
+            <PageShell.Section>
+              <CharacterLibrary
+                variant="page"
+                onOpenTagSettings={() =>
+                  onOpenSettings("tags", { taxonomyScope: "character" })
+                }
+              />
+            </PageShell.Section>
+          </Suspense>
+        ) : activeTab === "lorebooks" ? (
+          <Suspense fallback={<SectionLoadingFallback label="Lorebooks" />}>
+            <PageShell.Section>
+              <LorebookLibrary variant="page" />
+            </PageShell.Section>
+          </Suspense>
+        ) : activeTab === "docs" ? (
+          <Suspense fallback={<SectionLoadingFallback label="Documentation" />}>
+            <PageShell.Section>
+              <DocsView variant="page" />
+            </PageShell.Section>
+          </Suspense>
+        ) : activeTab === "personas" ? (
+          <Suspense fallback={<SectionLoadingFallback label="Personas" />}>
+            <PageShell.Section>
+              <PersonaLibrary
+                variant="page"
+                onPersonasChanged={onPersonasChanged}
+              />
+            </PageShell.Section>
+          </Suspense>
+        ) : (
+          <PageShell.Section>
+            <PlaythroughLibrary
+              variant="page"
+              onOpen={(id) => {
+                setError(null);
+                onDismissExternalError?.();
+                void onOpenPlaythrough(id);
+              }}
+              onNewPlaythrough={onNewPlaythrough}
+              onOpenTagSettings={() =>
+                onOpenSettings("tags", { taxonomyScope: "playthrough" })
+              }
+              onError={setError}
+            />
+          </PageShell.Section>
+        )}
+      </ErrorBoundary>
     </PageShell>
   );
 }

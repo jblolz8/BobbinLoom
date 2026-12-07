@@ -11,6 +11,11 @@ import {
   PromptEntryRoleSchema,
   RegexScriptSchema,
 } from "./common";
+import {
+  WORKSPACE_WIDTH_DEFAULT,
+  WORKSPACE_WIDTH_MAX,
+  WORKSPACE_WIDTH_MIN,
+} from "./workspaceWidthDefaults";
 
 export const ProviderKindSchema = z.enum(["text", "image"]);
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
@@ -179,9 +184,11 @@ export const CoverAspectSchema = z.enum(["portrait", "square", "landscape"]);
 export type CoverAspect = z.infer<typeof CoverAspectSchema>;
 export type AvatarShape = z.infer<typeof AvatarShapeSchema>;
 
-export const WORKSPACE_WIDTH_MIN = 50;
-export const WORKSPACE_WIDTH_MAX = 100;
-export const WORKSPACE_WIDTH_DEFAULT = 80;
+export {
+  WORKSPACE_WIDTH_DEFAULT,
+  WORKSPACE_WIDTH_MAX,
+  WORKSPACE_WIDTH_MIN,
+};
 export const WorkspaceWidthPercentSchema = z
   .number()
   .int()

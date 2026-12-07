@@ -32,6 +32,7 @@ import {
   updateViewPreferences,
 } from "../../api";
 import type { Preset, ResolvedLibraryPreferences } from "../../api";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { resolveCharacterFormat } from "../../../engine/characterFormat";
 import {
   buildCharacterFamilyTree,
@@ -432,39 +433,31 @@ function CharacterLibraryInner({
     };
   }, []);
 
+  const libraryPrefsRevision = usePreferencesStore(
+    (s) => s.libraryPrefsRevision,
+  );
+  const lastLibraryPatch = usePreferencesStore((s) => s.lastLibraryPatch);
+
   useEffect(() => {
-    function handlePrefsUpdated(event: Event) {
-      const detail = (
-        event as CustomEvent<NonNullable<ViewPreferences["library"]>>
-      ).detail;
-      if (!detail) return;
-      if (typeof detail.characterShowFullTitle === "boolean") {
-        setCharacterShowFullTitle(detail.characterShowFullTitle);
-      }
-      if (typeof detail.characterShowFullComments === "boolean") {
-        setCharacterShowFullComments(detail.characterShowFullComments);
-      }
-      if (typeof detail.characterShowAllTags === "boolean") {
-        setCharacterShowAllTags(detail.characterShowAllTags);
-      }
-      if (typeof detail.characterConvertImmediately === "boolean") {
-        setCharacterConvertImmediatelyState(detail.characterConvertImmediately);
-      }
-      if (typeof detail.characterConvertProviderId === "string") {
-        setConvertProviderIdState(detail.characterConvertProviderId);
-      }
+    if (libraryPrefsRevision === 0 || !lastLibraryPatch) return;
+    if (typeof lastLibraryPatch.characterShowFullTitle === "boolean") {
+      setCharacterShowFullTitle(lastLibraryPatch.characterShowFullTitle);
     }
-    window.addEventListener(
-      "bobbinloom:library-prefs-updated",
-      handlePrefsUpdated,
-    );
-    return () => {
-      window.removeEventListener(
-        "bobbinloom:library-prefs-updated",
-        handlePrefsUpdated,
+    if (typeof lastLibraryPatch.characterShowFullComments === "boolean") {
+      setCharacterShowFullComments(lastLibraryPatch.characterShowFullComments);
+    }
+    if (typeof lastLibraryPatch.characterShowAllTags === "boolean") {
+      setCharacterShowAllTags(lastLibraryPatch.characterShowAllTags);
+    }
+    if (typeof lastLibraryPatch.characterConvertImmediately === "boolean") {
+      setCharacterConvertImmediatelyState(
+        lastLibraryPatch.characterConvertImmediately,
       );
-    };
-  }, []);
+    }
+    if (typeof lastLibraryPatch.characterConvertProviderId === "string") {
+      setConvertProviderIdState(lastLibraryPatch.characterConvertProviderId);
+    }
+  }, [libraryPrefsRevision, lastLibraryPatch]);
 
   // ── Deletion Confirmation Modal State ──
   const [deleteTarget, setDeleteTarget] = useState<{

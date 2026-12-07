@@ -41,6 +41,7 @@ import {
   type SortSelectOption,
 } from "../base";
 import { usePagination } from "../../hooks/usePagination";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { ConfirmModal } from "../common";
 import { PersonaEditor } from "./editor";
 
@@ -229,24 +230,20 @@ function PersonaLibraryInner({
         /* falls back to default preferences */
       });
 
-    const onStoragePrefsUpdated = (e: Event) => {
-      const detail = (e as CustomEvent<{ exportFormat?: ExportFormat }>).detail;
-      if (detail?.exportFormat) {
-        setExportFormat(detail.exportFormat);
-      }
-    };
-    window.addEventListener(
-      "bobbinloom:storage-prefs-updated",
-      onStoragePrefsUpdated,
-    );
     return () => {
       cancelled = true;
-      window.removeEventListener(
-        "bobbinloom:storage-prefs-updated",
-        onStoragePrefsUpdated,
-      );
     };
   }, []);
+
+  const storagePrefsRevision = usePreferencesStore(
+    (s) => s.storagePrefsRevision,
+  );
+  const lastStoragePatch = usePreferencesStore((s) => s.lastStoragePatch);
+
+  useEffect(() => {
+    if (storagePrefsRevision === 0 || !lastStoragePatch?.exportFormat) return;
+    setExportFormat(lastStoragePatch.exportFormat);
+  }, [storagePrefsRevision, lastStoragePatch]);
 
   function startCreatePersona() {
     setEditingPersona(null);

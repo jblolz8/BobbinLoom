@@ -8,6 +8,7 @@ import {
   updateMemoryEvent,
   type ProviderRegistry,
 } from "../../../../api";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   computeVectorCoverage,
   filterChapterEventGroups,
@@ -117,24 +118,21 @@ export function JournalEventLogCard({
     text: string;
   } | null>(null);
 
+  const providersRevision = usePreferencesStore((s) => s.providersRevision);
+
   useEffect(() => {
     let active = true;
-    const loadRegistry = () => {
-      listProviderConnections()
-        .then((reg) => {
-          if (active) setProviderRegistry(reg);
-        })
-        .catch(() => {
-          if (active) setProviderRegistry(null);
-        });
-    };
-    loadRegistry();
-    window.addEventListener("bobbinloom:providers-updated", loadRegistry);
+    listProviderConnections()
+      .then((reg) => {
+        if (active) setProviderRegistry(reg);
+      })
+      .catch(() => {
+        if (active) setProviderRegistry(null);
+      });
     return () => {
       active = false;
-      window.removeEventListener("bobbinloom:providers-updated", loadRegistry);
     };
-  }, [playthrough.id]);
+  }, [playthrough.id, providersRevision]);
 
   // Reset inline forms when switching playthroughs.
   useEffect(() => {
