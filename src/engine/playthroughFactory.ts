@@ -131,7 +131,7 @@ export function createInitialPlaythrough(
     messages: [],
     snapshots: {},
     lorebookIds: [],
-    itemCatalog: ITEMS,
+    itemCatalog: clone(ITEMS),
     chapters: [],
     storyMetaSummaries: [],
     currentChapterStartedAtTurn: 1,

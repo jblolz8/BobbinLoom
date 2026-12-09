@@ -1,12 +1,32 @@
 # Known Bugs
 
-**Next ID:** BUG-100
+**Next ID:** BUG-105
 
 ## Open
 
-_(None currently tracked — all Phase 5.6, Phase 6C, Phase 6D, Phase 7, and Phase 8A bugs `BUG-059`–`BUG-099` are resolved.)_
+_(None currently tracked — all Phase 5.6, Phase 6C, Phase 6D, Phase 7, Phase 8A, and Phase 8B bugs `BUG-059`–`BUG-104` are resolved.)_
 
 ## Resolved
+
+### BUG-104 — `StorySearchBar` Labeled Visible `role: "system"` Search Hits as `"Narrator"` Instead of `"System"` (Resolved in Phase 8B)
+- **Location:** `src/client/components/views/PlayView/StorySearchBar.tsx`, `src/engine/storyExport.ts`
+- **Resolution:** Exported `speakerLabel` from `src/engine/storyExport.ts` and reused it in `StorySearchBar.tsx` so user, assistant, and system search hits display consistent speaker badges (`<playerName>`, `Narrator`, `System`).
+
+### BUG-103 — `isStructurallyEqual` Was Asymmetric for `undefined` vs `null` Object Properties in `didPromptContextChange` (Resolved in Phase 8B)
+- **Location:** `src/client/stores/playthroughLifecycleActions.ts`
+- **Resolution:** Tightened null/undefined handling in `isStructurallyEqual` to strict `a === b` whenever either side is `null` or `undefined`, making structural prompt-context comparison strictly symmetric while still ignoring omitted/`undefined` optional keys and non-prompt `embedding`/`embeddingModel`/`images` fields.
+
+### BUG-102 — Whitespace-Only Chapter `fullSummary` Suppressed `shortDescription` Fallback in Story Export (Resolved in Phase 8B)
+- **Location:** `src/engine/storyExport.ts`
+- **Resolution:** Changed chapter summary resolution in `groupStoryMessages` to `ch.fullSummary?.trim() || ch.shortDescription?.trim() || undefined` so whitespace-only `fullSummary` falls back cleanly to `shortDescription` in both `.md` and `.txt` exports.
+
+### BUG-101 — `retryAssistantTurn` Omitted `hasConcurrentGameplayStateConflict`, Allowing Mid-Retry Inventory/Player/Cast Edits to Be Overwritten (Resolved in Phase 8B)
+- **Location:** `src/server/turnActions.ts`
+- **Resolution:** Added `hasConcurrentGameplayStateConflict(onDisk, playthrough)` to `retryAssistantTurn`'s locked commit guard so concurrent inventory, player, world-state, or cast edits return `409 Conflict` instead of being clobbered on commit.
+
+### BUG-100 — Concurrent `world-state-action` Edits Were Silently Overwritten by In-Flight `POST /api/turn` / `/api/turn/stream` Commits (Resolved in Phase 8B)
+- **Location:** `src/server/turnActions.ts`, `src/server/routes/turns.ts`
+- **Resolution:** Included `worldState` in `hasConcurrentGameplayStateConflict(onDisk, baseline)` so concurrent world-state mutations during an in-flight turn or retry return `409 Conflict` cleanly instead of being overwritten by stale baseline state.
 
 ### BUG-099 — `migratePlaythrough` v1 → v2 Threw Uncaught `TypeError` on Corrupt `worldState` or `null` `characters` (Resolved in Phase 8A)
 - **Location:** `src/server/dataMigrations.ts`

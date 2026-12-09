@@ -34,9 +34,11 @@ you or the scenario wrote.
 | Inventory | What you're carrying, with quantities |
 
 While your conditions, clothing, and inventory naturally evolve as the story moves through model
-patches, the Player tab also provides direct interactive control: you can add new conditions
-or flags via the **+ Add** buttons, click any condition or flag to edit it in place, or tap the **×**
-button to remove it immediately.
+patches, the Player tab also provides direct interactive control mid-story:
+
+- **Edit Profile**: Click **Edit Profile** to update your `name`, `description`, `bodyType`, `appearance`, and structured `clothing` slots mid-story (`PUT /api/playthroughs/:id/player`) without modifying the source persona in your library.
+- **Conditions & Flags**: Add new conditions or flags via the **+ Add** buttons, click any condition or flag to edit it in place, or tap the **×** button to remove it immediately.
+- **Inventory Controls**: Use **+ Add Item** to add new items, inline **`-`** / **`+`** buttons to adjust stackable quantities, **Edit** to update an item's name, type, description, stackability, or quantity, and **Remove** to drop it (`POST /api/playthroughs/:id/inventory-action`). Mid-story player and inventory edits never rewrite historical turn snapshots.
 
 ## Personas
 

@@ -6,6 +6,7 @@ import type {
   Playthrough,
 } from "../../../../../schemas";
 import {
+  addCharacterFromLibrary,
   buildImageUrl,
   editCharacter,
   generateCharacterPortrait,
@@ -17,6 +18,13 @@ import {
   revertCharacterToSimple,
   saveCharacterToLibrary,
 } from "../../../../api";
+import {
+  isTemplateLibraryStale,
+  partitionCast,
+} from "../../../../engine/castSelectors";
+import { playthroughStore } from "../../../../stores/playthroughStore";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
+import { AddFromLibraryModal } from "./AddFromLibraryModal";
 import {
   listProviderConnections,
   setCharacterTextProvider,
@@ -63,6 +71,7 @@ type SaveFeedback = { ok: boolean; text: string };
 
 export type CharsTabProps = {
   playthrough: Playthrough;
+  isBusy?: boolean;
   onPlaythroughChange: (
     p: Playthrough | ((prev: Playthrough) => Playthrough),
   ) => void;
@@ -74,10 +83,15 @@ export type CastViewMode = "portrait" | "compact";
 
 export function CharsTab({
   playthrough,
+  isBusy = false,
   onPlaythroughChange,
   onOpenLibrary,
   imagePromptPreview = true,
 }: CharsTabProps) {
+  const charactersRevision = usePreferencesStore((s) => s.charactersRevision);
+  const [addLibraryOpen, setAddLibraryOpen] = useState(false);
+  const [addingFromLibrary, setAddingFromLibrary] = useState(false);
+  const [addLibraryError, setAddLibraryError] = useState<string | null>(null);
   const [library, setLibrary] = useState<CharacterTemplate[]>([]);
   const [saveFeedback, setSaveFeedback] = useState<
     Record<string, SaveFeedback>
@@ -206,12 +220,39 @@ export function CharsTab({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     listCharacters()
-      .then(setLibrary)
+      .then((list) => {
+        if (!cancelled) setLibrary(list);
+      })
       .catch(() => {
         /* library membership is cosmetic */
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [charactersRevision]);
+
+  async function handleAddFromLibrary(templateId: string, inScene: boolean) {
+    if (isBusy) return;
+    setAddingFromLibrary(true);
+    setAddLibraryError(null);
+    try {
+      const updated = await playthroughStore
+        .getState()
+        .runExternalAction(() =>
+          addCharacterFromLibrary(playthrough.id, templateId, inScene),
+        );
+      onPlaythroughChange(updated);
+      setAddLibraryOpen(false);
+    } catch (err) {
+      setAddLibraryError(
+        err instanceof Error ? err.message : "Failed to add character",
+      );
+    } finally {
+      setAddingFromLibrary(false);
+    }
+  }
 
   async function handleSave(
     characterId: string,
@@ -651,12 +692,13 @@ export function CharsTab({
   }
 
   async function handleEditSave(payload: CharacterEditPayload) {
-    if (!editingChar) return;
-    const updated = await editCharacter(
-      playthrough.id,
-      editingChar.id,
-      payload,
-    );
+    if (!editingChar || isBusy) return;
+    const targetCharId = editingChar.id;
+    const updated = await playthroughStore
+      .getState()
+      .runExternalAction(() =>
+        editCharacter(playthrough.id, targetCharId, payload),
+      );
     onPlaythroughChange(updated);
   }
 
@@ -675,9 +717,9 @@ export function CharsTab({
     return { version: result.template.version, created: result.created };
   }
 
-  const activeCharIds = useMemo(
-    () => new Set(playthrough.activeCharacters ?? []),
-    [playthrough.activeCharacters],
+  const { inScene: inSceneCast, offScreen: offScreenCast } = useMemo(
+    () => partitionCast(playthrough.characters, playthrough.activeCharacters),
+    [playthrough.characters, playthrough.activeCharacters],
   );
 
   const filterFn = (c: CharacterInstance) => {
@@ -692,33 +734,35 @@ export function CharsTab({
   };
 
   const activeCharacters = useMemo(() => {
-    return playthrough.characters
-      .filter((c) => activeCharIds.has(c.id))
-      .filter(filterFn);
-  }, [playthrough.characters, activeCharIds, charSearch]);
+    return inSceneCast.filter(filterFn);
+  }, [inSceneCast, charSearch]);
 
   const inactiveCharacters = useMemo(() => {
-    return playthrough.characters
-      .filter((c) => !activeCharIds.has(c.id))
-      .filter(filterFn);
-  }, [playthrough.characters, activeCharIds, charSearch]);
+    return offScreenCast.filter(filterFn);
+  }, [offScreenCast, charSearch]);
 
   async function handleRemoveCharCondition(
     char: CharacterInstance,
     index: number,
   ) {
+    if (isBusy) return;
     const updatedConditions = char.conditions.filter((_, i) => i !== index);
-    const updated = await editCharacter(playthrough.id, char.id, {
-      conditions: updatedConditions,
-    });
+    const updated = await playthroughStore.getState().runExternalAction(() =>
+      editCharacter(playthrough.id, char.id, {
+        conditions: updatedConditions,
+      }),
+    );
     onPlaythroughChange(updated);
   }
 
   async function handleRemoveCharFlag(char: CharacterInstance, index: number) {
+    if (isBusy) return;
     const updatedFlags = char.flags.filter((_, i) => i !== index);
-    const updated = await editCharacter(playthrough.id, char.id, {
-      flags: updatedFlags,
-    });
+    const updated = await playthroughStore.getState().runExternalAction(() =>
+      editCharacter(playthrough.id, char.id, {
+        flags: updatedFlags,
+      }),
+    );
     onPlaythroughChange(updated);
   }
 
@@ -726,9 +770,12 @@ export function CharsTab({
     character: CharacterInstance,
     currentPresent: boolean,
   ) {
-    const updated = await editCharacter(playthrough.id, character.id, {
-      inScene: !currentPresent,
-    });
+    if (isBusy) return;
+    const updated = await playthroughStore.getState().runExternalAction(() =>
+      editCharacter(playthrough.id, character.id, {
+        inScene: !currentPresent,
+      }),
+    );
     onPlaythroughChange(updated);
   }
 
@@ -737,21 +784,12 @@ export function CharsTab({
       const localTpl = playthrough.characterTemplates.find(
         (t) => t.id === character.templateId,
       );
-      const libTpl = library.find((t) => t.id === character.templateId);
       const isCcv2 = localTpl?.format === "ccv2";
-      const libraryStale =
-        !!localTpl &&
-        !!libTpl &&
-        JSON.stringify({
-          content: localTpl.content,
-          summary: localTpl.summary,
-          startingClothing: localTpl.startingClothing,
-        }) !==
-          JSON.stringify({
-            content: libTpl.content,
-            summary: libTpl.summary,
-            startingClothing: libTpl.startingClothing,
-          });
+      const libraryStale = isTemplateLibraryStale(
+        character,
+        playthrough.characterTemplates,
+        library,
+      );
       const isInLib = library.some((t) => t.id === character.templateId);
       return (
         <CharacterCard
@@ -775,7 +813,9 @@ export function CharsTab({
             }
             void handleSave(character.id, mode);
           }}
-          onEdit={() => setEditingChar(character)}
+          onEdit={() => {
+            if (!isBusy) setEditingChar(character);
+          }}
           onOpenPortraitModal={() => setPortraitModalChar(character)}
           isGeneratingPortrait={Boolean(generatingPortraitIds[character.id])}
           onGeneratePortrait={() =>
@@ -785,17 +825,26 @@ export function CharsTab({
             handleCancelQuickPortrait(character.id)
           }
           canRevertToSimple={
+            !isBusy &&
             character.fleshedOutAtTurn !== undefined &&
             character.fleshedOutAtTurn === playthrough.turn
           }
           isRevertingToSimple={revertingId === character.id}
           onRevertToSimple={() => void handleRevertToSimple(character.id)}
-          onTogglePresence={() => void handleTogglePresence(character, inScene)}
-          onOpenLibrary={onOpenLibrary}
-          onRemoveCondition={(i) =>
-            void handleRemoveCharCondition(character, i)
+          onTogglePresence={
+            isBusy
+              ? undefined
+              : () => void handleTogglePresence(character, inScene)
           }
-          onRemoveFlag={(i) => void handleRemoveCharFlag(character, i)}
+          onOpenLibrary={onOpenLibrary}
+          onRemoveCondition={
+            isBusy
+              ? undefined
+              : (i) => void handleRemoveCharCondition(character, i)
+          }
+          onRemoveFlag={
+            isBusy ? undefined : (i) => void handleRemoveCharFlag(character, i)
+          }
         />
       );
     }
@@ -807,12 +856,24 @@ export function CharsTab({
         present={inScene}
         viewMode={castViewMode}
         isFleshingOut={fleshingOutId === character.id}
-        onFleshOut={() => void handleFleshOut(character.id)}
+        onFleshOut={() => {
+          if (!isBusy) void handleFleshOut(character.id);
+        }}
         onCancel={handleCancelFleshOut}
-        onEdit={() => setEditingChar(character)}
-        onTogglePresence={() => void handleTogglePresence(character, inScene)}
-        onRemoveCondition={(i) => void handleRemoveCharCondition(character, i)}
-        onRemoveFlag={(i) => void handleRemoveCharFlag(character, i)}
+        onEdit={isBusy ? undefined : () => setEditingChar(character)}
+        onTogglePresence={
+          isBusy
+            ? undefined
+            : () => void handleTogglePresence(character, inScene)
+        }
+        onRemoveCondition={
+          isBusy
+            ? undefined
+            : (i) => void handleRemoveCharCondition(character, i)
+        }
+        onRemoveFlag={
+          isBusy ? undefined : (i) => void handleRemoveCharFlag(character, i)
+        }
       />
     );
   }
@@ -835,18 +896,34 @@ export function CharsTab({
               Character Manager
             </Text>
           </Stack>
-          <Button
-            size="xs"
-            variant="ai"
-            leftIcon="Plus"
-            onClick={() => {
-              setGenerateCharError(null);
-              setGenerateModalOpen(true);
-            }}
-            title="Generate New Character"
-          >
-            Generate Character
-          </Button>
+          <Stack direction="row" align="center" gap="xs" wrap>
+            <Button
+              size="xs"
+              variant="secondary"
+              leftIcon="UserPlus"
+              disabled={isBusy}
+              onClick={() => {
+                setAddLibraryError(null);
+                setAddLibraryOpen(true);
+              }}
+              title="Add an existing Character Library card into this story"
+            >
+              Add from Library
+            </Button>
+            <Button
+              size="xs"
+              variant="ai"
+              leftIcon="Plus"
+              disabled={isBusy}
+              onClick={() => {
+                setGenerateCharError(null);
+                setGenerateModalOpen(true);
+              }}
+              title="Generate New Character"
+            >
+              Generate Character
+            </Button>
+          </Stack>
         </Stack>
 
         <Accordion
@@ -1047,7 +1124,7 @@ export function CharsTab({
                   ?.content ?? null
               }
               initialMode="view"
-              inScene={activeCharIds.has(liveEditingChar.id)}
+              inScene={(playthrough.activeCharacters ?? []).includes(liveEditingChar.id)}
               imagePromptPreview={imagePromptPreview}
               onPlaythroughChange={onPlaythroughChange}
               onSave={(payload) => handleEditSave(payload)}
@@ -1061,7 +1138,7 @@ export function CharsTab({
         return (
           <SimpleCharacterEditor
             character={liveEditingChar}
-            inScene={activeCharIds.has(liveEditingChar.id)}
+            inScene={(playthrough.activeCharacters ?? []).includes(liveEditingChar.id)}
             onSave={(payload) => handleEditSave(payload)}
             onFleshOut={() => void handleFleshOut(liveEditingChar.id)}
             onClose={() => setEditingChar(null)}
@@ -1186,6 +1263,20 @@ export function CharsTab({
             />
           </Stack>
         </ConfirmModal>
+      ) : null}
+
+      {addLibraryOpen ? (
+        <AddFromLibraryModal
+          libraryTemplates={library}
+          playthroughCharacters={playthrough.characters}
+          saving={addingFromLibrary}
+          error={addLibraryError}
+          onAdd={handleAddFromLibrary}
+          onCancel={() => {
+            setAddLibraryOpen(false);
+            setAddLibraryError(null);
+          }}
+        />
       ) : null}
 
       {generateModalOpen ? (

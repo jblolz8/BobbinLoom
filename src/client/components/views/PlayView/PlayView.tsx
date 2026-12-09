@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import type { RegexScript } from "../../../../schemas";
+import type { ChatMessage, RegexScript } from "../../../../schemas";
 import {
   buildImageUrl,
   getAppearanceSettings,
@@ -171,6 +171,7 @@ export function PlayView({
   const settingsSavedRevision = usePreferencesStore(
     (s) => s.settingsSavedRevision,
   );
+  const lorebooksRevision = usePreferencesStore((s) => s.lorebooksRevision);
 
   const continueTurn = useMemo(
     () => (playthrough ? resolveContinueTurn(playthrough.messages) : null),
@@ -249,6 +250,7 @@ export function PlayView({
   }, [refreshImageCharacterLimit, refreshPaneSwipe, settingsSavedRevision]);
 
   const activePlaythroughId = playthrough?.id ?? null;
+  const attachedLorebookCount = playthrough?.lorebookIds?.length ?? 0;
   useEffect(() => {
     if (
       !activePlaythroughId ||
@@ -265,6 +267,59 @@ export function PlayView({
     providersRevision,
     refreshContextUsage,
   ]);
+
+  useEffect(() => {
+    if (
+      !activePlaythroughId ||
+      lorebooksRevision === 0 ||
+      attachedLorebookCount === 0
+    ) {
+      return;
+    }
+    // An attached lorebook's entries may have been edited or deleted in the Lorebooks modal.
+    refreshContextUsage(activePlaythroughId);
+  }, [
+    activePlaythroughId,
+    lorebooksRevision,
+    attachedLorebookCount,
+    refreshContextUsage,
+  ]);
+
+  const handleRevertRequest = useCallback(
+    (msg: ChatMessage) =>
+      setRevertTarget({ kind: "message", id: msg.id, label: msg.content }),
+    [setRevertTarget],
+  );
+  const handleSendAction = useCallback(() => {
+    void handleSend();
+  }, [handleSend]);
+  const handleSaveEditAction = useCallback(() => {
+    void saveEdit();
+  }, [saveEdit]);
+  const handleGenerateImageAction = useCallback(
+    (msg: ChatMessage) => {
+      void handleGenerateImage(msg);
+    },
+    [handleGenerateImage],
+  );
+  const handleDeleteImageAction = useCallback(
+    (msg: ChatMessage, file: string) => requestDeleteImage(msg, file),
+    [requestDeleteImage],
+  );
+  const handleRetryImageAction = useCallback(
+    (msg: ChatMessage, file: string) => requestImageRetry(msg, file),
+    [requestImageRetry],
+  );
+  const handleEditImageRequestAction = useCallback(
+    (msg: ChatMessage, file: string) => {
+      void openImageRequestEditor(msg, file);
+    },
+    [openImageRequestEditor],
+  );
+  const handleReturnToCurrentChapter = useCallback(
+    () => setViewingChapterId(null),
+    [setViewingChapterId],
+  );
 
   if (!playthrough) return null;
 
@@ -307,9 +362,7 @@ export function PlayView({
           playthrough={playthrough}
           onPlaythroughChange={setPlaythrough}
           onInputChange={setInput}
-          onSend={() => {
-            void handleSend();
-          }}
+          onSend={handleSendAction}
           loading={loading}
           actionLoading={actionLoading}
           choices={choices}
@@ -327,16 +380,12 @@ export function PlayView({
           editingMessageId={editingMessageId}
           onEditDraftChange={setEditDraft}
           onStartEdit={startEdit}
-          onSaveEdit={() => {
-            void saveEdit();
-          }}
+          onSaveEdit={handleSaveEditAction}
           onCancelEdit={cancelEdit}
           onRetryRequest={setRetryTarget}
           retryingTargetId={retryingTarget?.messageId ?? null}
           onRequestTruncate={setTruncateTarget}
-          onRevertRequest={(msg) =>
-            setRevertTarget({ kind: "message", id: msg.id, label: msg.content })
-          }
+          onRevertRequest={handleRevertRequest}
           onBranchRequest={setBranchTarget}
           lastPatchInfo={lastPatchInfo}
           sendingMessage={sendingMessage}
@@ -349,7 +398,8 @@ export function PlayView({
           rawInput={rawInput}
           rawOutput={rawOutput}
           viewingChapterId={viewingChapterId}
-          onReturnToCurrentChapter={() => setViewingChapterId(null)}
+          onSelectChapter={setViewingChapterId}
+          onReturnToCurrentChapter={handleReturnToCurrentChapter}
           onResummarizeChapter={handleResummarizeChapter}
           resummarizingChapterId={resummarizingChapterId}
           hasImageProvider={hasImageProvider}
@@ -364,15 +414,11 @@ export function PlayView({
           imageProviderLabel={imageConnection?.label}
           imageProviderModel={imageConnection?.model}
           continueTooltip={continueTooltip}
-          onGenerateImage={(msg) => {
-            void handleGenerateImage(msg);
-          }}
+          onGenerateImage={handleGenerateImageAction}
           onCancelImage={handleCancelImage}
-          onDeleteImage={(msg, file) => requestDeleteImage(msg, file)}
-          onRetryImage={(msg, file) => requestImageRetry(msg, file)}
-          onEditImageRequest={(msg, file) => {
-            void openImageRequestEditor(msg, file);
-          }}
+          onDeleteImage={handleDeleteImageAction}
+          onRetryImage={handleRetryImageAction}
+          onEditImageRequest={handleEditImageRequestAction}
           onImagePromptGenerate={(prompt, negativePrompt, seed) => {
             const request = imagePromptRequest;
             if (!request) return;
@@ -394,11 +440,11 @@ export function PlayView({
         <InfoPanel
           playthrough={playthrough}
           tokenUsage={tokenUsage}
-          onPlaythroughChange={(updater) => {
+          onPlaythroughChange={(updater, options) => {
             setPlaythrough((prev) => {
               if (!prev) return typeof updater === "function" ? null : updater;
               return typeof updater === "function" ? updater(prev) : updater;
-            });
+            }, options);
           }}
           onViewChapter={(chapterId) => {
             setViewingChapterId(chapterId);
@@ -417,8 +463,8 @@ export function PlayView({
           }
           onOpenLibrary={(templateId) => openCharacterManager(templateId)}
           onOpenTimelines={() => setTimelinesOpen(true)}
-          onRefreshContextUsage={refreshContextUsage}
           actionLoading={actionLoading}
+          isBusy={loading || actionLoading}
           imagePromptPreview={chatPrefs.imagePromptPreview}
           {...paneProps}
         />

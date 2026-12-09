@@ -35,13 +35,15 @@ export type JournalChaptersCardProps = {
   playthrough: Playthrough;
   tokenUsage?: TokenUsage | null;
   actionLoading?: boolean;
-  onPlaythroughChange: (updated: Playthrough) => void;
+  onPlaythroughChange: (
+    updated: Playthrough,
+    options?: { skipContextRefresh?: boolean },
+  ) => void;
   onViewChapter: (chapterId: string) => void;
   onCloseChapterComplete: (tokenUsage: TokenUsage) => void;
   onResummarizeChapter: (chapterId: string) => void;
   resummarizingChapterId: string | null;
   onRevertToChapter: (chapterId: string, chapterName: string) => void;
-  onRefreshContextUsage?: (playthroughId: string) => void;
 };
 
 export function JournalChaptersCard({
@@ -54,7 +56,6 @@ export function JournalChaptersCard({
   onResummarizeChapter,
   resummarizingChapterId,
   onRevertToChapter,
-  onRefreshContextUsage,
 }: JournalChaptersCardProps) {
   const mountedRef = useRef(true);
   const closeAbortRef = useRef<AbortController | null>(null);
@@ -179,7 +180,7 @@ export function JournalChaptersCard({
         controller.signal,
       );
       if (!mountedRef.current || controller.signal.aborted) return;
-      onPlaythroughChange(state);
+      onPlaythroughChange(state, { skipContextRefresh: true });
       onCloseChapterComplete(nextUsage);
       setCloseWarnings(warnings ?? []);
       setCloseModalOpen(false);
@@ -209,7 +210,6 @@ export function JournalChaptersCard({
         .then((fresh) => {
           if (!mountedRef.current) return;
           onPlaythroughChange(fresh);
-          onRefreshContextUsage?.(fresh.id);
         })
         .catch(() => {});
     }
@@ -242,7 +242,6 @@ export function JournalChaptersCard({
       });
       if (!mountedRef.current) return;
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setEditingChapterId(null);
     } catch (e) {
       if (!mountedRef.current) return;
@@ -274,7 +273,6 @@ export function JournalChaptersCard({
       const updated = await updateMetaSummary(playthrough.id, metaDraft);
       if (!mountedRef.current) return;
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setEditingMeta(false);
     } catch (e) {
       if (!mountedRef.current) return;
@@ -300,7 +298,6 @@ export function JournalChaptersCard({
       );
       if (!mountedRef.current || controller.signal.aborted) return;
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setEditingMeta(false);
     } catch (e) {
       if (!mountedRef.current || controller.signal.aborted) return;

@@ -27,6 +27,7 @@ import type {
 } from "../../../stores/playthroughTypes";
 import { usePlaythroughStore } from "../../../stores/playthroughStore";
 import { findPreviousChapterForOpening } from "../../../../engine/chapterLifecycle";
+import { isVisibleStoryMessage } from "../../../../engine/storyExport";
 import { triggerHaptic } from "../../../utils/haptics";
 import { Button, Icon, Stack, StatusMessage } from "../../base";
 import {
@@ -44,6 +45,7 @@ import {
 } from "../../common";
 import { AttachImageModal } from "./AttachImageModal";
 import { ImagePromptModal } from "./ImagePromptModal";
+import { StorySearchBar } from "./StorySearchBar";
 
 export type ChatPanelProps = {
   playthrough: Playthrough;
@@ -86,6 +88,7 @@ export type ChatPanelProps = {
   onCancel: () => void;
   tokenUsage: TokenUsage | null;
   viewingChapterId: string | null;
+  onSelectChapter?: (chapterId: string | null) => void;
   onReturnToCurrentChapter: () => void;
   onResummarizeChapter: (chapterId: string) => void;
   resummarizingChapterId: string | null;
@@ -227,6 +230,7 @@ export function ChatPanel(props: ChatPanelProps) {
     onCancel,
     tokenUsage,
     viewingChapterId,
+    onSelectChapter,
     onReturnToCurrentChapter,
     onResummarizeChapter,
     resummarizingChapterId,
@@ -409,6 +413,7 @@ export function ChatPanel(props: ChatPanelProps) {
       prevLoadingRef.current = loading;
       prevSendingRef.current = sendingMessage;
       prevMessagesLengthRef.current = playthrough.messages.length;
+      pendingJumpMsgIdRef.current = null;
       setViewerImage(null);
       setAttachTarget(null);
       setAttachingImage(false);
@@ -483,8 +488,37 @@ export function ChatPanel(props: ChatPanelProps) {
     scrollToFirstPartOfMessage,
   ]);
 
+  const pendingJumpMsgIdRef = useRef<string | null>(null);
+
+  const handleOpenAttachImage = useCallback((targetMsg: ChatMessage) => {
+    setAttachError(null);
+    setAttachTarget(targetMsg);
+  }, []);
+
+  const handleJumpToMessage = useCallback(
+    (messageId: string, chapterId: string | null) => {
+      if (chapterId !== viewingChapterId) {
+        pendingJumpMsgIdRef.current = messageId;
+        if (onSelectChapter) {
+          onSelectChapter(chapterId);
+        } else if (chapterId === null) {
+          onReturnToCurrentChapter();
+        }
+        return;
+      }
+      scrollToFirstPartOfMessage(messageId);
+    },
+    [
+      viewingChapterId,
+      onSelectChapter,
+      onReturnToCurrentChapter,
+      scrollToFirstPartOfMessage,
+    ],
+  );
+
   useEffect(() => {
     if (viewingChapterId === null) return;
+    if (pendingJumpMsgIdRef.current) return;
     messagesStartRef.current?.scrollIntoView({ block: "start" });
   }, [viewingChapterId]);
 
@@ -546,15 +580,25 @@ export function ChatPanel(props: ChatPanelProps) {
       ]?.name ?? "Archived Chapter")
     : "";
 
-  const showRealMessages = isViewingArchive
-    ? playthrough.messages.filter((m) => m.chapterId === viewingChapterId)
-    : playthrough.messages.filter((m) => !m.hidden);
+  const showRealMessages = useMemo(
+    () =>
+      isViewingArchive
+        ? playthrough.messages.filter((m) => m.chapterId === viewingChapterId)
+        : playthrough.messages.filter((m) => !m.hidden),
+    [isViewingArchive, playthrough.messages, viewingChapterId],
+  );
+
+  useEffect(() => {
+    const pendingId = pendingJumpMsgIdRef.current;
+    if (!pendingId) return;
+    if (!showRealMessages.some((m) => m.id === pendingId)) return;
+    pendingJumpMsgIdRef.current = null;
+    scrollToFirstPartOfMessage(pendingId);
+  }, [viewingChapterId, showRealMessages, scrollToFirstPartOfMessage]);
 
   const { messageIndexMap, totalStoryMessagesCount } = useMemo(() => {
     const map = new Map<string, number>();
-    const allStoryMessages = playthrough.messages.filter(
-      (m) => !m.hidden || m.chapterId,
-    );
+    const allStoryMessages = playthrough.messages.filter(isVisibleStoryMessage);
     allStoryMessages.forEach((msg, idx) => {
       map.set(msg.id, idx);
     });
@@ -591,6 +635,10 @@ export function ChatPanel(props: ChatPanelProps) {
       data-message-font-size={messageFontSize}
       style={props.style}
     >
+      <StorySearchBar
+        playthrough={playthrough}
+        onJumpToMessage={handleJumpToMessage}
+      />
       <div className="messages-wrap">
         <div
           className="messages"
@@ -662,8 +710,8 @@ export function ChatPanel(props: ChatPanelProps) {
                   showGenerationTime={showGenerationTime}
                   actionLoading={actionLoading}
                   loading={loading}
-                  editingMessageId={editingMessageId}
-                  editDraft={editDraft}
+                  isEditing={editingMessageId === msg.id}
+                  editDraft={editingMessageId === msg.id ? editDraft : ""}
                   onEditDraftChange={onEditDraftChange}
                   onStartEdit={onStartEdit}
                   onSaveEdit={onSaveEdit}
@@ -674,18 +722,23 @@ export function ChatPanel(props: ChatPanelProps) {
                   onBranchRequest={onBranchRequest}
                   onResummarizeChapter={onResummarizeChapter}
                   hasImageProvider={hasImageProvider}
-                  imageGeneratingId={imageGeneratingId}
-                  imagePreviewMessageId={imagePreviewMessageId}
-                  imageDeletingId={imageDeletingId}
-                  renderElapsedMs={renderElapsedMs}
-                  promptElapsedMs={promptElapsedMs}
-                  imageProgress={imageProgress}
-                  progressDisplay={progressDisplay}
+                  isGeneratingImage={imageGeneratingId === msg.id}
+                  isPreviewingImagePrompt={imagePreviewMessageId === msg.id}
+                  isDeletingImage={imageDeletingId === msg.id}
+                  renderElapsedMs={
+                    imageGeneratingId === msg.id ? renderElapsedMs : null
+                  }
+                  promptElapsedMs={
+                    imagePreviewMessageId === msg.id ? promptElapsedMs : null
+                  }
+                  imageProgress={
+                    imageGeneratingId === msg.id ? imageProgress : null
+                  }
+                  progressDisplay={
+                    imageGeneratingId === msg.id ? progressDisplay : null
+                  }
                   onGenerateImage={onGenerateImage}
-                  onAttachImage={(targetMsg) => {
-                    setAttachError(null);
-                    setAttachTarget(targetMsg);
-                  }}
+                  onAttachImage={handleOpenAttachImage}
                   onCancelImage={onCancelImage}
                   onDeleteImage={onDeleteImage}
                   onRetryImage={onRetryImage}

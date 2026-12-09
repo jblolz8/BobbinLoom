@@ -5,6 +5,7 @@ import {
   ChapterOpeningModeSchema,
   CharacterContextScopeSchema,
   ClothingItemSchema,
+  InventoryActionSchema,
 } from "../../schemas";
 import type { ScenarioPreferences } from "../../schemas";
 import { getAllMemoryEvents, parseUserInput } from "../../engine/engine";
@@ -33,6 +34,7 @@ import {
   updatePlaythroughRecord,
   withPlaythroughLock,
 } from "../store";
+import { inventoryAction } from "../midStoryActions";
 import {
   closeChapterAction,
   collectCloseableChapterMessages,
@@ -936,6 +938,26 @@ export const playthroughRoutes: FastifyPluginAsync<
       return reply.code(404).send({ error: "Playthrough not found" });
     return updated;
   });
+
+  app.post(
+    "/api/playthroughs/:id/inventory-action",
+    async (request, reply) => {
+      const params = z.object({ id: z.string() }).parse(request.params);
+      const body = parseRouteBody(
+        InventoryActionSchema,
+        request.body ?? {},
+        reply,
+        "inventory action payload",
+      );
+      if (!body) return;
+
+      const result = await inventoryAction(dataDir, params.id, body);
+      if (!result.ok) {
+        return reply.code(result.status).send({ error: result.error });
+      }
+      return result.state;
+    },
+  );
 
   app.post(
     "/api/playthroughs/:id/characters/:characterId/flesh-out",

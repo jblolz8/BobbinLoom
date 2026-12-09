@@ -5,12 +5,14 @@ import type {
   CharacterContextScope,
   CharacterInstance,
   ClothingItem,
+  InventoryActionInput,
   MemoryEvent,
   Playthrough,
   PlaythroughCover,
   PlaythroughListResponse,
 } from "../../schemas";
 import type { RevertRequestAnchor } from "../../engine/chapterRevert";
+import { buildStoryExportFileName } from "../../engine/storyExport";
 import {
   createSseFrameParser,
   type TurnStreamEvent,
@@ -491,6 +493,59 @@ export function editPlayer(
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+export type InventoryActionPayload = InventoryActionInput;
+
+export function inventoryAction(
+  playthroughId: string,
+  payload: InventoryActionPayload,
+): Promise<Playthrough> {
+  return request<Playthrough>(
+    `/api/playthroughs/${playthroughId}/inventory-action`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function addCharacterFromLibrary(
+  playthroughId: string,
+  templateId: string,
+  inScene = true,
+): Promise<Playthrough> {
+  return request<Playthrough>(
+    `/api/playthroughs/${playthroughId}/characters/from-library`,
+    {
+      method: "POST",
+      body: JSON.stringify({ templateId, inScene }),
+    },
+  );
+}
+
+export async function downloadStoryExport(
+  id: string,
+  name: string,
+  format: "md" | "txt" = "md",
+): Promise<string> {
+  const res = await fetch(
+    `/api/playthroughs/${encodeURIComponent(id)}/export-story?format=${format}`,
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      parseApiErrorMessage(text, res.status, "Failed to export story."),
+    );
+  }
+  const fallbackFileName = buildStoryExportFileName(name, format);
+  const filename = parseContentDispositionFilename(
+    res.headers.get("Content-Disposition"),
+    fallbackFileName,
+  );
+  const blob = await res.blob();
+  downloadBlob(blob, filename);
+  return filename;
 }
 
 export type FleshOutOptions = {

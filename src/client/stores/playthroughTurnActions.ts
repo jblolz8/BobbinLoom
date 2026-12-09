@@ -26,8 +26,8 @@ export function createPlaythroughTurnActions(
 ) {
   async function handleSend() {
     const state = get();
-    const { playthrough, loading, input } = state;
-    if (!playthrough || loading) return;
+    const { playthrough, loading, actionLoading, input } = state;
+    if (!playthrough || loading || actionLoading) return;
     const trimmedInput = input.trim();
     const continueTurn = resolveContinueTurn(playthrough.messages);
     const isContinue = !trimmedInput && continueTurn !== null;

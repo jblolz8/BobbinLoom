@@ -8,6 +8,7 @@ import {
 import {
   editChatMessage,
   executeTurn,
+  hasConcurrentGameplayStateConflict,
   mergeConcurrentPlaythroughEdits,
   retryAssistantTurn,
   revertAction,
@@ -99,6 +100,16 @@ async function commitTurnExecution(
           status: 409,
           error:
             "Playthrough timeline changed while generating; please retry",
+        },
+      };
+    }
+    if (hasConcurrentGameplayStateConflict(onDisk, baseline)) {
+      return {
+        result: {
+          ok: false as const,
+          status: 409,
+          error:
+            "Playthrough state changed while generating; please retry",
         },
       };
     }

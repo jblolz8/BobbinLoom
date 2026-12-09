@@ -1,10 +1,16 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import {
+  buildStoryExportFileName,
+  formatPlaythroughAsMarkdown,
+  formatPlaythroughAsText,
+} from "../../engine/storyExport";
 import { IMAGES_DIR } from "../imageStore";
 import {
   exportPlaythroughArchive,
   importPlaythroughArchive,
 } from "../playthroughArchive/playthroughPackage";
+import { getPlaythroughRecord } from "../store";
 import { dataDir as defaultDataDir } from "./helpers";
 
 /** 250 MiB limit for raw binary `.blplay.zip` playthrough archive imports. */
@@ -69,6 +75,45 @@ export const playthroughArchiveRoutes: FastifyPluginAsync<
       .header("X-Playthrough-Count", String(result.playthroughCount))
       .header("X-Image-Count", String(result.imageCount));
     return reply.send(result.zip);
+  });
+
+  app.get("/api/playthroughs/:id/export-story", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const query = z
+      .object({
+        format: z.enum(["md", "txt"]).default("md"),
+      })
+      .safeParse(request.query ?? {});
+    if (!query.success) {
+      return reply
+        .code(400)
+        .send({ error: "format must be 'md' or 'txt'" });
+    }
+
+    const playthrough = getPlaythroughRecord(dataDir, params.id);
+    if (!playthrough) {
+      return reply.code(404).send({ error: "Playthrough not found" });
+    }
+
+    const format = query.data.format;
+    const text =
+      format === "txt"
+        ? formatPlaythroughAsText(playthrough)
+        : formatPlaythroughAsMarkdown(playthrough);
+    const fileName = buildStoryExportFileName(playthrough.name, format);
+    const safeDispositionName = fileName.replace(/["\r\n]/g, "_");
+    reply
+      .header(
+        "Content-Type",
+        format === "txt"
+          ? "text/plain; charset=utf-8"
+          : "text/markdown; charset=utf-8",
+      )
+      .header(
+        "Content-Disposition",
+        `attachment; filename="${safeDispositionName}"`,
+      );
+    return reply.send(text);
   });
 
   app.post(

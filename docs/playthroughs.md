@@ -13,8 +13,9 @@ opens on the home screen, which lists every playthrough you have.
 
 Each item shows a cover image, the playthrough's name, turn count, cast size, when it was last
 touched, story tags, and a two-line preview of the most recent message. The **⋮** menu offers
-**Timelines**, **Rename**, **Edit Tags** (with AI story tag suggestion), **Export Archive** (plus
-**Export Timeline Tree** when branches exist), **Duplicate**, and **Delete**. The shelf header
+**Timelines**, **Rename**, **Edit Tags** (with AI story tag suggestion), **Export Archive**,
+**Export Story (.md)**, **Export Story (.txt)** (plus **Export Timeline Tree** when branches exist),
+**Duplicate**, and **Delete**. The shelf header
 also includes **Import** beside **New Playthrough** to restore a `.blplay.zip` archive or a bare
 `.json` playthrough backup.
 
@@ -145,6 +146,7 @@ Every playthrough can be exported as a portable **`.blplay.zip`** archive via th
   (`playthrough.json`), a `manifest.json`, and every image referenced by its messages, cover, or
   snapshots (`images/<sha256>.<ext>`, stored uncompressed to avoid wasted CPU on already-compressed
   WebP/PNG/JPG bytes).
+- **Export Story (`.md` / `.txt`)** (`GET /api/playthroughs/:id/export-story?format=md|txt`, also available directly from the in-chat toolbar) — downloads a clean, readable prose transcript covering all archived chapters (with summaries) and live messages while omitting synthetic hidden system instructions.
 - **Export Timeline Tree** (`GET /api/playthroughs/:id/export?includeTimelines=true`) — shown
   whenever the playthrough belongs to a multi-branch timeline family; bundles the root story and
   every branch together with all referenced images so an entire branching story transfers intact.

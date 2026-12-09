@@ -48,6 +48,7 @@ import { resolveCharacterFormat } from "../../engine/characterFormat";
 import { PNG_SIG } from "../characterCards/pngText";
 import { transcodeToWebp } from "../imageTranscode";
 import { saveToLibraryAction } from "../stateActions";
+import { addCharacterFromLibraryAction } from "../midStoryActions";
 import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
@@ -791,6 +792,37 @@ export const characterRoutes: FastifyPluginAsync<
         return reply.code(outcome.status).send({ error: outcome.error });
       }
       return outcome.playthrough;
+    },
+  );
+
+  app.post(
+    "/api/playthroughs/:id/characters/from-library",
+    async (request, reply) => {
+      const params = z.object({ id: z.string() }).parse(request.params);
+      const body = parseRouteBody(
+        z.object({
+          templateId: z.string().trim().min(1, "templateId is required"),
+          inScene: z.boolean().optional(),
+        }),
+        request.body ?? {},
+        reply,
+        "add character from library payload",
+      );
+      if (!body) return;
+
+      const result = await addCharacterFromLibraryAction(
+        dataDir,
+        params.id,
+        {
+          templateId: body.templateId,
+          inScene: body.inScene,
+        },
+        { charactersDir },
+      );
+      if (!result.ok) {
+        return reply.code(result.status).send({ error: result.error });
+      }
+      return result.state;
     },
   );
 };

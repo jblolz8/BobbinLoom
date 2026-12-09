@@ -79,14 +79,12 @@ export type JournalEventLogCardProps = {
   playthrough: Playthrough;
   actionLoading?: boolean;
   onPlaythroughChange: (updated: Playthrough) => void;
-  onRefreshContextUsage?: (playthroughId: string) => void;
 };
 
 export function JournalEventLogCard({
   playthrough,
   actionLoading,
   onPlaythroughChange,
-  onRefreshContextUsage,
 }: JournalEventLogCardProps) {
   // Independent Event Log accordion state (Current Chapter defaults open).
   const [expandedEventGroups, setExpandedEventGroups] = useState<Set<string>>(
@@ -196,7 +194,6 @@ export function JournalEventLogCard({
     try {
       const res = await createMemoryEvent(playthrough.id, normalized.payload);
       onPlaythroughChange(res.state);
-      onRefreshContextUsage?.(res.state.id);
       setAddingEvent(false);
       setAddDraft(emptyDraft(res.state.turn));
       setEventGroupExpanded("current", true);
@@ -225,7 +222,6 @@ export function JournalEventLogCard({
         normalized.payload,
       );
       onPlaythroughChange(res.state);
-      onRefreshContextUsage?.(res.state.id);
       setEditingEventId(null);
     } catch (e) {
       setStatus({
@@ -245,7 +241,6 @@ export function JournalEventLogCard({
         pinned: !event.pinned,
       });
       onPlaythroughChange(res.state);
-      onRefreshContextUsage?.(res.state.id);
     } catch (e) {
       setStatus({
         kind: "err",
@@ -262,7 +257,6 @@ export function JournalEventLogCard({
     try {
       const res = await deleteMemoryEvent(playthrough.id, eventId);
       onPlaythroughChange(res.state);
-      onRefreshContextUsage?.(res.state.id);
       setConfirmDeleteId(null);
       if (editingEventId === eventId) setEditingEventId(null);
     } catch (e) {
@@ -281,7 +275,6 @@ export function JournalEventLogCard({
     try {
       const res = await backfillMemoryEvents(playthrough.id, { force });
       onPlaythroughChange(res.state);
-      onRefreshContextUsage?.(res.state.id);
       if (res.failedCount > 0) {
         setStatus({
           kind: "err",

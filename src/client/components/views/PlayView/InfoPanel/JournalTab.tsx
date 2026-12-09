@@ -44,12 +44,14 @@ export function JournalTab({
   onRevertToChapter,
   onStartNewWithSameScenario,
   onOpenTimelines,
-  onRefreshContextUsage,
 }: {
   playthrough: Playthrough;
   tokenUsage?: TokenUsage | null;
   actionLoading?: boolean;
-  onPlaythroughChange: (updated: Playthrough) => void;
+  onPlaythroughChange: (
+    updated: Playthrough,
+    options?: { skipContextRefresh?: boolean },
+  ) => void;
   onViewChapter: (chapterId: string) => void;
   onCloseChapterComplete: (tokenUsage: TokenUsage) => void;
   /** Re-runs the summarizer on an archived chapter (one implementation: the chat's own
@@ -66,7 +68,6 @@ export function JournalTab({
     originalName: string,
   ) => void;
   onOpenTimelines?: () => void;
-  onRefreshContextUsage?: (playthroughId: string) => void;
 }) {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [coverSaving, setCoverSaving] = useState(false);
@@ -208,7 +209,6 @@ export function JournalTab({
         actionLoading={actionLoading}
         onPlaythroughChange={onPlaythroughChange}
         onStartNewWithSameScenario={onStartNewWithSameScenario}
-        onRefreshContextUsage={onRefreshContextUsage}
       />
 
       {/* Chapters & Earlier Story */}
@@ -222,7 +222,6 @@ export function JournalTab({
         onResummarizeChapter={onResummarizeChapter}
         resummarizingChapterId={resummarizingChapterId}
         onRevertToChapter={onRevertToChapter}
-        onRefreshContextUsage={onRefreshContextUsage}
       />
 
       {/* Media */}
@@ -513,7 +512,6 @@ export function JournalTab({
         playthrough={playthrough}
         actionLoading={actionLoading}
         onPlaythroughChange={onPlaythroughChange}
-        onRefreshContextUsage={onRefreshContextUsage}
       />
     </Stack>
   );

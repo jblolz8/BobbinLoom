@@ -31,6 +31,8 @@ Item type is free-form text, not a fixed set of categories: whatever word descri
 is what gets stored, and unknown types simply fall back to a generic icon. Names render as the
 catalog name, never as the raw id.
 
+You can also manage inventory directly in the **Player** tab (**+ Add Item**, inline **`-`** / **`+`** quantity steppers for stackable items, **Edit**, and **Remove** via `POST /api/playthroughs/:id/inventory-action`). Non-stackable items always clamp to quantity `1`, removing an unreferenced custom item prunes it from `itemCatalog`, and manual edits never mutate historical turn snapshots.
+
 ## Character flags and conditions
 
 Trackers for ongoing physical, mental, or narrative states:
@@ -91,10 +93,12 @@ and a brief description, enough to populate a scene without a full sheet.
   - **Current Chapter (All)** (default): Includes complete dialogue, actions, and events from the active chapter.
   - **Event Log**: Feeds key milestone summaries from the story's Event Log.
   - **Recent Messages**: Uses the last *N* messages of dialogue (user-configurable count, default 8).
-- **Manual Generation**: The **Generate Character** button in the Character Manager toolbar allows you to prompt the AI to invent a brand-new character on the fly:
-  - Specify an optional concept or role (e.g. *"A suspicious dockmaster named Orson who recognizes the player"*), or leave it empty to invent someone contextually grounded.
-  - Choose between creating a full **Detailed Character** (complete format sheet, personality, and clothing) or a **Simple Character** note card.
-  - Option to place them in the active scene immediately.
+- **Manual Generation & Add from Library**: The Character Manager toolbar offers two ways to expand your cast mid-story:
+  - **Add from Library** (`POST /api/playthroughs/:id/characters/from-library`): Pick any converted Character Library template (excluding unconverted CCv2 cards and templates already in the playthrough), choose whether they enter **In Scene** or **Off-Screen**, and instantiate a playthrough-local copy immediately (deduplicating display names as `Name (2)` if needed).
+  - **Generate Character**: Prompt the AI to invent a brand-new character on the fly:
+    - Specify an optional concept or role (e.g. *"A suspicious dockmaster named Orson who recognizes the player"*), or leave it empty to invent someone contextually grounded.
+    - Choose between creating a full **Detailed Character** (complete format sheet, personality, and clothing) or a **Simple Character** note card.
+    - Option to place them in the active scene immediately.
 
 A promoted or newly generated character gets a sheet local to the playthrough. Nothing is written to your character
 library unless you save it there yourself — see

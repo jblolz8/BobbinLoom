@@ -1,6 +1,8 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { TagTaxonomyConfig, ViewPreferences } from "../../schemas";
+import { onCharactersUpdated } from "../api/characters";
+import { onLorebooksUpdated } from "../api/lorebooks";
 import { onProvidersUpdated } from "../api/providers";
 import {
   applyMessageFontSize,
@@ -40,6 +42,8 @@ export interface PreferencesState {
   lastStoragePatch: NonNullable<ViewPreferences["storage"]> | null;
   storagePrefsRevision: number;
   providersRevision: number;
+  lorebooksRevision: number;
+  charactersRevision: number;
   themeRevision: number;
   settingsSavedRevision: number;
   hydratePreferences: () => Promise<void>;
@@ -51,6 +55,8 @@ export interface PreferencesState {
   setTagTaxonomy: (config: TagTaxonomyConfig) => void;
   applyViewPreferencesPatch: (patch: ViewPreferences) => void;
   bumpProvidersRevision: () => void;
+  bumpLorebooksRevision: () => void;
+  bumpCharactersRevision: () => void;
   bumpThemeRevision: () => void;
   bumpSettingsSavedRevision: () => void;
   resetForTests: () => void;
@@ -75,6 +81,8 @@ export function createPreferencesStore(
     lastStoragePatch: null,
     storagePrefsRevision: 0,
     providersRevision: 0,
+    lorebooksRevision: 0,
+    charactersRevision: 0,
     themeRevision: 0,
     settingsSavedRevision: 0,
 
@@ -174,6 +182,14 @@ export function createPreferencesStore(
       set((prev) => ({ providersRevision: prev.providersRevision + 1 }));
     },
 
+    bumpLorebooksRevision() {
+      set((prev) => ({ lorebooksRevision: prev.lorebooksRevision + 1 }));
+    },
+
+    bumpCharactersRevision() {
+      set((prev) => ({ charactersRevision: prev.charactersRevision + 1 }));
+    },
+
     bumpThemeRevision() {
       set((prev) => ({ themeRevision: prev.themeRevision + 1 }));
     },
@@ -199,6 +215,8 @@ export function createPreferencesStore(
         lastStoragePatch: null,
         storagePrefsRevision: 0,
         providersRevision: 0,
+        lorebooksRevision: 0,
+        charactersRevision: 0,
         themeRevision: 0,
         settingsSavedRevision: 0,
       });
@@ -220,6 +238,12 @@ onThemeApplied(() => {
 });
 onProvidersUpdated(() => {
   preferencesStore.getState().bumpProvidersRevision();
+});
+onLorebooksUpdated(() => {
+  preferencesStore.getState().bumpLorebooksRevision();
+});
+onCharactersUpdated(() => {
+  preferencesStore.getState().bumpCharactersRevision();
 });
 
 export function usePreferencesStore<T>(

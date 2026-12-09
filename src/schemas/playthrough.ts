@@ -389,3 +389,33 @@ export const PlaythroughListResponseSchema = z.object({
 export type PlaythroughListResponse = z.infer<
   typeof PlaythroughListResponseSchema
 >;
+
+export const InventoryActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("add"),
+    name: z.string().trim().min(1, "Item name cannot be empty").max(120),
+    type: z.string().max(60).optional(),
+    description: z.string().max(500).optional(),
+    stackable: z.boolean().optional(),
+    quantity: z.number().int().min(1).max(999999).optional(),
+  }),
+  z.object({
+    action: z.literal("edit"),
+    itemId: z.string().min(1),
+    quantity: z.number().int().min(1).max(999999).optional(),
+    name: z
+      .string()
+      .trim()
+      .min(1, "Item name cannot be empty")
+      .max(120)
+      .optional(),
+    type: z.string().max(60).optional(),
+    description: z.string().max(500).optional(),
+    stackable: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("remove"),
+    itemId: z.string().min(1),
+  }),
+]);
+export type InventoryActionInput = z.infer<typeof InventoryActionSchema>;

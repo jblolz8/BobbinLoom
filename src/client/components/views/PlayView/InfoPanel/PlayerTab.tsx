@@ -15,12 +15,24 @@ import {
   type IconName,
 } from "../../../base";
 import { ConfirmModal } from "../../../common";
-import { editPlayer, getPersonaAvatarUrl } from "../../../../api";
+import {
+  editPlayer,
+  getPersonaAvatarUrl,
+  inventoryAction,
+  type EditPlayerPayload,
+  type InventoryActionPayload,
+} from "../../../../api";
+import { playthroughStore } from "../../../../stores/playthroughStore";
+import {
+  InventoryItemModal,
+  type EditableInventoryItem,
+} from "./InventoryItemModal";
+import { PlayerProfileModal } from "./PlayerProfileModal";
 
 function getItemDef(
   ref: InventoryRef,
   catalog: Item[] | undefined,
-): { name: string; type: string; description?: string } {
+): { name: string; type: string; description?: string; stackable: boolean } {
   const def =
     catalog?.find((i) => i.id === ref.itemId) ??
     ITEMS.find((i) => i.id === ref.itemId);
@@ -28,6 +40,7 @@ function getItemDef(
     name: def?.name ?? ref.itemId,
     type: def?.type ?? "misc",
     description: def?.description,
+    stackable: def?.stackable ?? true,
   };
 }
 
@@ -52,15 +65,28 @@ function getItemIconName(type: string): IconName {
 
 export function PlayerTab({
   playthrough,
+  isBusy = false,
   onPlaythroughChange,
 }: {
   playthrough: Playthrough;
+  isBusy?: boolean;
   onPlaythroughChange?: (updated: Playthrough) => void;
 }) {
   const pc = playthrough.playerCharacter;
   const inventoryCount = playthrough.inventory.reduce(
     (sum, item) => sum + item.quantity,
     0,
+  );
+
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [inventoryModalState, setInventoryModalState] = useState<
+    | { mode: "add" }
+    | { mode: "edit"; item: EditableInventoryItem }
+    | null
+  >(null);
+  const [inventoryModalError, setInventoryModalError] = useState<string | null>(
+    null,
   );
 
   const [editingCondition, setEditingCondition] = useState<{
@@ -79,22 +105,57 @@ export function PlayerTab({
 
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const controlsDisabled = isBusy || actionLoading;
 
   async function runPlayerEdit(
-    patch: Parameters<typeof editPlayer>[1],
+    patch: EditPlayerPayload,
     onSuccess?: () => void,
+    onError?: (msg: string) => void,
   ) {
-    if (!onPlaythroughChange) return;
+    if (!onPlaythroughChange || controlsDisabled) return;
     setActionLoading(true);
     setActionError(null);
     try {
-      const updated = await editPlayer(playthrough.id, patch);
+      const updated = await playthroughStore
+        .getState()
+        .runExternalAction(() => editPlayer(playthrough.id, patch));
       onPlaythroughChange(updated);
       onSuccess?.();
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to update player state",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to update player state";
+      if (onError) {
+        onError(msg);
+      } else {
+        setActionError(msg);
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  async function runInventoryAction(
+    payload: InventoryActionPayload,
+    onSuccess?: () => void,
+    onError?: (msg: string) => void,
+  ) {
+    if (!onPlaythroughChange || controlsDisabled) return;
+    setActionLoading(true);
+    setActionError(null);
+    try {
+      const updated = await playthroughStore
+        .getState()
+        .runExternalAction(() => inventoryAction(playthrough.id, payload));
+      onPlaythroughChange(updated);
+      onSuccess?.();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to update inventory";
+      if (onError) {
+        onError(msg);
+      } else {
+        setActionError(msg);
+      }
     } finally {
       setActionLoading(false);
     }
@@ -197,9 +258,32 @@ export function PlayerTab({
             size="md"
           />
           <Stack direction="column" align="start" gap="2xs" flex1>
-            <Text as="h3" variant="title" size="md" weight="semibold">
-              {pc.name}
-            </Text>
+            <Stack
+              direction="row"
+              align="center"
+              justify="between"
+              gap="xs"
+              fullWidth
+            >
+              <Text as="h3" variant="title" size="md" weight="semibold">
+                {pc.name}
+              </Text>
+              {onPlaythroughChange ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  leftIcon="Pencil"
+                  disabled={controlsDisabled}
+                  onClick={() => {
+                    setProfileError(null);
+                    setEditingProfile(true);
+                  }}
+                  title="Edit Player Profile"
+                >
+                  Edit
+                </Button>
+              ) : null}
+            </Stack>
             {pc.description ? (
               <Text variant="body" size="xs" tone="secondary" leading="snug">
                 {pc.description}
@@ -540,9 +624,26 @@ export function PlayerTab({
               Inventory
             </Text>
           </Stack>
-          <Badge variant="neutral" size="xs" pill>
-            {inventoryCount}
-          </Badge>
+          <Stack direction="row" align="center" gap="xs">
+            <Badge variant="neutral" size="xs" pill>
+              {inventoryCount}
+            </Badge>
+            {onPlaythroughChange ? (
+              <Button
+                variant="ghost"
+                size="xs"
+                leftIcon="Plus"
+                disabled={controlsDisabled}
+                onClick={() => {
+                  setInventoryModalError(null);
+                  setInventoryModalState({ mode: "add" });
+                }}
+                title="Add inventory item"
+              >
+                Add
+              </Button>
+            ) : null}
+          </Stack>
         </Stack>
 
         {playthrough.inventory.length > 0 ? (
@@ -575,9 +676,99 @@ export function PlayerTab({
                       <Badge variant="outline" size="xs">
                         {def.type}
                       </Badge>
+                      {onPlaythroughChange && def.stackable ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leftIcon="Minus"
+                          disabled={controlsDisabled}
+                          title={
+                            item.quantity <= 1
+                              ? `Remove ${def.name}`
+                              : `Decrease ${def.name} quantity`
+                          }
+                          aria-label={
+                            item.quantity <= 1
+                              ? `Remove ${def.name}`
+                              : `Decrease ${def.name} quantity`
+                          }
+                          onClick={() =>
+                            void runInventoryAction(
+                              item.quantity <= 1
+                                ? { action: "remove", itemId: item.itemId }
+                                : {
+                                    action: "edit",
+                                    itemId: item.itemId,
+                                    quantity: item.quantity - 1,
+                                  },
+                            )
+                          }
+                        />
+                      ) : null}
                       <Badge variant="accent" size="xs">
                         x{item.quantity}
                       </Badge>
+                      {onPlaythroughChange && def.stackable ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leftIcon="Plus"
+                          disabled={controlsDisabled}
+                          title={`Increase ${def.name} quantity`}
+                          aria-label={`Increase ${def.name} quantity`}
+                          onClick={() =>
+                            void runInventoryAction({
+                              action: "edit",
+                              itemId: item.itemId,
+                              quantity: item.quantity + 1,
+                            })
+                          }
+                        />
+                      ) : null}
+                      {onPlaythroughChange ? (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            iconOnly
+                            leftIcon="Pencil"
+                            disabled={controlsDisabled}
+                            title={`Edit ${def.name}`}
+                            aria-label={`Edit ${def.name}`}
+                            onClick={() => {
+                              setInventoryModalError(null);
+                              setInventoryModalState({
+                                mode: "edit",
+                                item: {
+                                  itemId: item.itemId,
+                                  name: def.name,
+                                  type: def.type,
+                                  description: def.description ?? "",
+                                  stackable: def.stackable,
+                                  quantity: item.quantity,
+                                },
+                              });
+                            }}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            iconOnly
+                            leftIcon="Trash2"
+                            disabled={controlsDisabled}
+                            title={`Remove ${def.name}`}
+                            aria-label={`Remove ${def.name}`}
+                            onClick={() =>
+                              void runInventoryAction({
+                                action: "remove",
+                                itemId: item.itemId,
+                              })
+                            }
+                          />
+                        </>
+                      ) : null}
                     </Stack>
                   </Stack>
                   {def.description ? (
@@ -600,6 +791,62 @@ export function PlayerTab({
           </StatusMessage>
         )}
       </Stack>
+
+      {editingProfile ? (
+        <PlayerProfileModal
+          player={pc}
+          saving={actionLoading}
+          error={profileError}
+          onSave={async (payload) => {
+            setProfileError(null);
+            await runPlayerEdit(
+              payload,
+              () => setEditingProfile(false),
+              (msg) => setProfileError(msg),
+            );
+          }}
+          onCancel={() => {
+            setEditingProfile(false);
+            setProfileError(null);
+          }}
+        />
+      ) : null}
+
+      {inventoryModalState ? (
+        <InventoryItemModal
+          item={
+            inventoryModalState.mode === "edit"
+              ? inventoryModalState.item
+              : null
+          }
+          saving={actionLoading}
+          error={inventoryModalError}
+          onSave={async (values) => {
+            setInventoryModalError(null);
+            if (inventoryModalState.mode === "add") {
+              await runInventoryAction(
+                { action: "add", ...values },
+                () => setInventoryModalState(null),
+                (msg) => setInventoryModalError(msg),
+              );
+            } else {
+              await runInventoryAction(
+                {
+                  action: "edit",
+                  itemId: inventoryModalState.item.itemId,
+                  ...values,
+                },
+                () => setInventoryModalState(null),
+                (msg) => setInventoryModalError(msg),
+              );
+            }
+          }}
+          onCancel={() => {
+            setInventoryModalState(null);
+            setInventoryModalError(null);
+          }}
+        />
+      ) : null}
 
       {/* Condition Modals */}
       {isAddingCondition ? (

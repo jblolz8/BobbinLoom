@@ -479,6 +479,61 @@ export function mergeConcurrentPlaythroughEdits(
   }
 }
 
+/**
+ * Detects concurrent mid-story gameplay-state edits (`playerCharacter`,
+ * `inventory`, `itemCatalog`, `activeCharacters`, `characterTemplates`, or
+ * non-portrait fields of `characters`) that saved to disk while a turn was in
+ * flight. Background portrait generation (`avatarFile`/`avatars`) is excluded
+ * because `mergeConcurrentPlaythroughEdits` merges portrait changes safely.
+ */
+export function hasConcurrentGameplayStateConflict(
+  onDisk: Playthrough,
+  baseline: Playthrough,
+): boolean {
+  if (
+    JSON.stringify(onDisk.playerCharacter) !==
+      JSON.stringify(baseline.playerCharacter) ||
+    JSON.stringify(onDisk.inventory) !== JSON.stringify(baseline.inventory) ||
+    JSON.stringify(onDisk.itemCatalog ?? null) !==
+      JSON.stringify(baseline.itemCatalog ?? null) ||
+    JSON.stringify(onDisk.worldState) !==
+      JSON.stringify(baseline.worldState) ||
+    JSON.stringify(onDisk.activeCharacters ?? []) !==
+      JSON.stringify(baseline.activeCharacters ?? []) ||
+    JSON.stringify(onDisk.characterTemplates) !==
+      JSON.stringify(baseline.characterTemplates)
+  ) {
+    return true;
+  }
+
+  if (onDisk.characters.length !== baseline.characters.length) {
+    return true;
+  }
+
+  for (let i = 0; i < onDisk.characters.length; i += 1) {
+    const diskChar = onDisk.characters[i];
+    const baseChar = baseline.characters[i];
+    if (diskChar.id !== baseChar.id) return true;
+    const {
+      avatarFile: _da,
+      avatars: _das,
+      updatedAt: _du,
+      ...diskRest
+    } = diskChar;
+    const {
+      avatarFile: _ba,
+      avatars: _bas,
+      updatedAt: _bu,
+      ...baseRest
+    } = baseChar;
+    if (JSON.stringify(diskRest) !== JSON.stringify(baseRest)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function mergeConcurrentCharacterPortraits(
   dataDir: string,
   nextState: Playthrough,
@@ -992,6 +1047,15 @@ export async function retryAssistantTurn(
             ok: false as const,
             status: 409,
             error: "Playthrough timeline changed while retrying; please retry",
+          },
+        };
+      }
+      if (hasConcurrentGameplayStateConflict(onDisk, playthrough)) {
+        return {
+          result: {
+            ok: false as const,
+            status: 409,
+            error: "Playthrough state changed while retrying; please retry",
           },
         };
       }

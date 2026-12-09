@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { ChatMessage, Playthrough, RegexScript } from "../../../../schemas";
 import {
   applyRegexScripts,
@@ -529,7 +529,7 @@ export interface ChatMessageCardProps {
   showGenerationTime: boolean;
   actionLoading: boolean;
   loading: boolean;
-  editingMessageId: string | null;
+  isEditing: boolean;
   editDraft: string;
   onEditDraftChange: (value: string) => void;
   onStartEdit: (msg: ChatMessage) => void;
@@ -541,9 +541,9 @@ export interface ChatMessageCardProps {
   onBranchRequest?: (msg: ChatMessage) => void;
   onResummarizeChapter: (chapterId: string) => void;
   hasImageProvider: boolean;
-  imageGeneratingId: string | null;
-  imagePreviewMessageId: string | null;
-  imageDeletingId: string | null;
+  isGeneratingImage: boolean;
+  isPreviewingImagePrompt: boolean;
+  isDeletingImage: boolean;
   renderElapsedMs: number | null;
   promptElapsedMs: number | null;
   imageProgress?: ImageGenerationProgress | null;
@@ -563,7 +563,7 @@ export interface ChatMessageCardProps {
   regexMacroContext?: { userName?: string; charName?: string };
 }
 
-export function ChatMessageCard({
+function ChatMessageCardInner({
   message: msg,
   messageIndex,
   isRetrying,
@@ -577,7 +577,7 @@ export function ChatMessageCard({
   showGenerationTime,
   actionLoading,
   loading,
-  editingMessageId,
+  isEditing,
   editDraft,
   onEditDraftChange,
   onStartEdit,
@@ -589,9 +589,9 @@ export function ChatMessageCard({
   onBranchRequest,
   onResummarizeChapter,
   hasImageProvider,
-  imageGeneratingId,
-  imagePreviewMessageId,
-  imageDeletingId,
+  isGeneratingImage,
+  isPreviewingImagePrompt,
+  isDeletingImage,
   renderElapsedMs,
   promptElapsedMs,
   imageProgress,
@@ -712,7 +712,7 @@ export function ChatMessageCard({
             variant="ghost"
             className="message-action"
             onClick={() => onStartEdit(msg)}
-            disabled={actionLoading || editingMessageId === msg.id || loading}
+            disabled={actionLoading || isEditing || loading}
             leftIcon={<Icon name="Pencil" size={11} />}
           >
             Edit
@@ -779,7 +779,7 @@ export function ChatMessageCard({
         }
       />
 
-      {editingMessageId === msg.id ? (
+      {isEditing ? (
         <div className="edit-area">
           <TextArea
             value={editDraft}
@@ -838,9 +838,7 @@ export function ChatMessageCard({
         <div className="message-images">
           {msg.images.map((img) => {
             const imageActionBusy =
-              imageDeletingId === msg.id ||
-              imageGeneratingId === msg.id ||
-              imagePreviewMessageId === msg.id;
+              isDeletingImage || isGeneratingImage || isPreviewingImagePrompt;
             const captionText = imageCaption(img) || img.prompt;
             return (
               <div key={img.file} className="message-image-block">
@@ -872,14 +870,11 @@ export function ChatMessageCard({
                     size="xs"
                     round
                     icon="X"
-                    busy={imageDeletingId === msg.id}
+                    busy={isDeletingImage}
                     label="Remove this image"
                     title="Remove this image? The file is deleted if nothing else uses it."
                     onClick={() => onDeleteImage?.(msg, img.file)}
-                    disabled={
-                      imageDeletingId === msg.id ||
-                      imageGeneratingId === msg.id
-                    }
+                    disabled={isDeletingImage || isGeneratingImage}
                   />
                   {captionText ? (
                     <figcaption title={img.prompt}>{captionText}</figcaption>
@@ -934,7 +929,7 @@ export function ChatMessageCard({
 
       <div className="message-footer">
         {msg.role === "assistant" ? (
-          imageGeneratingId === msg.id ? (
+          isGeneratingImage ? (
             <>
               <span className="message-image-status">
                 <Icon name="Loader" size={12} className="animate-spin" />{" "}
@@ -986,7 +981,7 @@ export function ChatMessageCard({
                 Cancel
               </Button>
             </>
-          ) : imagePreviewMessageId === msg.id ? (
+          ) : isPreviewingImagePrompt ? (
             <>
               <span className="message-image-status">
                 <Icon name="Loader" size={12} className="animate-spin" />{" "}
@@ -1017,7 +1012,7 @@ export function ChatMessageCard({
                 !hasImageProvider ||
                 actionLoading ||
                 loading ||
-                imageDeletingId === msg.id
+                isDeletingImage
               }
               title={
                 !hasImageProvider
@@ -1044,9 +1039,9 @@ export function ChatMessageCard({
             disabled={
               actionLoading ||
               loading ||
-              imageDeletingId === msg.id ||
-              imageGeneratingId === msg.id ||
-              imagePreviewMessageId === msg.id
+              isDeletingImage ||
+              isGeneratingImage ||
+              isPreviewingImagePrompt
             }
             title="Upload a custom image or pick one from the playthrough gallery to attach to this message"
             leftIcon={<Icon name="ImagePlus" size={11} />}
@@ -1058,4 +1053,6 @@ export function ChatMessageCard({
     </article>
   );
 }
+
+export const ChatMessageCard = memo(ChatMessageCardInner);
 export default ChatMessageCard;

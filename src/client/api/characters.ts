@@ -12,6 +12,25 @@ import {
 } from "../utils/download";
 import type { BrainstormSession } from "../../engine/brainstorm";
 
+const charactersUpdatedListeners = new Set<() => void>();
+
+export function onCharactersUpdated(listener: () => void): () => void {
+  charactersUpdatedListeners.add(listener);
+  return () => {
+    charactersUpdatedListeners.delete(listener);
+  };
+}
+
+function notifyCharactersUpdated() {
+  for (const listener of charactersUpdatedListeners) {
+    try {
+      listener();
+    } catch {
+      /* isolate observer errors from API callers */
+    }
+  }
+}
+
 export type CharacterTemplateUpdate = Partial<
   Pick<CharacterTemplate, "name" | "title" | "creator" | "cardVersion" | "parentId" | "content" | "creatorNotes" | "tags">
 >;
@@ -29,14 +48,16 @@ export type ImportCharacterResult = {
 
 /** Import a CCv2 card (PNG with embedded `chara` JSON, or standalone JSON).
  *  `dataBase64` is the raw file content base64-encoded (no data: prefix). */
-export function importCharacter(
+export async function importCharacter(
   fileName: string,
   dataBase64: string,
 ): Promise<ImportCharacterResult> {
-  return request<ImportCharacterResult>("/api/characters/import", {
+  const res = await request<ImportCharacterResult>("/api/characters/import", {
     method: "POST",
     body: JSON.stringify({ fileName, dataBase64 }),
   });
+  notifyCharactersUpdated();
+  return res;
 }
 
 export type CharacterEditPayload = {
@@ -101,7 +122,7 @@ export function clearBrainstormSession(
 
 export type CharacterCreateOptions = Omit<CharacterTemplateUpdate, "name">;
 
-export function createCharacter(
+export async function createCharacter(
   name: string,
   titleOrOptions?: string | CharacterCreateOptions,
 ): Promise<CharacterTemplate> {
@@ -111,32 +132,45 @@ export function createCharacter(
   } else if (titleOrOptions) {
     Object.assign(payload, titleOrOptions);
   }
-  return request<CharacterTemplate>("/api/characters", {
+  const res = await request<CharacterTemplate>("/api/characters", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+  notifyCharactersUpdated();
+  return res;
 }
 
-export function updateCharacter(
+export async function updateCharacter(
   id: string,
   updates: CharacterTemplateUpdate,
 ): Promise<CharacterTemplate> {
-  return request<CharacterTemplate>(`/api/characters/${id}`, {
+  const res = await request<CharacterTemplate>(`/api/characters/${id}`, {
     method: "PUT",
     body: JSON.stringify(updates),
   });
+  notifyCharactersUpdated();
+  return res;
 }
 
-export function duplicateCharacter(id: string): Promise<CharacterTemplate> {
-  return request<CharacterTemplate>(`/api/characters/${id}/duplicate`, {
+export async function duplicateCharacter(id: string): Promise<CharacterTemplate> {
+  const res = await request<CharacterTemplate>(`/api/characters/${id}/duplicate`, {
     method: "POST",
   });
+  notifyCharactersUpdated();
+  return res;
 }
 
-export function detachCharacterCcv2(id: string): Promise<{ record: CharacterTemplate }> {
-  return request<{ record: CharacterTemplate }>(`/api/characters/${id}/detach-ccv2`, {
-    method: "POST",
-  });
+export async function detachCharacterCcv2(
+  id: string,
+): Promise<{ record: CharacterTemplate }> {
+  const res = await request<{ record: CharacterTemplate }>(
+    `/api/characters/${id}/detach-ccv2`,
+    {
+      method: "POST",
+    },
+  );
+  notifyCharactersUpdated();
+  return res;
 }
 
 export type CharacterExportOptions = {
@@ -177,45 +211,52 @@ export async function downloadCharacterExport(
   return actualFormat;
 }
 
-export function deleteCharacter(id: string): Promise<void> {
-  return request<void>(`/api/characters/${id}`, { method: "DELETE" });
+export async function deleteCharacter(id: string): Promise<void> {
+  await request<void>(`/api/characters/${id}`, { method: "DELETE" });
+  notifyCharactersUpdated();
 }
 
-export function uploadCharacterAvatar(
+export async function uploadCharacterAvatar(
   id: string,
   type: "portrait" | "profile",
   dataBase64: string,
   fileName?: string,
 ): Promise<{ record: CharacterTemplate }> {
-  return request<{ record: CharacterTemplate }>(
+  const res = await request<{ record: CharacterTemplate }>(
     `/api/characters/${id}/avatar`,
     {
       method: "POST",
       body: JSON.stringify({ type, dataBase64, fileName }),
     },
   );
+  notifyCharactersUpdated();
+  return res;
 }
 
-export function restoreOriginalCharacterAvatar(
+export async function restoreOriginalCharacterAvatar(
   id: string,
 ): Promise<{ record: CharacterTemplate }> {
-  return request<{ record: CharacterTemplate }>(
+  const res = await request<{ record: CharacterTemplate }>(
     `/api/characters/${id}/avatar/restore`,
     {
       method: "POST",
     },
   );
+  notifyCharactersUpdated();
+  return res;
 }
 
-export function deleteCharacterProfileAvatar(
+export async function deleteCharacterProfileAvatar(
   id: string,
 ): Promise<{ record: CharacterTemplate }> {
-  return request<{ record: CharacterTemplate }>(
+  const res = await request<{ record: CharacterTemplate }>(
     `/api/characters/${id}/avatar/profile`,
     {
       method: "DELETE",
     },
   );
+  notifyCharactersUpdated();
+  return res;
 }
 
 export function getCharacterAvatarUrl(
@@ -230,13 +271,13 @@ export function getCharacterAvatarUrl(
   return `/api/characters/${id}/avatar${qs ? `?${qs}` : ""}`;
 }
 
-export function saveCharacterToLibrary(
+export async function saveCharacterToLibrary(
   playthroughId: string,
   characterId: string,
   mode: "update" | "newVersion" = "update",
   overwritePortrait?: boolean,
 ): Promise<SaveToLibraryResult> {
-  return request<SaveToLibraryResult>(
+  const res = await request<SaveToLibraryResult>(
     `/api/playthroughs/${playthroughId}/characters/${characterId}/save-to-library`,
     {
       method: "POST",
@@ -246,6 +287,8 @@ export function saveCharacterToLibrary(
       }),
     },
   );
+  notifyCharactersUpdated();
+  return res;
 }
 
 export function editCharacter(
@@ -304,14 +347,19 @@ export function convertCharacterGenerate(
   });
 }
 
-export function convertCharacterApply(
+export async function convertCharacterApply(
   id: string,
   content: string,
 ): Promise<ConvertApplyResult> {
-  return request<ConvertApplyResult>(`/api/characters/${id}/convert`, {
-    method: "POST",
-    body: JSON.stringify({ action: "apply", content }),
-  });
+  const res = await request<ConvertApplyResult>(
+    `/api/characters/${id}/convert`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action: "apply", content }),
+    },
+  );
+  notifyCharactersUpdated();
+  return res;
 }
 
 // ── Reformat an existing BL sheet into a target character format ──
@@ -344,14 +392,19 @@ export function reformatCharacterGenerate(
   });
 }
 
-export function reformatCharacterApply(
+export async function reformatCharacterApply(
   id: string,
   content: string,
 ): Promise<ConvertApplyResult> {
-  return request<ConvertApplyResult>(`/api/characters/${id}/reformat`, {
-    method: "POST",
-    body: JSON.stringify({ action: "apply", content }),
-  });
+  const res = await request<ConvertApplyResult>(
+    `/api/characters/${id}/reformat`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action: "apply", content }),
+    },
+  );
+  notifyCharactersUpdated();
+  return res;
 }
 
 // ── AI Tag Suggestion ──

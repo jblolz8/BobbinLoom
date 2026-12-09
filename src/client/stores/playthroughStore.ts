@@ -126,6 +126,7 @@ export function createPlaythroughStore(
     imageAbortController: null,
     imageProgressStop: null,
     contextUsageSeq: 0,
+    externalActionCount: 0,
     draftFlushTimer: null,
   };
 
@@ -150,7 +151,10 @@ export function createPlaythroughStore(
       setLastPatchInfo: (lastPatchInfo) => set({ lastPatchInfo }),
       setCancelledNotice: (cancelledNotice) => set({ cancelledNotice }),
       setFailedNotice: (failedNotice) => set({ failedNotice }),
-      setTokenUsage: (tokenUsage) => set({ tokenUsage }),
+      setTokenUsage: (tokenUsage) => {
+        runtime.contextUsageSeq += 1;
+        set({ tokenUsage });
+      },
       setRawInput: (rawInput) => set({ rawInput }),
       setRawOutput: (rawOutput) => set({ rawOutput }),
       setEditDraft: (editDraft) => set({ editDraft }),
@@ -174,6 +178,7 @@ export function createPlaythroughStore(
       confirmBranch: lifecycle.confirmBranch,
       handleResummarizeChapter: lifecycle.handleResummarizeChapter,
       handleWorldStateAction: lifecycle.handleWorldStateAction,
+      runExternalAction: lifecycle.runExternalAction,
 
       // Turn actions
       handleSend: turns.handleSend,

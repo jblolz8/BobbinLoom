@@ -14,6 +14,7 @@ export type InfoPanelProps = {
   tokenUsage?: TokenUsage | null;
   onPlaythroughChange: (
     updated: Playthrough | ((prev: Playthrough) => Playthrough),
+    options?: { skipContextRefresh?: boolean },
   ) => void;
   onViewChapter: (chapterId: string) => void;
   onCloseChapterComplete: (tokenUsage: TokenUsage) => void;
@@ -30,8 +31,9 @@ export type InfoPanelProps = {
   ) => void;
   onOpenLibrary?: (templateId: string) => void;
   onOpenTimelines?: () => void;
-  onRefreshContextUsage?: (playthroughId: string) => void;
   actionLoading: boolean;
+  /** True while a turn is streaming or another playthrough mutation is in flight. */
+  isBusy?: boolean;
   imagePromptPreview?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -86,13 +88,17 @@ export function InfoPanel(props: InfoPanelProps) {
       <div className="info-panel-body">
         <Tabs.Panel active={activeTab === "player"}>
           <PlayerTab
+            key={playthrough.id}
             playthrough={playthrough}
+            isBusy={props.isBusy}
             onPlaythroughChange={props.onPlaythroughChange}
           />
         </Tabs.Panel>
         <Tabs.Panel active={activeTab === "chars"}>
           <CharsTab
+            key={playthrough.id}
             playthrough={playthrough}
+            isBusy={props.isBusy}
             onPlaythroughChange={props.onPlaythroughChange}
             onOpenLibrary={props.onOpenLibrary}
             imagePromptPreview={props.imagePromptPreview}
@@ -112,7 +118,6 @@ export function InfoPanel(props: InfoPanelProps) {
             resummarizingChapterId={props.resummarizingChapterId}
             onStartNewWithSameScenario={props.onStartNewWithSameScenario}
             onOpenTimelines={props.onOpenTimelines}
-            onRefreshContextUsage={props.onRefreshContextUsage}
           />
         </Tabs.Panel>
       </div>

@@ -5,6 +5,7 @@ import type {
   PromptEntryRole,
 } from "../../../../../schemas";
 import { listLorebooks, updatePlaythroughContext } from "../../../../api";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   Badge,
   Button,
@@ -38,7 +39,6 @@ export type JournalStoryContextCardProps = {
     initialCastIds: string[] | undefined,
     originalName: string,
   ) => void;
-  onRefreshContextUsage?: (playthroughId: string) => void;
 };
 
 export function JournalStoryContextCard({
@@ -46,8 +46,8 @@ export function JournalStoryContextCard({
   actionLoading,
   onPlaythroughChange,
   onStartNewWithSameScenario,
-  onRefreshContextUsage,
 }: JournalStoryContextCardProps) {
+  const lorebooksRevision = usePreferencesStore((s) => s.lorebooksRevision);
   const [lorebookSummaries, setLorebookSummaries] = useState<LorebookSummary[]>(
     [],
   );
@@ -87,10 +87,18 @@ export function JournalStoryContextCard({
   const [authorNoteError, setAuthorNoteError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     listLorebooks()
-      .then(setLorebookSummaries)
-      .catch(() => setLorebookSummaries([]));
-  }, [playthrough.id]);
+      .then((list) => {
+        if (!cancelled) setLorebookSummaries(list);
+      })
+      .catch(() => {
+        if (!cancelled) setLorebookSummaries([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [playthrough.id, lorebooksRevision]);
 
   // Reset inline edit states whenever switching playthroughs.
   useEffect(() => {
@@ -131,7 +139,6 @@ export function JournalStoryContextCard({
         scenarioDescription: scenarioDraft,
       });
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setEditingScenario(false);
     } catch (e) {
       setScenarioError(e instanceof Error ? e.message : String(e));
@@ -154,7 +161,6 @@ export function JournalStoryContextCard({
         lorebookIds: lorebookDraftIds,
       });
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setEditingLorebooks(false);
     } catch (e) {
       setLorebookError(e instanceof Error ? e.message : String(e));
@@ -183,7 +189,6 @@ export function JournalStoryContextCard({
         },
       });
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setNoteEnabled(nextEnabled);
     } catch (e) {
       setAuthorNoteError(e instanceof Error ? e.message : String(e));
@@ -219,7 +224,6 @@ export function JournalStoryContextCard({
           : null,
       });
       onPlaythroughChange(updated);
-      onRefreshContextUsage?.(updated.id);
       setEditingAuthorNote(false);
     } catch (e) {
       setAuthorNoteError(e instanceof Error ? e.message : String(e));
@@ -550,7 +554,7 @@ export function JournalStoryContextCard({
                 {attachedLorebooks.length} attached
               </Badge>
             ) : null}
-            {!editingLorebooks && lorebookSummaries.length > 0 && (
+            {!editingLorebooks && (
               <Button
                 variant="ghost"
                 size="xs"
@@ -590,7 +594,12 @@ export function JournalStoryContextCard({
               />
             )}
             <Stack direction="column" align="stretch" gap="2xs" fullWidth>
-              {filteredLorebooks.length === 0 ? (
+              {lorebookSummaries.length === 0 ? (
+                <StatusMessage variant="inline" tone="neutral" icon="BookOpen">
+                  No lorebooks in your library yet — create or import one from
+                  the top Lorebooks menu.
+                </StatusMessage>
+              ) : filteredLorebooks.length === 0 ? (
                 <StatusMessage variant="inline" tone="neutral" icon="Search">
                   No lorebooks match &ldquo;{lorebookSearch}&rdquo;
                 </StatusMessage>

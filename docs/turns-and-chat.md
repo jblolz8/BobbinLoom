@@ -96,6 +96,13 @@ bubble displays its sequential index (`#0`, `#1`, `#2`...). **Message Font Size*
 typography density across `ChatPanel`, and the Scene Overview displays the total turn count along
 with a breakdown of player and assistant turns.
 
+## Searching & exporting the story
+
+At the top of the chat panel, a compact toolbar provides two reading utilities:
+
+- **Search Story**: Searches across all visible live and archived chapter messages (excluding synthetic hidden system prompts), displaying match snippets with chapter and speaker badges (`<playerName>`, `Narrator`, `System`). Clicking a result — or stepping with Previous/Next — jumps directly to that message and automatically switches chapters when a hit lives in an archived chapter.
+- **Export Story**: Downloads a clean, human-readable transcript of the entire story (including chapter headings and summaries) as **Markdown (`.md`)** or **Plain Text (`.txt`)** directly from the chat toolbar — or from any playthrough card's **⋮** menu via `GET /api/playthroughs/:id/export-story?format=md|txt`.
+
 ## The debug box
 
 When the debug panel is enabled for the chat, each turn exposes three tabs:

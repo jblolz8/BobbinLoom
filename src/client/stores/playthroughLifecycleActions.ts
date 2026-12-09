@@ -20,6 +20,103 @@ import {
   type PlaythroughStoreSet,
 } from "./playthroughTypes";
 
+/**
+ * Ordered cheap-to-heavy so `didPromptContextChange` short-circuits on small
+ * prompt fields (`scenarioDescription`, `authorNote`, `lorebookIds`, etc.)
+ * before traversing larger arrays (`memoryEvents`, `messages`).
+ */
+const PROMPT_CONTEXT_KEYS = [
+  "scenarioDescription",
+  "authorNote",
+  "lorebookIds",
+  "activeCharacters",
+  "worldState",
+  "inventory",
+  "itemCatalog",
+  "playerCharacter",
+  "storyMetaSummaries",
+  "chapters",
+  "characters",
+  "characterTemplates",
+  "memoryLayers",
+  "memoryEvents",
+  "messages",
+] as const;
+
+const IGNORED_MEMORY_KEYS = new Set(["embedding", "embeddingModel"]);
+const IGNORED_MESSAGE_KEYS = new Set(["images"]);
+
+function isStructurallyEqual(
+  a: unknown,
+  b: unknown,
+  ignoredKeys?: ReadonlySet<string>,
+): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || a === undefined || b === undefined) {
+    return a === b;
+  }
+  if (typeof a !== "object" || typeof b !== "object") return false;
+
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b)) return false;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!isStructurallyEqual(a[i], b[i], ignoredKeys)) return false;
+    }
+    return true;
+  }
+
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (ignoredKeys?.has(k)) continue;
+    const valA = objA[k];
+    const valB = objB[k];
+    if (valA === undefined && valB === undefined) continue;
+    if (!isStructurallyEqual(valA, valB, ignoredKeys)) return false;
+  }
+  for (let i = 0; i < keysB.length; i += 1) {
+    const k = keysB[i];
+    if (ignoredKeys?.has(k)) continue;
+    if (objA[k] === undefined && objB[k] !== undefined) return false;
+  }
+  return true;
+}
+
+/**
+ * Pure check determining whether a same-playthrough update altered any field
+ * read by `assembleTurnPrompt`. Uses O(1) reference short-circuiting first,
+ * then zero-allocation structural equality (ignoring heavy non-prompt fields
+ * like float `embedding` vectors and message `images` provenance blobs) so
+ * non-prompt updates (`cover`, `galleryImages`, `tags`) never stall the UI or
+ * trigger redundant `/context-usage` polls.
+ */
+export function didPromptContextChange(
+  prev: Playthrough | null,
+  next: Playthrough,
+): boolean {
+  if (!prev || prev.id !== next.id) return false;
+  for (const key of PROMPT_CONTEXT_KEYS) {
+    const prevVal = prev[key];
+    const nextVal = next[key];
+    if (prevVal === nextVal) continue;
+    const ignored =
+      key === "memoryEvents" || key === "memoryLayers"
+        ? IGNORED_MEMORY_KEYS
+        : key === "messages"
+          ? IGNORED_MESSAGE_KEYS
+          : undefined;
+    if (!isStructurallyEqual(prevVal, nextVal, ignored)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function cancelPendingDraftTimer(runtime: PlaythroughStoreRuntime): void {
   if (runtime.draftFlushTimer !== null) {
     clearTimeout(runtime.draftFlushTimer);
@@ -79,6 +176,7 @@ export function createPlaythroughLifecycleActions(
     runtime.imageAbortController = null;
     imgController?.abort();
 
+    runtime.externalActionCount = 0;
     get().stopImageProgress();
     set({
       loading: false,
@@ -211,7 +309,9 @@ export function createPlaythroughLifecycleActions(
       | Playthrough
       | null
       | ((prev: Playthrough | null) => Playthrough | null),
+    options?: { skipContextRefresh?: boolean },
   ) {
+    let refreshId: string | null = null;
     set((state) => {
       const next =
         typeof updater === "function" ? updater(state.playthrough) : updater;
@@ -222,8 +322,17 @@ export function createPlaythroughLifecycleActions(
       ) {
         return state;
       }
+      if (
+        !options?.skipContextRefresh &&
+        didPromptContextChange(state.playthrough, next)
+      ) {
+        refreshId = next.id;
+      }
       return { playthrough: next };
     });
+    if (refreshId) {
+      refreshContextUsage(refreshId);
+    }
   }
 
   function setInput(val: string) {
@@ -468,6 +577,7 @@ export function createPlaythroughLifecycleActions(
       );
       if (!isRequestCurrent(runtime.session, ticket)) return null;
       set({ playthrough: updated });
+      refreshContextUsage(updated.id);
       return null;
     } catch (e) {
       if (!isRequestCurrent(runtime.session, ticket)) return null;
@@ -477,6 +587,25 @@ export function createPlaythroughLifecycleActions(
     } finally {
       if (isRequestCurrent(runtime.session, ticket)) {
         set({ actionLoading: false });
+      }
+    }
+  }
+
+  async function runExternalAction<T>(task: () => Promise<T>): Promise<T> {
+    const startEpoch = runtime.session.sessionEpoch;
+    runtime.externalActionCount += 1;
+    set({ actionLoading: true });
+    try {
+      return await task();
+    } finally {
+      if (runtime.session.sessionEpoch === startEpoch) {
+        runtime.externalActionCount = Math.max(
+          0,
+          runtime.externalActionCount - 1,
+        );
+        if (runtime.externalActionCount === 0) {
+          set({ actionLoading: false });
+        }
       }
     }
   }
@@ -495,6 +624,7 @@ export function createPlaythroughLifecycleActions(
     confirmBranch,
     handleResummarizeChapter,
     handleWorldStateAction,
+    runExternalAction,
     abortAndClearInFlight,
   };
 }

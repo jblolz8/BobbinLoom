@@ -21,6 +21,7 @@ import {
   applyLandscapeCardWidth,
   deletePlaythrough,
   downloadPlaythroughExport,
+  downloadStoryExport,
   duplicatePlaythrough,
   importPlaythroughArchive,
   listPlaythroughs,
@@ -1066,6 +1067,21 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
     }
   }
 
+  async function handleExportStory(
+    p: PlaythroughSummary,
+    format: "md" | "txt",
+  ) {
+    if (exportingId) return;
+    setExportingId(p.id);
+    try {
+      await downloadStoryExport(p.id, p.name, format);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExportingId(null);
+    }
+  }
+
   async function handleDuplicate(id: string) {
     if (duplicatingId) return;
     setDuplicatingId(id);
@@ -1204,6 +1220,7 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
         onExportRequest={(includeTimelines) =>
           void handleExport(p, includeTimelines)
         }
+        onExportStoryRequest={(format) => void handleExportStory(p, format)}
         onDuplicateRequest={() => void handleDuplicate(p.id)}
         onDeleteRequest={() => requestDelete(p)}
       />
@@ -1227,6 +1244,7 @@ export function PlaythroughShelfContent(props: PlaythroughShelfContentProps) {
         onExportRequest={(includeTimelines) =>
           void handleExport(p, includeTimelines)
         }
+        onExportStoryRequest={(format) => void handleExportStory(p, format)}
         onDuplicateRequest={() => void handleDuplicate(p.id)}
         onDeleteRequest={() => requestDelete(p)}
       />
@@ -1395,6 +1413,7 @@ type ItemProps = {
   onEditTagsRequest: (id: string, currentName: string) => void;
   onOpenTimelines?: (id: string, currentName: string) => void;
   onExportRequest: (includeTimelines: boolean) => void;
+  onExportStoryRequest: (format: "md" | "txt") => void;
   onDuplicateRequest: () => void;
   onDeleteRequest: () => void;
 };
@@ -1785,6 +1804,7 @@ function buildPlaythroughMenuItems(params: {
   onRenameRequest: (id: string, currentName: string) => void;
   onEditTagsRequest: (id: string, currentName: string) => void;
   onExportRequest: (includeTimelines: boolean) => void;
+  onExportStoryRequest: (format: "md" | "txt") => void;
   onDuplicateRequest: () => void;
   onDeleteRequest: () => void;
 }): ActionsMenuItem[] {
@@ -1797,6 +1817,7 @@ function buildPlaythroughMenuItems(params: {
     onRenameRequest,
     onEditTagsRequest,
     onExportRequest,
+    onExportStoryRequest,
     onDuplicateRequest,
     onDeleteRequest,
   } = params;
@@ -1825,6 +1846,18 @@ function buildPlaythroughMenuItems(params: {
       icon: "Download",
       disabled: isExporting,
       onClick: () => onExportRequest(false),
+    },
+    {
+      label: isExporting ? "Exporting…" : "Export Story (.md)",
+      icon: "FileText",
+      disabled: isExporting,
+      onClick: () => onExportStoryRequest("md"),
+    },
+    {
+      label: isExporting ? "Exporting…" : "Export Story (.txt)",
+      icon: "AlignLeft",
+      disabled: isExporting,
+      onClick: () => onExportStoryRequest("txt"),
     },
     ...(hasTimelines
       ? [
@@ -1868,6 +1901,7 @@ function PlaythroughCard(props: ItemProps) {
     onEditTagsRequest,
     onOpenTimelines,
     onExportRequest,
+    onExportStoryRequest,
     onDuplicateRequest,
     onDeleteRequest,
   } = props;
@@ -1945,6 +1979,7 @@ function PlaythroughCard(props: ItemProps) {
                   onRenameRequest,
                   onEditTagsRequest,
                   onExportRequest,
+                  onExportStoryRequest,
                   onDuplicateRequest,
                   onDeleteRequest,
                 })}
@@ -2011,6 +2046,7 @@ function PlaythroughRow(props: ItemProps) {
     onEditTagsRequest,
     onOpenTimelines,
     onExportRequest,
+    onExportStoryRequest,
     onDuplicateRequest,
     onDeleteRequest,
   } = props;
@@ -2088,6 +2124,7 @@ function PlaythroughRow(props: ItemProps) {
                   onRenameRequest,
                   onEditTagsRequest,
                   onExportRequest,
+                  onExportStoryRequest,
                   onDuplicateRequest,
                   onDeleteRequest,
                 })}

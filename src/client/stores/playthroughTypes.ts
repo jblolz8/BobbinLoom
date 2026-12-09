@@ -133,6 +133,7 @@ export interface PlaythroughStoreRuntime {
   imageAbortController: AbortController | null;
   imageProgressStop: (() => void) | null;
   contextUsageSeq: number;
+  externalActionCount: number;
   draftFlushTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -208,6 +209,7 @@ export interface PlaythroughStoreActions {
       | Playthrough
       | null
       | ((prev: Playthrough | null) => Playthrough | null),
+    options?: { skipContextRefresh?: boolean },
   ) => void;
   setInput: (val: string) => void;
   setChoices: (choices: string[]) => void;
@@ -256,6 +258,7 @@ export interface PlaythroughStoreActions {
     name?: string,
     description?: string,
   ) => Promise<string | null>;
+  runExternalAction: <T>(task: () => Promise<T>) => Promise<T>;
 
   // Turn actions
   handleSend: () => Promise<void>;
