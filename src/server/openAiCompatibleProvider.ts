@@ -709,11 +709,13 @@ export class OpenAICompatibleProvider {
     queryEmbedding: number[] = [],
     activeEmbeddingModel?: string | null,
     onStreamEvent?: (event: TurnStreamEvent) => void,
+    lookupLorebook?: (id: string) => LorebookFile | null,
   ): Promise<ProviderTurn> {
     const {
       messages,
       promptUsage,
       warnings: promptWarnings,
+      nextLorebookTimingStates,
     } = assembleTurnPrompt(
       input,
       state,
@@ -728,11 +730,17 @@ export class OpenAICompatibleProvider {
       },
       promptConfig,
       {
+        ...(lookupLorebook ? { getLorebook: lookupLorebook } : {}),
         jsonMode: this.config.jsonMode,
         globalRegexScripts,
         activeEmbeddingModel,
       },
     );
+
+    const attachLorebookTiming = (result: ProviderTurn): ProviderTurn =>
+      nextLorebookTimingStates !== undefined
+        ? { ...result, nextLorebookTimingStates }
+        : result;
 
     const body: Record<string, unknown> = {
       model: this.config.model,
@@ -748,35 +756,41 @@ export class OpenAICompatibleProvider {
 
     const rawInput = JSON.stringify(body);
     if (!onStreamEvent) {
-      return this.executeBufferedTurn(
-        body,
-        rawInput,
-        promptUsage,
-        promptWarnings,
-        choicesEnabled,
-        signal,
-      );
-    }
-
-    try {
-      return await this.executeStreamingTurn(
-        body,
-        rawInput,
-        promptUsage,
-        promptWarnings,
-        choicesEnabled,
-        onStreamEvent,
-        signal,
-      );
-    } catch (error) {
-      if (error instanceof StreamUnsupportedError && !signal?.aborted) {
-        return this.executeBufferedTurn(
+      return attachLorebookTiming(
+        await this.executeBufferedTurn(
           body,
           rawInput,
           promptUsage,
           promptWarnings,
           choicesEnabled,
           signal,
+        ),
+      );
+    }
+
+    try {
+      return attachLorebookTiming(
+        await this.executeStreamingTurn(
+          body,
+          rawInput,
+          promptUsage,
+          promptWarnings,
+          choicesEnabled,
+          onStreamEvent,
+          signal,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof StreamUnsupportedError && !signal?.aborted) {
+        return attachLorebookTiming(
+          await this.executeBufferedTurn(
+            body,
+            rawInput,
+            promptUsage,
+            promptWarnings,
+            choicesEnabled,
+            signal,
+          ),
         );
       }
       throw error;

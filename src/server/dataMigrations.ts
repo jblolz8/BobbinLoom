@@ -13,41 +13,46 @@ export const CURRENT_PLAYTHROUGH_VERSION = 2;
 type MigrationFn = (raw: unknown) => unknown;
 
 /** Version chains: maps a source version to the migration producing the next
- *  version's shape. Empty today (v1 is current) — the seam is the machinery,
- *  exercised by synthetic fixtures. */
+ *  version's shape (v1 → v2 currently active). */
 const playthroughMigrations: Record<number, MigrationFn> = {
   1: (raw: any) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
     const data = { ...raw };
 
-    // Helper to migrate worldState for a given state object (root or snapshot)
+    // Helper to migrate worldState for a given state object (root or snapshot).
+    // Leaves non-array corrupt `worldState` untouched so PlaythroughSchema rejects it cleanly (BUG-099).
     const migrateWorldState = (stateObj: any) => {
-      stateObj.worldState = stateObj.worldState || [];
-      let idCounter = 1;
-      if (Array.isArray(stateObj.flags)) {
-        for (const flag of stateObj.flags) {
-          if (typeof flag === "string") {
-            stateObj.worldState.push({
-              id: `ws_mig_f_${idCounter++}`,
-              name: flag,
-              description: "",
-            });
+      if (stateObj.worldState === undefined || stateObj.worldState === null) {
+        stateObj.worldState = [];
+      }
+      if (Array.isArray(stateObj.worldState)) {
+        let idCounter = 1;
+        if (Array.isArray(stateObj.flags)) {
+          for (const flag of stateObj.flags) {
+            if (typeof flag === "string") {
+              stateObj.worldState.push({
+                id: `ws_mig_f_${idCounter++}`,
+                name: flag,
+                description: "",
+              });
+            }
           }
         }
-      }
-      if (Array.isArray(stateObj.quests)) {
-        for (const quest of stateObj.quests) {
-          if (
-            quest &&
-            typeof quest === "object" &&
-            typeof quest.name === "string"
-          ) {
-            const status = quest.status ? ` [${quest.status}]` : "";
-            stateObj.worldState.push({
-              id: quest.id || `ws_mig_q_${idCounter++}`,
-              name: quest.name + status,
-              description:
-                typeof quest.summary === "string" ? quest.summary : "",
-            });
+        if (Array.isArray(stateObj.quests)) {
+          for (const quest of stateObj.quests) {
+            if (
+              quest &&
+              typeof quest === "object" &&
+              typeof quest.name === "string"
+            ) {
+              const status = quest.status ? ` [${quest.status}]` : "";
+              stateObj.worldState.push({
+                id: quest.id || `ws_mig_q_${idCounter++}`,
+                name: quest.name + status,
+                description:
+                  typeof quest.summary === "string" ? quest.summary : "",
+              });
+            }
           }
         }
       }
@@ -55,29 +60,39 @@ const playthroughMigrations: Record<number, MigrationFn> = {
       delete stateObj.quests;
     };
 
+    const extractValidCharacterIds = (chars: unknown): string[] =>
+      Array.isArray(chars)
+        ? chars
+            .filter(
+              (c): c is { id: string } =>
+                Boolean(c) &&
+                typeof c === "object" &&
+                typeof (c as Record<string, unknown>).id === "string",
+            )
+            .map((c) => c.id)
+        : [];
+
     // Migrate root
     migrateWorldState(data);
     data.activeCharacters =
-      data.activeCharacters ??
-      (Array.isArray(data.characters)
-        ? data.characters.map((c: any) => c.id)
-        : []);
+      data.activeCharacters ?? extractValidCharacterIds(data.characters);
 
     delete data.npcs;
     delete data.locationCatalog;
     delete data.locationId;
 
     // Migrate snapshots
-    if (data.snapshots && typeof data.snapshots === "object") {
+    if (
+      data.snapshots &&
+      typeof data.snapshots === "object" &&
+      !Array.isArray(data.snapshots)
+    ) {
       for (const key of Object.keys(data.snapshots)) {
         const snap = data.snapshots[key];
-        if (snap && typeof snap === "object") {
+        if (snap && typeof snap === "object" && !Array.isArray(snap)) {
           migrateWorldState(snap);
           snap.activeCharacters =
-            snap.activeCharacters ??
-            (Array.isArray(snap.characters)
-              ? snap.characters.map((c: any) => c.id)
-              : []);
+            snap.activeCharacters ?? extractValidCharacterIds(snap.characters);
         }
       }
     }
@@ -131,12 +146,23 @@ export function migratePlaythrough(raw: unknown): MigrationResult<Playthrough> {
     return { ok: false, reason: "newer than supported" };
   }
   const from = version ?? 1;
-  const { data, migratedFrom } = runChain(
-    raw,
-    from,
-    playthroughMigrations,
-    CURRENT_PLAYTHROUGH_VERSION,
-  );
+  let data: unknown;
+  let migratedFrom: number | undefined;
+  try {
+    const chainResult = runChain(
+      raw,
+      from,
+      playthroughMigrations,
+      CURRENT_PLAYTHROUGH_VERSION,
+    );
+    data = chainResult.data;
+    migratedFrom = chainResult.migratedFrom;
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `migration error: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   const parsed = PlaythroughSchema.safeParse(data);
   if (!parsed.success) {
     return {

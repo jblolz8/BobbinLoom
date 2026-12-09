@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ActivatedLorebookEntryInfoSchema,
   AuthorNoteSchema,
   EntryTimingStateSchema,
   InventoryRefSchema,
@@ -128,6 +129,8 @@ export const ChatMessageSchema = z.object({
       warnings: z.array(z.string()).default([]),
     })
     .optional(),
+  /** Compact lorebook activation diagnostics recorded for this turn (omitted when empty). */
+  lorebookActivations: z.array(ActivatedLorebookEntryInfoSchema).optional(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 

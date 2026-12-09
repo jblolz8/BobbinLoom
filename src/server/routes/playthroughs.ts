@@ -815,8 +815,12 @@ export const playthroughRoutes: FastifyPluginAsync<
       },
       loadPromptConfig(settingsDir).promptConfig,
       {
+        ...(lorebooksDir
+          ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
+          : {}),
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
         activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
+        lorebookRng: () => 0.5,
       },
     );
     return buildTokenUsage(
@@ -1219,8 +1223,12 @@ export const playthroughRoutes: FastifyPluginAsync<
       },
       loadPromptConfig(settingsDir).promptConfig,
       {
+        ...(lorebooksDir
+          ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
+          : {}),
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
         activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
+        lorebookRng: () => 0.5,
       },
     );
     return {

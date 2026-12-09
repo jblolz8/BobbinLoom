@@ -10,9 +10,12 @@ import {
 import { ITEMS } from "../../engine/demoData";
 import {
   buildMemoryQueryText,
+  collectLorebookEntries,
   retrieveMemoriesVector,
   scanLorebooks,
-  type ActivatedEntry,
+  toActivatedLorebookEntryInfo,
+  updateLorebookTimingRecord,
+  type LorebookInput,
 } from "../../engine/engine";
 import {
   evaluatePromptMacros,
@@ -36,6 +39,7 @@ import {
   REGEX_PLACEMENT,
 } from "../../engine/regexEngine";
 import type {
+  ActivatedLorebookEntryInfo,
   EntryTimingState,
   LorebookEntry,
   LorebookFile,
@@ -632,6 +636,8 @@ export type AssembledTurnPrompt = {
   /** Non-blocking assembly warnings (e.g. skipped assistant_prefill under JSON
    *  mode, unrecognized `{{...}}` macros, regex budget exceeded). */
   warnings?: string[];
+  /** Exact next `lorebookTimingStates` derived from the single-pass scan (present when lorebooks are attached). */
+  nextLorebookTimingStates?: Record<string, EntryTimingState>;
 };
 
 export type AssembleTurnPromptOptions = {
@@ -644,6 +650,8 @@ export type AssembleTurnPromptOptions = {
   /** Active embeddings model ID (when embeddings override is enabled) for
    *  guarding cross-model cosine comparisons in `retrieveMemoriesVector`. */
   activeEmbeddingModel?: string | null;
+  /** Injectable PRNG for deterministic lorebook probability / groupWeight selection (e.g. read-only meter probes). */
+  lorebookRng?: () => number;
 };
 
 type LorebookSegments = {
@@ -654,6 +662,8 @@ type LorebookSegments = {
 
 type CollectedLorebookSegments = LorebookSegments & {
   depthEntries: DepthInjection[];
+  activatedEntries: ActivatedLorebookEntryInfo[];
+  nextTimingStates?: Record<string, EntryTimingState>;
 };
 
 const isLorebookDepthPosition = (pos: number) => pos === 2 || pos === 4;
@@ -698,81 +708,88 @@ export function renderLorebookSegments(
 
 function collectLorebookSegments(
   state: Playthrough,
+  scanHistory: readonly PromptMessage[],
+  effectiveInputRaw: string,
   lookupLorebook: (id: string) => LorebookFile | null = getLorebook,
+  lorebookRng?: () => number,
 ): CollectedLorebookSegments {
   if (state.lorebookIds && state.lorebookIds.length > 0) {
-    const allEntries: LorebookEntry[] = [];
-    const lorebookDefaults = {
-      scanDepth: 2,
-      caseSensitive: false,
-      matchWholeWords: false,
-    };
-
+    const books: LorebookInput[] = [];
     for (const lbId of state.lorebookIds) {
       const lb = lookupLorebook(lbId);
       if (!lb) continue;
-      const lbScanDepth = lb.scanDepth ?? 2;
-      const lbCaseSensitive = Boolean(lb.caseSensitive);
-      const lbMatchWholeWords = Boolean(lb.matchWholeWords);
-      for (const entry of Object.values(lb.entries)) {
-        allEntries.push({
-          ...entry,
-          scanDepth: entry.scanDepth ?? lbScanDepth,
-          caseSensitive: Boolean(entry.caseSensitive || lbCaseSensitive),
-          matchWholeWords: Boolean(entry.matchWholeWords || lbMatchWholeWords),
+      books.push({ id: lbId, lorebook: lb });
+    }
+
+    const collected = collectLorebookEntries(books);
+    if (collected.length === 0) {
+      return {
+        before: "",
+        after: "",
+        depth: "",
+        depthEntries: [],
+        activatedEntries: [],
+        nextTimingStates: {},
+      };
+    }
+
+    const scanMessages: Array<{ role: string; content: string }> =
+      scanHistory.map((m) => ({ role: m.role, content: m.content }));
+    if (effectiveInputRaw.trim().length > 0) {
+      scanMessages.push({ role: "user", content: effectiveInputRaw });
+    }
+
+    const scanned = scanLorebooks({
+      messages: scanMessages,
+      collectedEntries: collected,
+      timingStates: state.lorebookTimingStates,
+      ...(lorebookRng ? { rng: lorebookRng } : {}),
+    });
+
+    const nextTimingStates = updateLorebookTimingRecord(
+      collected,
+      scanned,
+      state.lorebookTimingStates,
+      scanMessages.length,
+    );
+    const activatedEntries = scanned.map(toActivatedLorebookEntryInfo);
+
+    const userName = state.playerCharacter.name;
+    const beforeParts: string[] = [];
+    const afterParts: string[] = [];
+    const depthEntries: DepthInjection[] = [];
+    for (const a of scanned) {
+      const expanded = expandUserMacro(a.entry.content, userName);
+      if (isLorebookBeforePosition(a.entry.position)) {
+        beforeParts.push(expanded);
+      } else if (isLorebookAfterPosition(a.entry.position)) {
+        afterParts.push(expanded);
+      } else if (isLorebookDepthPosition(a.entry.position)) {
+        depthEntries.push({
+          role: "system",
+          content: expanded,
+          depth: Math.max(0, a.entry.depth ?? 4),
+          order: a.entry.order ?? 100,
         });
       }
     }
-
-    if (allEntries.length > 0) {
-      const scanMessages = state.messages
-        .filter((m) => !m.hidden)
-        .map((m) => ({ role: m.role, content: m.content }));
-
-      const timingStates = new Map<number, EntryTimingState>();
-      if (state.lorebookTimingStates) {
-        for (const [key, ts] of Object.entries(state.lorebookTimingStates)) {
-          timingStates.set(Number(key), ts);
-        }
-      }
-
-      const scanned = scanLorebooks({
-        messages: scanMessages,
-        entries: allEntries,
-        lorebookDefaults,
-        timingStates,
-        currentMessageIndex: scanMessages.length,
-      });
-
-      const userName = state.playerCharacter.name;
-      const beforeParts: string[] = [];
-      const afterParts: string[] = [];
-      const depthEntries: DepthInjection[] = [];
-      for (const a of scanned) {
-        const expanded = expandUserMacro(a.entry.content, userName);
-        if (isLorebookBeforePosition(a.entry.position)) {
-          beforeParts.push(expanded);
-        } else if (isLorebookAfterPosition(a.entry.position)) {
-          afterParts.push(expanded);
-        } else if (isLorebookDepthPosition(a.entry.position)) {
-          depthEntries.push({
-            role: "system",
-            content: expanded,
-            depth: Math.max(0, a.entry.depth ?? 4),
-            order: a.entry.order ?? 100,
-          });
-        }
-      }
-      depthEntries.sort((a, b) => a.depth - b.depth || a.order - b.order);
-      return {
-        before: beforeParts.join("\n\n"),
-        after: afterParts.join("\n\n"),
-        depth: depthEntries.map((d) => d.content).join("\n\n"),
-        depthEntries,
-      };
-    }
+    depthEntries.sort((a, b) => a.depth - b.depth || a.order - b.order);
+    return {
+      before: beforeParts.join("\n\n"),
+      after: afterParts.join("\n\n"),
+      depth: depthEntries.map((d) => d.content).join("\n\n"),
+      depthEntries,
+      activatedEntries,
+      nextTimingStates,
+    };
   }
-  return { before: "", after: "", depth: "", depthEntries: [] };
+  return {
+    before: "",
+    after: "",
+    depth: "",
+    depthEntries: [],
+    activatedEntries: [],
+  };
 }
 
 export function assembleTurnPrompt(
@@ -787,13 +804,6 @@ export function assembleTurnPrompt(
   const timeline = normalizeTimelineModules(promptConfig.modules.turn);
   const format = promptConfig.characterFormat;
   const warnings: string[] = [];
-
-  const {
-    before: lorebookBefore,
-    after: lorebookAfter,
-    depth: lorebookDepth,
-    depthEntries: lorebookDepthEntries,
-  } = collectLorebookSegments(state, options?.getLorebook);
 
   const activeSet = new Set(state.activeCharacters ?? []);
   const activeCastNames = state.characters
@@ -854,6 +864,22 @@ export function assembleTurnPrompt(
     }
     effectiveInputRaw = inputRegexRes.text;
   }
+
+  // ── Single-Pass Lorebook Scan (post-Prompt-Only regex, including current input) ──
+  const {
+    before: lorebookBefore,
+    after: lorebookAfter,
+    depth: lorebookDepth,
+    depthEntries: lorebookDepthEntries,
+    activatedEntries: activatedLorebookEntries,
+    nextTimingStates: nextLorebookTimingStates,
+  } = collectLorebookSegments(
+    state,
+    transformedVisible,
+    effectiveInputRaw,
+    options?.getLorebook,
+    options?.lorebookRng,
+  );
 
   // ── Compile ST-compatible static surfaces & run sequential macro bus ──
   const compiledCharDescription = compileCharacterDescriptions(state);
@@ -1146,9 +1172,15 @@ export function assembleTurnPrompt(
       ...(droppedMessages > 0
         ? { droppedHistoryMessages: droppedMessages }
         : {}),
+      ...(activatedLorebookEntries.length > 0
+        ? { activatedLorebookEntries }
+        : {}),
     },
     droppedHistoryChars: droppedChars,
     droppedHistoryMessages: droppedMessages,
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(nextLorebookTimingStates !== undefined
+      ? { nextLorebookTimingStates }
+      : {}),
   };
 }

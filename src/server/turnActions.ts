@@ -5,12 +5,11 @@ import {
   buildMemoryQueryText,
   getAllMemoryEvents,
   parseUserInput,
+  pruneLorebookTimingStates,
   reconcileChaptersAfterTruncation,
-  rotateMemoryEvents,
-  scanLorebooks,
-  takeTurnSnapshot,
   restoreSnapshotState,
-  updateTimingStates,
+  rotateMemoryEvents,
+  takeTurnSnapshot,
 } from "../engine/engine";
 import {
   planDeletion,
@@ -19,8 +18,7 @@ import {
   type RevertAnchor,
 } from "../engine/chapterRevert";
 import type {
-  EntryTimingState,
-  LorebookEntry,
+  ActivatedLorebookEntryInfo,
   LorebookFile,
   Playthrough,
   PromptConfig,
@@ -68,6 +66,8 @@ export type TokenUsage = {
   droppedHistoryChars?: number;
   /** Count of visible current-chapter messages excluded by the token budget. */
   droppedHistoryMessages?: number;
+  /** Compact lorebook entries activated during prompt assembly (omitted when empty). */
+  activatedLorebookEntries?: ActivatedLorebookEntryInfo[];
 };
 
 /** Single server builder for `TokenUsage`, used by `executeTurn`, `GET /context-usage`,
@@ -94,6 +94,10 @@ export function buildTokenUsage(
     ...(promptUsage.droppedHistoryMessages &&
     promptUsage.droppedHistoryMessages > 0
       ? { droppedHistoryMessages: promptUsage.droppedHistoryMessages }
+      : {}),
+    ...(promptUsage.activatedLorebookEntries &&
+    promptUsage.activatedLorebookEntries.length > 0
+      ? { activatedLorebookEntries: promptUsage.activatedLorebookEntries }
       : {}),
   };
 }
@@ -322,6 +326,17 @@ export function mergeConcurrentPlaythroughEdits(
     JSON.stringify(baseline.lorebookIds ?? [])
   ) {
     nextState.lorebookIds = [...(onDisk.lorebookIds ?? [])];
+    if (nextState.lorebookTimingStates) {
+      const pruned = pruneLorebookTimingStates(
+        nextState.lorebookTimingStates,
+        nextState.lorebookIds,
+      );
+      if (Object.keys(pruned).length > 0) {
+        nextState.lorebookTimingStates = pruned;
+      } else {
+        delete nextState.lorebookTimingStates;
+      }
+    }
   }
 
   // ── Merge concurrent Event Log additions, edits, deletions & backfilled embeddings ──
@@ -517,6 +532,7 @@ export async function executeTurn(
   }
 
   const startTime = performance.now();
+  const lookupLorebook = options?.getLorebook ?? getLorebook;
   const {
     turn: assistantTurn,
     promptUsage,
@@ -526,7 +542,8 @@ export async function executeTurn(
     rawOutput,
     finishReason,
     warnings: providerWarnings,
-  } = await (options?.onStreamEvent
+    nextLorebookTimingStates: providerNextLorebookTimingStates,
+  } = await (options?.getLorebook
     ? provider.generateTurn(
         parsedInput,
         playthrough,
@@ -536,18 +553,31 @@ export async function executeTurn(
         options?.globalRegexScripts,
         queryEmbedding,
         embeddingProvider?.model ?? null,
-        options.onStreamEvent,
+        options?.onStreamEvent,
+        options.getLorebook,
       )
-    : provider.generateTurn(
-        parsedInput,
-        playthrough,
-        suggestedChoicesEnabled,
-        promptConfig ?? { modules: { turn: [] } },
-        options?.signal,
-        options?.globalRegexScripts,
-        queryEmbedding,
-        embeddingProvider?.model ?? null,
-      ));
+    : options?.onStreamEvent
+      ? provider.generateTurn(
+          parsedInput,
+          playthrough,
+          suggestedChoicesEnabled,
+          promptConfig ?? { modules: { turn: [] } },
+          options?.signal,
+          options?.globalRegexScripts,
+          queryEmbedding,
+          embeddingProvider?.model ?? null,
+          options.onStreamEvent,
+        )
+      : provider.generateTurn(
+          parsedInput,
+          playthrough,
+          suggestedChoicesEnabled,
+          promptConfig ?? { modules: { turn: [] } },
+          options?.signal,
+          options?.globalRegexScripts,
+          queryEmbedding,
+          embeddingProvider?.model ?? null,
+        ));
   const durationMs = Math.round(performance.now() - startTime);
 
   if (options?.signal?.aborted) {
@@ -688,6 +718,51 @@ export async function executeTurn(
     ...(providerWarnings ?? []),
     ...patchResult.warnings,
   ];
+  // Single-pass prompt & lorebook timing fallback for providers that don't assemble
+  // a prompt themselves (e.g. MockProvider / test stubs). Runs on the pre-push
+  // `playthrough` so current `parsedInput` is scanned once with identical semantics;
+  // whenever the fallback runs, both diagnostics and next timing states come from it.
+  const needsFallbackAssembly =
+    !promptUsage ||
+    (providerNextLorebookTimingStates === undefined &&
+      Boolean(playthrough.lorebookIds && playthrough.lorebookIds.length > 0));
+  const fallbackAssembled = needsFallbackAssembly
+    ? assembleTurnPrompt(
+        parsedInput,
+        playthrough,
+        suggestedChoicesEnabled,
+        queryEmbedding,
+        {
+          contextWindow,
+          reserveOutputTokens: 1200,
+          calibration: playthrough.tokenCalibration,
+        },
+        promptConfig ?? { modules: { turn: [] } },
+        {
+          getLorebook: lookupLorebook,
+          globalRegexScripts: options?.globalRegexScripts,
+          activeEmbeddingModel: embeddingProvider?.model ?? null,
+        },
+      )
+    : null;
+  const resolvedPromptUsage = promptUsage
+    ? fallbackAssembled
+      ? {
+          ...promptUsage,
+          ...(fallbackAssembled.promptUsage.activatedLorebookEntries
+            ? {
+                activatedLorebookEntries:
+                  fallbackAssembled.promptUsage.activatedLorebookEntries,
+              }
+            : {}),
+        }
+      : promptUsage
+    : fallbackAssembled!.promptUsage;
+  const resolvedNextTimingStates =
+    providerNextLorebookTimingStates ??
+    fallbackAssembled?.nextLorebookTimingStates;
+  const activatedLorebookEntries = resolvedPromptUsage.activatedLorebookEntries;
+
   const hasPatchOrWarnings =
     Boolean(assistantTurn.statePatch) || combinedWarnings.length > 0;
   next.messages.push(
@@ -720,6 +795,9 @@ export async function executeTurn(
             },
           }
         : {}),
+      ...(activatedLorebookEntries && activatedLorebookEntries.length > 0
+        ? { lorebookActivations: activatedLorebookEntries }
+        : {}),
       ...(model ? { model } : {}),
       ...(finishReason ? { finishReason } : {}),
       ...(options?.chapterOpening ? { chapterOpening: true } : {}),
@@ -731,50 +809,12 @@ export async function executeTurn(
   };
   next.updatedAt = now;
 
-  // ── Update lorebook timing states ──
-  const lookupLorebook = options?.getLorebook ?? getLorebook;
-  if (next.lorebookIds && next.lorebookIds.length > 0) {
-    const allEntries: LorebookEntry[] = [];
-    for (const lbId of next.lorebookIds) {
-      const lb = lookupLorebook(lbId);
-      if (!lb) continue;
-      for (const entry of Object.values(lb.entries)) {
-        allEntries.push(entry);
-      }
-    }
-    if (allEntries.length > 0) {
-      const scanMessages = next.messages
-        .filter((m) => !m.hidden)
-        .map((m) => ({ role: m.role, content: m.content }));
-      const previousStates = new Map<number, EntryTimingState>();
-      if (next.lorebookTimingStates) {
-        for (const [key, ts] of Object.entries(next.lorebookTimingStates)) {
-          previousStates.set(Number(key), ts);
-        }
-      }
-      const scanned = scanLorebooks({
-        messages: scanMessages,
-        entries: allEntries,
-        lorebookDefaults: {
-          scanDepth: 2,
-          caseSensitive: false,
-          matchWholeWords: false,
-        },
-        timingStates: previousStates,
-        currentMessageIndex: scanMessages.length,
-      });
-      const newTiming = updateTimingStates(
-        allEntries,
-        scanned,
-        previousStates,
-        scanMessages.length,
-      );
-      // Convert Map back to record for JSON serialization
-      const timingRecord: Record<string, EntryTimingState> = {};
-      for (const [uid, ts] of newTiming) {
-        timingRecord[String(uid)] = ts;
-      }
-      next.lorebookTimingStates = timingRecord;
+  // Commit exact single-pass lorebook timing states without re-scanning post-turn.
+  if (resolvedNextTimingStates !== undefined) {
+    if (Object.keys(resolvedNextTimingStates).length > 0) {
+      next.lorebookTimingStates = resolvedNextTimingStates;
+    } else {
+      delete next.lorebookTimingStates;
     }
   }
 
@@ -788,26 +828,6 @@ export async function executeTurn(
     updatedAt: rotated.updatedAt,
   });
 
-  // ── Token usage: real measurement from the provider, or fixed fallback estimate ──
-  const fallbackUsage = promptUsage
-    ? null
-    : assembleTurnPrompt(
-        parsedInput,
-        next,
-        suggestedChoicesEnabled,
-        [],
-        {
-          contextWindow,
-          reserveOutputTokens: 1200,
-          calibration: next.tokenCalibration,
-        },
-        promptConfig ?? { modules: { turn: [] } },
-        {
-          getLorebook: lookupLorebook,
-          globalRegexScripts: options?.globalRegexScripts,
-        },
-      ).promptUsage;
-  const resolvedPromptUsage = promptUsage ?? fallbackUsage!;
   const tokenUsage = buildTokenUsage(
     resolvedPromptUsage,
     contextWindow,

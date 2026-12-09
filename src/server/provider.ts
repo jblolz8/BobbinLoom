@@ -6,9 +6,11 @@ import {
 } from "../engine/engine";
 import type { TurnStreamEvent } from "../engine/turnStreamParser";
 import type {
+  ActivatedLorebookEntryInfo,
   AssistantTurn,
   CharacterFormat,
   ClothingItem,
+  EntryTimingState,
   LorebookFile,
   ParsedUserInput,
   Playthrough,
@@ -38,6 +40,8 @@ export type PromptUsage = {
   droppedHistoryChars?: number;
   /** Number of visible current-chapter messages excluded by the token budget. */
   droppedHistoryMessages?: number;
+  /** Compact lorebook entries activated during prompt assembly (omitted when empty). */
+  activatedLorebookEntries?: ActivatedLorebookEntryInfo[];
 };
 
 export type ChapterCompactionInput = {
@@ -81,6 +85,9 @@ export type ProviderTurn = {
   /** Non-blocking prompt-assembly warnings (e.g. skipped assistant_prefill under JSON mode,
    *  unrecognized `{{...}}` macros) forwarded into turn patchInfo.warnings. */
   warnings?: string[];
+  /** Exact post-scan lorebook timing states computed during prompt assembly so `executeTurn`
+   *  commits them directly without running a second divergent scan. */
+  nextLorebookTimingStates?: Record<string, EntryTimingState>;
 };
 
 /** Narrow seam for `/embeddings` requests, decoupled from chat generation. */
@@ -103,6 +110,7 @@ export interface TurnProvider {
     queryEmbedding?: number[],
     activeEmbeddingModel?: string | null,
     onStreamEvent?: (event: TurnStreamEvent) => void,
+    lookupLorebook?: (id: string) => LorebookFile | null,
   ): Promise<ProviderTurn>;
 
   generateScenarioSeed(

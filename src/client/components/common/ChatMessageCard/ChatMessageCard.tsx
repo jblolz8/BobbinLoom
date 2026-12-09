@@ -127,6 +127,19 @@ export function ChatDebugAccordion({
 }: ChatDebugAccordionProps) {
   const [debugTab, setDebugTab] = useState<DebugTabId>("patch");
 
+  const lorebookActivations = useMemo(() => {
+    for (let i = playthrough.messages.length - 1; i >= 0; i -= 1) {
+      const m = playthrough.messages[i];
+      if (m.role === "assistant") {
+        if (m.lorebookActivations && m.lorebookActivations.length > 0) {
+          return m.lorebookActivations;
+        }
+        break;
+      }
+    }
+    return tokenUsage?.activatedLorebookEntries ?? [];
+  }, [playthrough.messages, tokenUsage?.activatedLorebookEntries]);
+
   const tabContent = useMemo(() => {
     if (debugTab === "input") {
       return rawInput ? prettyJson(rawInput) : "No turn data yet.";
@@ -138,6 +151,7 @@ export function ChatDebugAccordion({
       {
         patch: lastPatchInfo,
         tokenUsage,
+        lorebooks: lorebookActivations,
         cast: tokenUsage?.castPresence ?? { present: 0, absent: 0 },
         memory: {
           live: playthrough.memoryEvents?.length ?? 0,
@@ -150,17 +164,35 @@ export function ChatDebugAccordion({
       null,
       2,
     );
-  }, [debugTab, lastPatchInfo, tokenUsage, playthrough, rawInput, rawOutput]);
+  }, [
+    debugTab,
+    lastPatchInfo,
+    tokenUsage,
+    lorebookActivations,
+    playthrough,
+    rawInput,
+    rawOutput,
+  ]);
 
   const appliedCount = lastPatchInfo.applied.length;
   const issueCount =
     lastPatchInfo.rejected.length + lastPatchInfo.warnings.length;
+  const lorebookCount = lorebookActivations.length;
 
   const summaryBadges = (
     <Stack direction="row" align="center" gap="xs" wrap>
       {appliedCount > 0 ? (
         <Badge variant="neutral" size="xs">
           +{appliedCount} patch {appliedCount === 1 ? "op" : "ops"}
+        </Badge>
+      ) : null}
+      {lorebookCount > 0 ? (
+        <Badge
+          variant="info"
+          size="xs"
+          leftIcon={<Icon name="BookOpen" size={10} />}
+        >
+          {lorebookCount} lorebook {lorebookCount === 1 ? "entry" : "entries"}
         </Badge>
       ) : null}
       {issueCount > 0 ? (

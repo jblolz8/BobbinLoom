@@ -64,6 +64,8 @@ export interface FormSectionProps extends Omit<
   action?: ReactNode;
   collapsible?: boolean;
   defaultOpen?: boolean;
+  /** Fired when a collapsible section is toggled open or closed. */
+  onToggleOpen?: (open: boolean) => void;
   children?: ReactNode;
 }
 
@@ -76,6 +78,7 @@ export function FormSection({
   action,
   collapsible = false,
   defaultOpen = false,
+  onToggleOpen,
   className,
   children,
   ...props
@@ -89,6 +92,9 @@ export function FormSection({
           className,
         )}
         open={defaultOpen || undefined}
+        onToggle={(e) =>
+          onToggleOpen?.((e.currentTarget as HTMLDetailsElement).open)
+        }
       >
         <summary className="list-none [&::-webkit-details-marker]:hidden flex items-center justify-between gap-2 cursor-pointer select-none">
           <span className={SECTION_TITLE_CLASS}>

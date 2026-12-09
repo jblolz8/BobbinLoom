@@ -1,10 +1,26 @@
-import type {
-  EntryTimingState,
-  LorebookEntry,
-  MemoryEvent,
-  MemoryLayers,
-  Playthrough,
-} from "../schemas";
+import type { MemoryEvent, MemoryLayers, Playthrough } from "../schemas";
+
+export {
+  DEFAULT_MAX_LOREBOOK_RECURSION_DEPTH,
+  MAX_LOREBOOK_RECURSION_DEPTH,
+  collectLorebookEntries,
+  compileLorebookRegexKey,
+  makeLorebookTimingKey,
+  pruneLorebookTimingStates,
+  scanLorebooks,
+  toActivatedLorebookEntryInfo,
+  updateLorebookTimingRecord,
+  updateTimingStates,
+  validateLorebookRegexKey,
+} from "./lorebookScanner";
+export type {
+  ActivatedEntry,
+  CollectedLorebookEntry,
+  LorebookActivationSource,
+  LorebookInput,
+  LorebookScanOptions,
+  TimingStateLookup,
+} from "./lorebookScanner";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -342,260 +358,4 @@ export function rotateMemoryEvents(
     memoryEvents: [],
     updatedAt: nowIso(),
   };
-}
-
-export interface ActivatedEntry {
-  entry: LorebookEntry;
-  matchedKeys: string[];
-  activationSource: "keyword" | "constant" | "sticky";
-}
-
-export interface LorebookScanOptions {
-  messages: Array<{ role: string; content: string }>;
-  entries: LorebookEntry[];
-  lorebookDefaults: {
-    scanDepth: number;
-    caseSensitive: boolean;
-    matchWholeWords: boolean;
-  };
-  timingStates?: Map<number, EntryTimingState>;
-  currentMessageIndex?: number;
-}
-
-function buildScanText(
-  messages: Array<{ role: string; content: string }>,
-  scanDepth: number,
-): string {
-  if (scanDepth <= 0) return messages.map((m) => m.content).join("\n");
-  return messages
-    .slice(-scanDepth)
-    .map((m) => m.content)
-    .join("\n");
-}
-
-function checkTiming(entry: LorebookEntry, timing?: EntryTimingState): boolean {
-  if (!timing) return !(entry.delay > 0);
-  if (entry.delay > 0 && timing.delayRemaining > 0) return false;
-  if (entry.cooldown > 0 && timing.cooldownRemaining > 0) return false;
-  return true;
-}
-
-function passesProbability(entry: LorebookEntry): boolean {
-  if (!entry.useProbability || entry.probability >= 100) return true;
-  return Math.random() * 100 < entry.probability;
-}
-
-function matchSingleKey(
-  key: string,
-  text: string,
-  options: {
-    caseSensitive: boolean;
-    matchWholeWords: boolean;
-    useRegex: boolean;
-  },
-): boolean {
-  const trimmed = key.trim();
-  if (!trimmed) return false;
-
-  try {
-    if (options.useRegex) {
-      const flags = options.caseSensitive ? "g" : "gi";
-      return new RegExp(trimmed, flags).test(text);
-    }
-
-    const needle = options.caseSensitive ? trimmed : trimmed.toLowerCase();
-    const haystack = options.caseSensitive ? text : text.toLowerCase();
-
-    if (options.matchWholeWords) {
-      const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const boundaryRegex = new RegExp(
-        `(?<!\\p{L}|\\p{N}|_)${escaped}(?!\\p{L}|\\p{N}|_)`,
-        "u",
-      );
-      return boundaryRegex.test(haystack);
-    }
-
-    return haystack.includes(needle);
-  } catch {
-    return text.toLowerCase().includes(trimmed.toLowerCase());
-  }
-}
-
-function matchPrimaryKeys(
-  keys: string[],
-  text: string,
-  options: {
-    caseSensitive: boolean;
-    matchWholeWords: boolean;
-    useRegex: boolean;
-  },
-): { matched: boolean; matchedKeys: string[] } {
-  const matchedKeys: string[] = [];
-  for (const key of keys) {
-    if (matchSingleKey(key, text, options)) {
-      matchedKeys.push(key);
-    }
-  }
-  return { matched: matchedKeys.length > 0, matchedKeys };
-}
-
-function matchSecondaryKeys(
-  secondaryKeys: string[],
-  text: string,
-  logic: number,
-  options: {
-    caseSensitive: boolean;
-    matchWholeWords: boolean;
-    useRegex: boolean;
-  },
-): boolean {
-  if (secondaryKeys.length === 0) return true;
-
-  const results = secondaryKeys.map((k) => matchSingleKey(k, text, options));
-  const hasAny = results.some(Boolean);
-  const hasAll = results.every(Boolean);
-
-  switch (logic) {
-    case 0:
-      return hasAny;
-    case 1:
-      return !hasAll;
-    case 2:
-      return !hasAny;
-    case 3:
-      return hasAll;
-    default:
-      return hasAny;
-  }
-}
-
-export function scanLorebooks(options: LorebookScanOptions): ActivatedEntry[] {
-  const { messages, entries, lorebookDefaults, timingStates } = options;
-  const activated: ActivatedEntry[] = [];
-
-  const sorted = [...entries]
-    .filter((e) => !e.disable)
-    .sort((a, b) => a.order - b.order);
-
-  for (const entry of sorted) {
-    const timing = timingStates?.get(entry.uid);
-    if (!checkTiming(entry, timing)) continue;
-
-    if (timing && timing.stickyCount > 0) {
-      activated.push({
-        entry,
-        matchedKeys: ["[sticky]"],
-        activationSource: "sticky",
-      });
-      continue;
-    }
-
-    if (entry.constant) {
-      if (!passesProbability(entry)) continue;
-      activated.push({
-        entry,
-        matchedKeys: ["[constant]"],
-        activationSource: "constant",
-      });
-      continue;
-    }
-
-    if (!entry.key || entry.key.length === 0) continue;
-
-    const scanDepth = entry.scanDepth ?? lorebookDefaults.scanDepth;
-    const scanText = buildScanText(messages, scanDepth);
-
-    const matchOpts = {
-      caseSensitive: Boolean(
-        entry.caseSensitive || lorebookDefaults.caseSensitive,
-      ),
-      matchWholeWords: Boolean(
-        entry.matchWholeWords || lorebookDefaults.matchWholeWords,
-      ),
-      useRegex: entry.useRegex,
-    };
-
-    const { matched, matchedKeys } = matchPrimaryKeys(
-      entry.key,
-      scanText,
-      matchOpts,
-    );
-    if (!matched) continue;
-
-    if (entry.selective && entry.keysecondary.length > 0) {
-      if (
-        !matchSecondaryKeys(
-          entry.keysecondary,
-          scanText,
-          entry.selectiveLogic,
-          matchOpts,
-        )
-      )
-        continue;
-    }
-
-    if (!passesProbability(entry)) continue;
-
-    activated.push({
-      entry,
-      matchedKeys,
-      activationSource: "keyword",
-    });
-  }
-
-  return activated.sort((a, b) => a.entry.order - b.entry.order);
-}
-
-export function updateTimingStates(
-  entries: LorebookEntry[],
-  activatedEntries: ActivatedEntry[],
-  previousStates: Map<number, EntryTimingState>,
-  currentMessageIndex: number,
-): Map<number, EntryTimingState> {
-  const nextStates = new Map<number, EntryTimingState>();
-  const activatedUids = new Set(activatedEntries.map((a) => a.entry.uid));
-
-  for (const entry of entries) {
-    if (entry.sticky <= 0 && entry.cooldown <= 0 && entry.delay <= 0) continue;
-
-    const prev = previousStates.get(entry.uid);
-    const state: EntryTimingState = prev
-      ? { ...prev }
-      : {
-          lastActivatedAt: null,
-          stickyCount: 0,
-          cooldownRemaining: 0,
-          delayRemaining: entry.delay > 0 ? entry.delay : 0,
-        };
-
-    const wasActivated =
-      activatedUids.has(entry.uid) &&
-      !activatedEntries.find(
-        (a) => a.entry.uid === entry.uid && a.activationSource === "sticky",
-      );
-
-    if (wasActivated) {
-      state.lastActivatedAt = currentMessageIndex;
-      state.stickyCount = entry.sticky > 0 ? entry.sticky : 0;
-      state.cooldownRemaining = entry.cooldown > 0 ? entry.cooldown : 0;
-      state.delayRemaining = 0;
-    } else {
-      if (state.delayRemaining > 0) state.delayRemaining--;
-      if (state.stickyCount > 0) {
-        state.stickyCount--;
-      } else if (state.cooldownRemaining > 0) {
-        state.cooldownRemaining--;
-      }
-    }
-
-    if (
-      state.stickyCount > 0 ||
-      state.cooldownRemaining > 0 ||
-      state.delayRemaining > 0
-    ) {
-      nextStates.set(entry.uid, state);
-    }
-  }
-
-  return nextStates;
 }

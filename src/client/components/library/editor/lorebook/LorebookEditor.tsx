@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState } from "react";
 import type { LorebookEntry, LorebookFile } from "../../../../../schemas";
 import {
   blankLorebookEntry,
+  findInvalidLorebookRegexKeys,
   getLorebookPositionOptions,
   isLorebookEntryModified,
+  joinLorebookKeys,
+  mergeLorebookEntryDraft,
   nextLorebookEntryUid,
-  parseNonNegativeInt,
   parseNullableNonNegativeInt,
   sortLorebookEntries,
   splitLorebookKeys,
 } from "../../../../engine/lorebookEntries";
 import { useSideNavMode } from "../../../../hooks/useSideNavMode";
+import { LorebookScanTester } from "./LorebookScanTester";
+import { NumericDraftInput } from "./NumericDraftInput";
 
 export {
   blankLorebookEntry,
@@ -60,6 +64,7 @@ export type LorebookEditorProps = {
 };
 
 export function LorebookEditor({
+  lorebookId,
   lorebook,
   persistedJson,
   variant,
@@ -85,10 +90,14 @@ export function LorebookEditor({
     initialEntry ? { ...initialEntry } : null,
   );
   const [keysRaw, setKeysRaw] = useState(
-    initialEntry ? initialEntry.key.join(", ") : "",
+    initialEntry
+      ? joinLorebookKeys(initialEntry.key, initialEntry.useRegex)
+      : "",
   );
   const [secondaryRaw, setSecondaryRaw] = useState(
-    initialEntry ? initialEntry.keysecondary.join(", ") : "",
+    initialEntry
+      ? joinLorebookKeys(initialEntry.keysecondary, initialEntry.useRegex)
+      : "",
   );
   const [searchTerm, setSearchTerm] = useState("");
 
@@ -132,8 +141,8 @@ export function LorebookEditor({
   }
 
   function applyOpenEditEntry(entry: LorebookEntry) {
-    setKeysRaw(entry.key.join(", "));
-    setSecondaryRaw(entry.keysecondary.join(", "));
+    setKeysRaw(joinLorebookKeys(entry.key, entry.useRegex));
+    setSecondaryRaw(joinLorebookKeys(entry.keysecondary, entry.useRegex));
     setEntryForm({ ...entry });
     setEditingUid(entry.uid);
     if (nav.narrow) nav.closeDrawer();
@@ -219,30 +228,31 @@ export function LorebookEditor({
     setEntryForm({ ...entryForm, [field]: value });
   }
 
+  const effectiveLorebook = useMemo(
+    () => mergeLorebookEntryDraft(lorebook, entryForm, editingUid),
+    [lorebook, entryForm, editingUid],
+  );
+
+  const invalidPrimaryRegexes = useMemo(
+    () => (entryForm?.useRegex ? findInvalidLorebookRegexKeys(entryForm.key) : []),
+    [entryForm?.useRegex, entryForm?.key],
+  );
+
+  const invalidSecondaryRegexes = useMemo(
+    () =>
+      entryForm?.useRegex
+        ? findInvalidLorebookRegexKeys(entryForm.keysecondary)
+        : [],
+    [entryForm?.useRegex, entryForm?.keysecondary],
+  );
+
   async function handleSaveAll() {
-    const merged: LorebookFile =
-      entryForm !== null && editingUid !== null
-        ? {
-            ...lorebook,
-            entries: {
-              ...lorebook.entries,
-              [String(entryForm.uid)]: entryForm,
-            },
-          }
-        : lorebook;
-    await onSaveLorebook(merged, "Lorebook saved.");
+    await onSaveLorebook(effectiveLorebook, "Lorebook saved.");
   }
 
   async function handleSaveEntry() {
-    if (!entryForm) return;
-    const updated: LorebookFile = {
-      ...lorebook,
-      entries: {
-        ...lorebook.entries,
-        [String(entryForm.uid)]: entryForm,
-      },
-    };
-    await onSaveLorebook(updated, `Entry #${entryForm.uid} saved.`);
+    if (!entryForm || !lorebook.name.trim()) return;
+    await onSaveLorebook(effectiveLorebook, `Entry #${entryForm.uid} saved.`);
   }
 
   async function handleConfirmDeleteEntry(uid: number) {
@@ -326,7 +336,7 @@ export function LorebookEditor({
               variant="secondary"
               size="sm"
               leftIcon="Download"
-              onClick={() => onExportLorebook(lorebook)}
+              onClick={() => onExportLorebook(effectiveLorebook)}
             >
               Export
             </Button>
@@ -373,19 +383,15 @@ export function LorebookEditor({
                 size="sm"
                 placeholder="Lorebook name"
               />
-              <TextInput
+              <NumericDraftInput
                 label="Default Scan Depth"
-                type="number"
+                value={lorebook.scanDepth ?? 2}
+                fallback={2}
                 min={0}
                 max={1000}
-                value={lorebook.scanDepth ?? 2}
-                onChange={(e) =>
-                  onChangeLorebook({
-                    ...lorebook,
-                    scanDepth: parseNonNegativeInt(e.target.value, 0, 1000),
-                  })
+                onCommit={(scanDepth) =>
+                  onChangeLorebook({ ...lorebook, scanDepth })
                 }
-                size="sm"
                 helperText="How many recent messages the engine scans for keyword matches unless overridden by an entry."
               />
             </FormGrid>
@@ -419,6 +425,11 @@ export function LorebookEditor({
           </Stack>
         </FormSection>
       </Card>
+
+      <LorebookScanTester
+        lorebookId={lorebookId}
+        lorebook={effectiveLorebook}
+      />
 
       {/* Master–Detail Split: Collapsible Entry List SideNav (Left) + Entry Editor (Right) */}
       <SideNav.Layout minHeight="md">
@@ -622,7 +633,7 @@ export function LorebookEditor({
                       size="xs"
                       leftIcon="Check"
                       onClick={() => void handleSaveEntry()}
-                      disabled={saving}
+                      disabled={saving || !lorebook.name.trim()}
                       isLoading={saving}
                     >
                       Save Entry
@@ -634,34 +645,79 @@ export function LorebookEditor({
                   {/* Main Entry Text Fields */}
                   <Stack direction="column" align="stretch" gap="sm" fullWidth>
                     <TextArea
-                      label="Keys (comma or line separated)"
+                      label={
+                        entryForm.useRegex
+                          ? "Keys (one regex per line)"
+                          : "Keys (comma or line separated)"
+                      }
                       value={keysRaw}
                       onChange={(e) => {
                         setKeysRaw(e.target.value);
-                        entryFormField("key", splitLorebookKeys(e.target.value));
+                        entryFormField(
+                          "key",
+                          splitLorebookKeys(e.target.value, entryForm.useRegex),
+                        );
                       }}
-                      placeholder="Keywords that trigger this entry"
+                      placeholder={
+                        entryForm.useRegex
+                          ? "One regular expression per line (e.g. \\b\\d{1,3}\\b)"
+                          : "Keywords that trigger this entry"
+                      }
                       rows={3}
                       size="sm"
                       autoGrow
-                      helperText="Separate keys with commas or line breaks. The entry activates when any key matches."
+                      helperText={
+                        entryForm.useRegex
+                          ? "Regex mode splits on line breaks only so commas inside quantifiers (like {1,3}) stay intact."
+                          : "Separate keys with commas or line breaks. The entry activates when any key matches."
+                      }
                     />
+                    {invalidPrimaryRegexes.length > 0 ? (
+                      <StatusMessage variant="inline" tone="err">
+                        Invalid regex{" "}
+                        {invalidPrimaryRegexes.length === 1 ? "key" : "keys"}:{" "}
+                        {invalidPrimaryRegexes
+                          .map((item) => `"${item.key}" (${item.error})`)
+                          .join("; ")}
+                      </StatusMessage>
+                    ) : null}
                     <TextArea
-                      label="Secondary Keys (comma or line separated)"
+                      label={
+                        entryForm.useRegex
+                          ? "Secondary Keys (one regex per line)"
+                          : "Secondary Keys (comma or line separated)"
+                      }
                       value={secondaryRaw}
                       onChange={(e) => {
                         setSecondaryRaw(e.target.value);
                         entryFormField(
                           "keysecondary",
-                          splitLorebookKeys(e.target.value),
+                          splitLorebookKeys(e.target.value, entryForm.useRegex),
                         );
                       }}
-                      placeholder="Secondary keywords for selective matching"
+                      placeholder={
+                        entryForm.useRegex
+                          ? "One secondary regular expression per line"
+                          : "Secondary keywords for selective matching"
+                      }
                       rows={2}
                       size="sm"
                       autoGrow
-                      helperText="Used only when Selective is enabled — alternatives for AND/NOT logic."
+                      helperText={
+                        entryForm.useRegex
+                          ? "Used only when Selective is enabled. Splits on line breaks only in Regex mode."
+                          : "Used only when Selective is enabled — alternatives for AND/NOT logic."
+                      }
                     />
+                    {invalidSecondaryRegexes.length > 0 ? (
+                      <StatusMessage variant="inline" tone="err">
+                        Invalid secondary regex{" "}
+                        {invalidSecondaryRegexes.length === 1 ? "key" : "keys"}:{" "}
+                        {invalidSecondaryRegexes
+                          .map((item) => `"${item.key}" (${item.error})`)
+                          .join("; ")}
+                      </StatusMessage>
+                    ) : null}
                     <TextArea
                       label="Content"
                       value={entryForm.content}
@@ -803,26 +859,30 @@ export function LorebookEditor({
                             ? entryForm.useRegex !== storedEntry.useRegex
                             : false
                         }
-                        onChange={(e) =>
-                          entryFormField("useRegex", e.target.checked)
-                        }
-                        description="Keywords are treated as regular expressions."
+                        onChange={(e) => {
+                          const nextUseRegex = e.target.checked;
+                          setKeysRaw(
+                            joinLorebookKeys(entryForm.key, nextUseRegex),
+                          );
+                          setSecondaryRaw(
+                            joinLorebookKeys(
+                              entryForm.keysecondary,
+                              nextUseRegex,
+                            ),
+                          );
+                          entryFormField("useRegex", nextUseRegex);
+                        }}
+                        description="Keywords are treated as regular expressions (split on line breaks only)."
                       />
                     </FormSection>
 
                     <FormSection title="Injection" collapsible>
-                      <TextInput
+                      <NumericDraftInput
                         label="Order"
-                        type="number"
-                        min={0}
                         value={entryForm.order}
-                        onChange={(e) =>
-                          entryFormField(
-                            "order",
-                            parseNonNegativeInt(e.target.value, 100),
-                          )
-                        }
-                        size="sm"
+                        fallback={100}
+                        min={0}
+                        onCommit={(order) => entryFormField("order", order)}
                         helperText="Lower = injected earlier. Default 100."
                       />
                       <SimpleSelect
@@ -837,18 +897,12 @@ export function LorebookEditor({
                         helperText="Where in the assembled prompt this entry's content is inserted."
                         options={getLorebookPositionOptions(entryForm.position)}
                       />
-                      <TextInput
+                      <NumericDraftInput
                         label="Depth"
-                        type="number"
-                        min={0}
                         value={entryForm.depth}
-                        onChange={(e) =>
-                          entryFormField(
-                            "depth",
-                            parseNonNegativeInt(e.target.value, 4),
-                          )
-                        }
-                        size="sm"
+                        fallback={4}
+                        min={0}
+                        onCommit={(depth) => entryFormField("depth", depth)}
                         helperText="How many messages up from the latest message to inject when Position is Depth or @Depth."
                       />
                       <TextInput
@@ -869,46 +923,30 @@ export function LorebookEditor({
                     </FormSection>
 
                     <FormSection title="Timing (Turns)" collapsible>
-                      <TextInput
+                      <NumericDraftInput
                         label="Sticky"
-                        type="number"
-                        min={0}
                         value={entryForm.sticky}
-                        onChange={(e) =>
-                          entryFormField(
-                            "sticky",
-                            parseNonNegativeInt(e.target.value, 0),
-                          )
-                        }
-                        size="sm"
+                        fallback={0}
+                        min={0}
+                        onCommit={(sticky) => entryFormField("sticky", sticky)}
                         helperText="Keeps this entry active for this many turns after it last matched."
                       />
-                      <TextInput
+                      <NumericDraftInput
                         label="Cooldown"
-                        type="number"
-                        min={0}
                         value={entryForm.cooldown}
-                        onChange={(e) =>
-                          entryFormField(
-                            "cooldown",
-                            parseNonNegativeInt(e.target.value, 0),
-                          )
+                        fallback={0}
+                        min={0}
+                        onCommit={(cooldown) =>
+                          entryFormField("cooldown", cooldown)
                         }
-                        size="sm"
                         helperText="Turns this entry must stay inactive after firing."
                       />
-                      <TextInput
+                      <NumericDraftInput
                         label="Delay"
-                        type="number"
-                        min={0}
                         value={entryForm.delay}
-                        onChange={(e) =>
-                          entryFormField(
-                            "delay",
-                            parseNonNegativeInt(e.target.value, 0),
-                          )
-                        }
-                        size="sm"
+                        fallback={0}
+                        min={0}
+                        onCommit={(delay) => entryFormField("delay", delay)}
                         helperText="Turns to wait before this entry can activate."
                       />
                     </FormSection>
@@ -930,22 +968,92 @@ export function LorebookEditor({
                         description="Randomize whether this entry fires on each eligible turn."
                       />
                       {entryForm.useProbability ? (
-                        <TextInput
+                        <NumericDraftInput
                           label="Probability %"
-                          type="number"
+                          value={entryForm.probability}
+                          fallback={100}
                           min={0}
                           max={100}
-                          value={entryForm.probability}
-                          onChange={(e) =>
-                            entryFormField(
-                              "probability",
-                              parseNonNegativeInt(e.target.value, 100, 100),
-                            )
+                          onCommit={(probability) =>
+                            entryFormField("probability", probability)
                           }
-                          size="sm"
                           helperText="Chance (0–100) this entry fires when triggered."
                         />
                       ) : null}
+                    </FormSection>
+
+                    <FormSection title="Inclusion Group" collapsible>
+                      <TextInput
+                        label="Group"
+                        value={entryForm.group}
+                        onChange={(e) =>
+                          entryFormField("group", e.target.value)
+                        }
+                        size="sm"
+                        placeholder="Optional mutual-exclusion group name"
+                        helperText="At most one triggered entry per non-empty group activates on a turn."
+                      />
+                      <NumericDraftInput
+                        label="Group Weight"
+                        value={entryForm.groupWeight ?? 100}
+                        fallback={100}
+                        min={0}
+                        onCommit={(groupWeight) =>
+                          entryFormField("groupWeight", groupWeight)
+                        }
+                        helperText="Relative selection weight when multiple entries in the same group trigger (default 100)."
+                      />
+                    </FormSection>
+
+                    <FormSection title="Recursion" collapsible>
+                      <CheckboxRow
+                        icon="ShieldOff"
+                        title="Prevent Further Recursion"
+                        checked={entryForm.preventRecursion}
+                        dirty={
+                          storedEntry
+                            ? entryForm.preventRecursion !==
+                              storedEntry.preventRecursion
+                            : false
+                        }
+                        onChange={(e) =>
+                          entryFormField("preventRecursion", e.target.checked)
+                        }
+                        description="This entry's content will not trigger other entries on subsequent recursion hops."
+                      />
+                      <CheckboxRow
+                        icon="Ban"
+                        title="Non-Recursable (Exclude Recursion)"
+                        checked={entryForm.excludeRecursion}
+                        dirty={
+                          storedEntry
+                            ? entryForm.excludeRecursion !==
+                              storedEntry.excludeRecursion
+                            : false
+                        }
+                        onChange={(e) =>
+                          entryFormField("excludeRecursion", e.target.checked)
+                        }
+                        description="This entry can only be triggered by direct chat messages, never by other lorebook entries."
+                      />
+                      <CheckboxRow
+                        icon="Clock"
+                        title="Delay Until Recursion"
+                        checked={entryForm.delayUntilRecursion}
+                        dirty={
+                          storedEntry
+                            ? entryForm.delayUntilRecursion !==
+                              storedEntry.delayUntilRecursion
+                            : false
+                        }
+                        onChange={(e) =>
+                          entryFormField(
+                            "delayUntilRecursion",
+                            e.target.checked,
+                          )
+                        }
+                        description="Skip direct chat scanning; only activate if triggered recursively by another entry."
+                      />
                     </FormSection>
                   </Stack>
                 </FormGrid>

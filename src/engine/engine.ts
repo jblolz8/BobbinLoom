@@ -41,6 +41,15 @@ export {
   rotateMemoryEvents,
   scanLorebooks,
   updateTimingStates,
+  DEFAULT_MAX_LOREBOOK_RECURSION_DEPTH,
+  MAX_LOREBOOK_RECURSION_DEPTH,
+  collectLorebookEntries,
+  compileLorebookRegexKey,
+  makeLorebookTimingKey,
+  pruneLorebookTimingStates,
+  toActivatedLorebookEntryInfo,
+  updateLorebookTimingRecord,
+  validateLorebookRegexKey,
 } from "./contextBudgeting";
 
 export {
@@ -57,7 +66,14 @@ export type {
   MemoryEmbeddingUpdate,
 } from "./memoryEvents";
 
-export type { ActivatedEntry, LorebookScanOptions } from "./contextBudgeting";
+export type {
+  ActivatedEntry,
+  CollectedLorebookEntry,
+  LorebookActivationSource,
+  LorebookInput,
+  LorebookScanOptions,
+  TimingStateLookup,
+} from "./contextBudgeting";
 
 export {
   VERBATIM_CHAPTER_LIMIT,

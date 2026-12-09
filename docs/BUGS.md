@@ -1,30 +1,40 @@
 # Known Bugs
 
-**Next ID:** BUG-097
+**Next ID:** BUG-100
 
 ## Open
 
-### BUG-093 — Lorebooks Miss Current User Turn Input (1-Turn Trigger Lag)
-- **Location:** `src/server/provider/promptBuilder.ts`, `src/server/turnActions.ts`
-- **Symptom:** `collectLorebookSegments` scans only `state.messages` during `assembleTurnPrompt`, while `executeTurn` does not append the current user message `input` until after generation finishes. Keywords typed in the player's current turn fail to activate lorebook entries until the following turn (and never trigger on `scanDepth: 1`).
-- **Planned Fix:** Phase 8A — include the current turn input in a single-pass `scanLorebooks` run inside `assembleTurnPrompt`.
-
-### BUG-094 — Post-Turn Lorebook Re-Scan Ignores Lorebook Defaults & Re-Rolls Probability
-- **Location:** `src/server/turnActions.ts`, `src/engine/contextBudgeting.ts`
-- **Symptom:** After generation completes, `executeTurn` runs a second `scanLorebooks(...)` call with hardcoded defaults (`scanDepth: 2`, `caseSensitive: false`, `matchWholeWords: false`) that ignores per-lorebook header defaults applied in `promptBuilder.ts` and re-rolls `Math.random()` probability. Sticky, cooldown, and delay timers can therefore drift from what actually entered the prompt.
-- **Planned Fix:** Phase 8A — eliminate the post-turn re-scan by propagating exact activation/timing results from `assembleTurnPrompt` through `TurnExecution`.
-
-### BUG-095 — Cross-Lorebook Numeric UID Collisions in `lorebookTimingStates`
-- **Location:** `src/server/provider/promptBuilder.ts`, `src/server/turnActions.ts`, `src/engine/contextBudgeting.ts`, `src/client/engine/lorebookEntries.ts`
-- **Symptom:** `timingStates` is keyed solely by numeric `entry.uid`, which is allocated independently (`1, 2, 3…`) per lorebook. Attaching two lorebooks with overlapping UIDs causes their sticky/cooldown/delay counters to clobber each other.
-- **Planned Fix:** Phase 8A — namespace timing state keys as `${lorebookId}:${entry.uid}` with backward-compatible fallback for legacy numeric keys.
-
-### BUG-096 — `LorebookEditor` Splits Regex Keys on Commas, Snaps Empty Numeric Inputs & Exports Stale Entry Edits
-- **Location:** `src/client/components/library/editor/lorebook/LorebookEditor.tsx`, `src/client/engine/lorebookEntries.ts`, `src/engine/contextBudgeting.ts`
-- **Symptom:** `splitLorebookKeys` unconditionally splits on commas even when `useRegex` is enabled (shredding quantifiers like `\d{1,3}`, after which `matchSingleKey` silently falls back to substring matching); `Default Scan Depth`, `Order`, and `Depth` snap back to defaults when backspaced empty; **Export** omits unsaved `entryForm` edits; and **Save Entry** omits the `!lorebook.name.trim()` guard.
-- **Planned Fix:** Phase 8A — split keys on newlines only when `useRegex` is enabled, show an inline regex validation badge, hold draft strings for numeric inputs until blur/save, guard `Save Entry` on non-empty lorebook name, and fold unsaved entry edits into Export.
+_(None currently tracked — all Phase 5.6, Phase 6C, Phase 6D, Phase 7, and Phase 8A bugs `BUG-059`–`BUG-099` are resolved.)_
 
 ## Resolved
+
+### BUG-099 — `migratePlaythrough` v1 → v2 Threw Uncaught `TypeError` on Corrupt `worldState` or `null` `characters` (Resolved in Phase 8A)
+- **Location:** `src/server/dataMigrations.ts`
+- **Resolution:** Guarded `Array.isArray(stateObj.worldState)` before migrating `flags`/`quests` (leaving corrupt non-array `worldState` for `PlaythroughSchema.safeParse` rejection), filtered valid character objects before extracting `activeCharacters` IDs across root and snapshots, guarded non-object raw inputs, and wrapped `runChain` in `try/catch` returning `{ ok: false, reason }` so corrupt saves quarantine cleanly.
+
+### BUG-098 — `checkTiming` Blocked Active `sticky` Entries Whenever `cooldown > 0` Was Also Set (Resolved in Phase 8A)
+- **Location:** `src/engine/lorebookScanner.ts`
+- **Resolution:** Allowed `checkTiming` to pass immediately when `timing && timing.stickyCount > 0` so active sticky turns complete before `cooldownRemaining` suppresses re-activation.
+
+### BUG-097 — Lorebook Entries with `delay > 0` Were Permanently Locked Out Across Turns (Resolved in Phase 8A)
+- **Location:** `src/engine/lorebookScanner.ts`
+- **Resolution:** Retained a `delayRemaining: 0` timing marker in `advanceEntryTimingState` once a `delay > 0` entry finishes waiting instead of dropping the state to `null` (which caused `checkTiming` to treat `undefined` as an unstarted delay lockout on the next turn).
+
+### BUG-096 — `LorebookEditor` Split Regex Keys on Commas, Snapped Empty Numeric Inputs & Exported Stale Entry Edits (Resolved in Phase 8A)
+- **Location:** `src/client/engine/lorebookEntries.ts`, `src/client/components/library/editor/lorebook/LorebookEditor.tsx`, `src/client/components/library/editor/lorebook/NumericDraftInput.tsx`, `src/engine/lorebookScanner.ts`
+- **Resolution:** Switched `splitLorebookKeys` / `joinLorebookKeys` to newline-only splitting when `useRegex` is enabled (returning `false` on invalid regexes instead of silent substring fallback + surfacing inline regex error banners), extracted `NumericDraftInput` preserving empty focused drafts and syncing external props, added `!lorebook.name.trim()` guard to `Save Entry`, and routed Save/Export/Scan Tester through a single memoized `effectiveLorebook = mergeLorebookEntryDraft(...)`.
+
+### BUG-095 — Cross-Lorebook Numeric UID Collisions in `lorebookTimingStates` (Resolved in Phase 8A)
+- **Location:** `src/engine/lorebookScanner.ts`, `src/server/provider/promptBuilder.ts`, `src/server/turnActions.ts`, `src/server/stateActions.ts`
+- **Resolution:** Keyed timing states canonically as `${lorebookId}:${entry.uid}` via `updateLorebookTimingRecord` (with automatic read fallback from legacy bare numeric UID keys) and unified detach/concurrent-merge pruning through `pruneLorebookTimingStates`.
+
+### BUG-094 — Post-Turn Lorebook Re-Scan Ignored Lorebook Defaults & Re-Rolled Probability (Resolved in Phase 8A)
+- **Location:** `src/server/turnActions.ts`, `src/server/provider/promptBuilder.ts`, `src/server/openAiCompatibleProvider.ts`
+- **Resolution:** Eliminated the second post-turn `scanLorebooks` call in `executeTurn`, committing `nextLorebookTimingStates` directly from `assembleTurnPrompt` → `ProviderTurn` (with a single pre-push `assembleTurnPrompt` fallback for `MockProvider`/stubs that don't assemble prompts).
+
+### BUG-093 — Lorebooks Missed Current User Turn Input (1-Turn Trigger Lag) (Resolved in Phase 8A)
+- **Location:** `src/server/provider/promptBuilder.ts`, `src/server/turnActions.ts`
+- **Resolution:** Moved `collectLorebookSegments` after Prompt-Only Regex inside `assembleTurnPrompt` and appended `{ role: "user", content: effectiveInputRaw }` (whenever non-blank) to `scanMessages` so keywords in the player's current input activate immediately on turn 1.
 
 ### BUG-092 — `sendTurnStream` Discarded Already-Received `event: done` When Trailing `reader.read()` Threw `AbortError` (Resolved in Phase 7)
 - **Location:** `src/client/api/playthroughs.ts`

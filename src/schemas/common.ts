@@ -8,33 +8,39 @@ export const ClothingItemSchema = z.object({
 export type ClothingItem = z.infer<typeof ClothingItemSchema>;
 
 // ── Lorebook (SillyTavern-compatible World Info) ──
+// Real SillyTavern exports often serialize optional booleans/numbers as `null`
+// (e.g. `"caseSensitive": null`, `"matchWholeWords": null`, `"sticky": null`).
+// Coerce `null` → `undefined` so Zod defaults apply cleanly instead of dropping entries.
+const nullToUndef = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((v) => (v === null ? undefined : v), schema);
+
 export const LorebookEntrySchema = z.looseObject({
   uid: z.number(),
-  key: z.array(z.string()).default([]),
-  keysecondary: z.array(z.string()).default([]),
-  content: z.string().default(""),
-  comment: z.string().default(""),
-  constant: z.boolean().default(false),
-  selective: z.boolean().default(false),
-  selectiveLogic: z.number().int().min(0).max(3).default(0),
+  key: nullToUndef(z.array(z.string()).default([])),
+  keysecondary: nullToUndef(z.array(z.string()).default([])),
+  content: nullToUndef(z.string().default("")),
+  comment: nullToUndef(z.string().default("")),
+  constant: nullToUndef(z.boolean().default(false)),
+  selective: nullToUndef(z.boolean().default(false)),
+  selectiveLogic: nullToUndef(z.number().int().min(0).max(3).default(0)),
   scanDepth: z.number().int().nullable().default(null),
-  caseSensitive: z.boolean().default(false),
-  matchWholeWords: z.boolean().default(false),
-  useRegex: z.boolean().default(false),
-  useProbability: z.boolean().default(false),
-  probability: z.number().int().min(0).max(100).default(100),
-  sticky: z.number().int().min(0).default(0),
-  cooldown: z.number().int().min(0).default(0),
-  delay: z.number().int().min(0).default(0),
-  order: z.number().int().default(100),
-  position: z.number().int().min(0).max(7).default(0),
-  depth: z.number().int().min(0).default(4),
-  disable: z.boolean().default(false),
-  group: z.string().default(""),
-  groupWeight: z.number().int().default(100),
-  preventRecursion: z.boolean().default(false),
-  excludeRecursion: z.boolean().default(false),
-  delayUntilRecursion: z.boolean().default(false),
+  caseSensitive: nullToUndef(z.boolean().default(false)),
+  matchWholeWords: nullToUndef(z.boolean().default(false)),
+  useRegex: nullToUndef(z.boolean().default(false)),
+  useProbability: nullToUndef(z.boolean().default(false)),
+  probability: nullToUndef(z.number().int().min(0).max(100).default(100)),
+  sticky: nullToUndef(z.number().int().min(0).default(0)),
+  cooldown: nullToUndef(z.number().int().min(0).default(0)),
+  delay: nullToUndef(z.number().int().min(0).default(0)),
+  order: nullToUndef(z.number().int().default(100)),
+  position: nullToUndef(z.number().int().min(0).max(7).default(0)),
+  depth: nullToUndef(z.number().int().min(0).default(4)),
+  disable: nullToUndef(z.boolean().default(false)),
+  group: nullToUndef(z.string().default("")),
+  groupWeight: nullToUndef(z.number().int().default(100)),
+  preventRecursion: nullToUndef(z.boolean().default(false)),
+  excludeRecursion: nullToUndef(z.boolean().default(false)),
+  delayUntilRecursion: nullToUndef(z.boolean().default(false)),
 });
 export type LorebookEntry = z.infer<typeof LorebookEntrySchema>;
 
@@ -62,6 +68,23 @@ export const EntryTimingStateSchema = z.object({
   delayRemaining: z.number().int().min(0),
 });
 export type EntryTimingState = z.infer<typeof EntryTimingStateSchema>;
+
+/** Compact per-turn lorebook activation record for ChatDebugAccordion (never stores content). */
+export const ActivatedLorebookEntryInfoSchema = z.object({
+  lorebookId: z.string(),
+  lorebookName: z.string(),
+  uid: z.number(),
+  comment: z.string(),
+  source: z.enum(["keyword", "constant", "sticky", "recursion"]),
+  matchedKeys: z.array(z.string()),
+  position: z.number().int().min(0).max(7),
+  depth: z.number().int().min(0).optional(),
+  recursionDepth: z.number().int().min(0),
+  group: z.string().optional(),
+});
+export type ActivatedLorebookEntryInfo = z.infer<
+  typeof ActivatedLorebookEntryInfoSchema
+>;
 // ── End Lorebook schemas ──
 
 export const InventoryRefSchema = z.object({

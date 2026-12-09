@@ -4,6 +4,7 @@ import {
   applyStatePatch,
   getAllMemoryEvents,
   pendingCompactionChapters,
+  pruneLorebookTimingStates,
 } from "../engine/engine";
 import {
   seedMemorySummary,
@@ -1706,20 +1707,11 @@ export function updatePlaythroughContextAction(
         delete loaded.lorebookTimingStates;
       } else {
         const lookup = options?.getLorebook ?? ((id: string) => getLorebook(id));
-        const survivingUids = new Set<string>();
-        for (const lbId of dedupedIds) {
-          const lb = lookup(lbId);
-          if (!lb) continue;
-          for (const entry of Object.values(lb.entries)) {
-            survivingUids.add(String(entry.uid));
-          }
-        }
-        const pruned: typeof loaded.lorebookTimingStates = {};
-        for (const [uid, timing] of Object.entries(loaded.lorebookTimingStates)) {
-          if (survivingUids.has(uid)) {
-            pruned[uid] = timing;
-          }
-        }
+        const pruned = pruneLorebookTimingStates(
+          loaded.lorebookTimingStates,
+          dedupedIds,
+          lookup,
+        );
         if (Object.keys(pruned).length > 0) {
           loaded.lorebookTimingStates = pruned;
         } else {

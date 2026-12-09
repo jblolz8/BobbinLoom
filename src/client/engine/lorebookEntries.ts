@@ -1,3 +1,4 @@
+import { validateLorebookRegexKey } from "../../engine/lorebookScanner";
 import type { LorebookEntry, LorebookFile } from "../../schemas";
 
 export function blankLorebookEntry(uid: number): LorebookEntry {
@@ -50,14 +51,60 @@ export function sortLorebookEntries(
   );
 }
 
-/** Keys are entered as plain text, separated by commas and/or line breaks
- *  (SillyTavern-style). Split on both and drop empties/whitespace. */
-const KEY_SEPARATOR = /[\n,]/;
-export function splitLorebookKeys(raw: string): string[] {
+/**
+ * Split raw key input into trimmed non-empty keys.
+ * Plain keyword entries split on commas and/or line breaks (SillyTavern-style);
+ * regex entries split on line breaks only so quantifiers like `\d{1,3}` stay intact.
+ */
+const PLAIN_KEY_SEPARATOR = /[\n,]/;
+const REGEX_KEY_SEPARATOR = /\r?\n/;
+export function splitLorebookKeys(raw: string, useRegex = false): string[] {
+  const sep = useRegex ? REGEX_KEY_SEPARATOR : PLAIN_KEY_SEPARATOR;
   return raw
-    .split(KEY_SEPARATOR)
+    .split(sep)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/**
+ * Format stored keys back into editable textarea text.
+ * Uses newlines when `useRegex` is enabled or any key itself contains a comma.
+ */
+export function joinLorebookKeys(
+  keys: readonly string[],
+  useRegex: boolean,
+): string {
+  if (keys.length === 0) return "";
+  const needsNewlines = useRegex || keys.some((k) => k.includes(","));
+  return keys.join(needsNewlines ? "\n" : ", ");
+}
+
+/** Return syntax errors for any invalid regular expressions in a lorebook key list. */
+export function findInvalidLorebookRegexKeys(
+  keys: readonly string[],
+): Array<{ key: string; error: string }> {
+  const invalid: Array<{ key: string; error: string }> = [];
+  for (const key of keys) {
+    const error = validateLorebookRegexKey(key);
+    if (error) invalid.push({ key, error });
+  }
+  return invalid;
+}
+
+/** Merge the currently open entry draft into a lorebook copy for save, export, and scan testing. */
+export function mergeLorebookEntryDraft(
+  lorebook: LorebookFile,
+  entryForm: LorebookEntry | null,
+  editingUid: number | null,
+): LorebookFile {
+  if (entryForm === null || editingUid === null) return lorebook;
+  return {
+    ...lorebook,
+    entries: {
+      ...lorebook.entries,
+      [String(entryForm.uid)]: entryForm,
+    },
+  };
 }
 
 /**

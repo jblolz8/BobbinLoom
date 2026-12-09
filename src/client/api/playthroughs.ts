@@ -1,4 +1,5 @@
 import type {
+  ActivatedLorebookEntryInfo,
   AuthorNote,
   ChapterOpeningMode,
   CharacterContextScope,
@@ -44,6 +45,8 @@ export type TokenUsage = {
   droppedHistoryChars?: number;
   /** Count of visible current-chapter messages excluded by the token budget. */
   droppedHistoryMessages?: number;
+  /** Compact lorebook entries activated during prompt assembly (omitted when empty). */
+  activatedLorebookEntries?: ActivatedLorebookEntryInfo[];
 };
 
 export type TurnResponse = {

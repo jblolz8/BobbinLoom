@@ -521,6 +521,7 @@ function LorebookLibraryInner({
         </Stack>
       ) : selectedId && lorebook ? (
         <LorebookEditor
+          key={selectedId}
           lorebookId={selectedId}
           lorebook={lorebook}
           persistedJson={persistedJson}

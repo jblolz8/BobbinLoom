@@ -44,25 +44,27 @@ stories. Initial lorebooks are chosen at setup, and you can attach or detach lor
 | `cooldown` | Turns it must stay inactive after firing |
 | `delay` | Turns to wait before it can activate at all |
 
-Remaining **entry-level** World Info fields are preserved on import (via loose schema pass-through), so imported entries round-trip intact; top-level file storage currently persists `name`, `scanDepth`, `caseSensitive`, and `matchWholeWords` (preserving extra top-level World Info settings on import is planned for Phase 8A).
+| `group`, `groupWeight` | Optional mutual-exclusion inclusion group name and relative selection weight (at most one triggered entry per non-empty group activates on a turn) |
+| `preventRecursion`, `excludeRecursion`, `delayUntilRecursion` | Control bounded multi-hop recursive scanning (default up to 3 hops, honoring imported ST `recursiveScanning` / `maxRecursionSteps` clamped to `0..10`) |
+
+All **entry-level** and **top-level** World Info fields are preserved on import and duplicate (via loose schema pass-through), so imported SillyTavern files round-trip intact.
 
 ## How an entry activates
 
-Every turn, the playthrough's lorebooks are scanned in a fixed order:
+Every turn, attached lorebooks are scanned in a single pass during prompt assembly (against visible transcript history plus the player's current turn input, post-Prompt-Only regex):
 
 1. entries with `disable` are dropped, and the rest are sorted by `order`
 2. an entry already sticky from a previous turn activates straight away
 3. `constant` entries activate without any keyword
-4. keyword entries activate when a primary key matches the scanned messages — and, if
-   `selective` is on, when the secondary keys pass their logic
+4. keyword entries (unless `delayUntilRecursion` is set) activate when a primary key matches the scanned messages — and, if `selective` is on, when the secondary keys pass their logic
 5. an entry with probability enabled rolls against its own percentage
+6. entries sharing a non-empty `group` resolve mutual exclusion (sticky > constant > weighted selection via `groupWeight`)
+7. bounded recursive hops (`1..3` by default, honoring `preventRecursion`, `excludeRecursion`, `delayUntilRecursion`, and imported `recursiveScanning`/`maxRecursionSteps`) scan newly activated entry text to trigger follow-on lore
 
 The scanned text is the most recent `scanDepth` messages, per entry or per file, with the
-case-sensitivity, whole-word and regex options applied.
+case-sensitivity, whole-word and regex options applied (in **Regex** mode, keys split on line breaks only so quantifiers like `\d{1,3}` stay intact, and invalid regex keys show an inline validation warning rather than silently falling back to substring matching).
 
-Sticky, cooldown and delay are tracked per playthrough, in turn terms: after each turn the
-lorebooks are re-scanned against the new conversation and those timers are updated. Retrying a
-turn re-derives them from the re-scan rather than restoring a stored value.
+Sticky, cooldown and delay timers are keyed per lorebook (`<lorebookId>:<uid>`) and updated directly from the single-pass turn scan (never re-scanned post-turn). Retrying a turn restores `lorebookTimingStates` from the turn's pre-turn snapshot. Activated entries for each turn are recorded in the chat **Debug** accordion, and the Lorebook Editor includes a **Quick Lorebook Scan Tester** for live previewing.
 
 ## Where it lands in the prompt
 
