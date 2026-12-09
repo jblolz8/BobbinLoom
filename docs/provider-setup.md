@@ -89,7 +89,7 @@ In **Settings → Provider → Add connection**, provide:
   **Test connection**. The field stays free-text if you'd rather type the id.
 - **Text Source** — optional provider profile (`openai_compatible`, OpenRouter, DeepSeek, etc.) that tailors which optional sampling parameters are shown and sent.
 - **Temperature / Max Tokens / Context Window** — core generation defaults, plus optional sampling controls (`topP`, `topK`, `minP`, `frequencyPenalty`, `presencePenalty`, `repetitionPenalty`, `seed`) when supported by the selected source.
-- **JSON Mode** — controls structured JSON output enforcement (`auto` / `json_object` / `off`). When set to `off`, `assistantPrefill` entries in Prompt Presets are sent as-is without JSON-mode conflict warnings; under `auto`, BobbinLoom requests `response_format: { "type": "json_object" }` and retries once without it if the server rejects that parameter.
+- **JSON Mode** — controls structured JSON output enforcement (`auto` / `off`). When set to `off`, `assistantPrefill` entries in Prompt Presets are sent as-is without JSON-mode conflict warnings; under `auto`, BobbinLoom requests `response_format: { "type": "json_object" }` and retries once without it if the server rejects that parameter.
 
 Click **Test connection** to verify reachability + auth (`GET <baseUrl>/models` with latency, without spending a generation turn), or **Test response** (`POST /api/settings/providers/test-response`) to run a short live completion probe against the selected model.
 
@@ -402,7 +402,7 @@ library card is reused as the lead rather than cloned.
 
 ## Current limitations
 
-- non-streaming only
+- main turn responses stream via SSE (`POST /api/turn/stream`, with automatic single buffered fallback if a provider rejects streaming); **Retry** and auxiliary AI calls currently run buffered (streaming Retry is scheduled with Phase 9 Head-Turn Swipes)
 - chat completions only
 - no provider-specific tool calling
 - no image inputs (vision input; image *generation* is an output feature — see

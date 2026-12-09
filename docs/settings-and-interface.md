@@ -30,7 +30,7 @@ first visit so switching tabs never discards an in-progress draft.
 | Display Chat Message Timestamps | The timestamp on each message |
 | Display AI Model Name | The model badge on each response |
 | Display Message Numbers | Displays turn numbers (`#0`, `#1`, `#2`...) on both user and assistant message bubbles |
-| Message Font Size | Adjusts story text scale in chat bubbles (*Compact*, *Default*, *Large*, *Extra Large*) |
+| Message Font Size | Adjusts story text scale in chat bubbles (*Small*, *Standard* *(Default)*, *Medium*, *Large*, *Extra Large*) |
 | Auto-Scroll on AI Reply | Auto-scroll behavior on response arrival: *Top of Message* (default), *Bottom of Message*, or *Off* |
 | Show Context Usage | The context meter below the input |
 | Review Image Prompt Before Generating | Whether the image prompt opens for review before the image call |

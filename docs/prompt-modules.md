@@ -1,18 +1,18 @@
 ---
-title: Prompt modules
+title: Prompt entries & presets
 section: Prompting
 order: 100
 ---
 
-# Prompt modules
+# Prompt entries & presets
 
 Prompt behaviour is configured through **Prompt Presets**: named collections of **Prompt Entries** and **Engine Markers** that can be
 toggled, reordered and edited. What generation actually reads is the **Working Prompt Config** — a live working copy of a preset's Prompt Entries, character format, image block, and preset regex scripts that
-lives in your settings and applies by default to every playthrough. Editing the configuration in Settings
+lives in your settings and applies to every playthrough. Editing the configuration in Settings
 applies immediately, saved or not; a Prompt Preset is a named save/load point for it.
 
 One thing is not configurable: scenario generation, character-sheet generation and chapter
-summarization run on fixed prompts, so the only module surface is the turn.
+summarization run on fixed prompts, so the configurable Prompt Timeline surface is the turn.
 
 ## The preset model
 
@@ -48,7 +48,7 @@ type PromptPresetModule = {
 };
 ```
 
-Modules belong to the turn's unified timeline. Each entry has a `role` (`system`, `user`, or `assistant`), can be relative (`injectionPosition: 0`) or spliced into `Chat History` at a specific depth (`injectionPosition: 1`), and interleaves with built-in **Engine Markers** (`World Info (Before)`, `Persona Description`, `Character Description`, `Scenario`, `World Info (After)`, `Chat History`, `World & Runtime State`, and `Output Format`). `Chat History`, `World & Runtime State`, and `Output Format` are non-deletable Engine Markers.
+Prompt Entries belong to the turn's unified **Prompt Timeline**. Each entry has a `role` (`system`, `user`, or `assistant`), can be relative (`injectionPosition: 0`) or spliced into `Chat History` at a specific depth (`injectionPosition: 1`), and interleaves with built-in **Engine Markers** (`Lorebook (Before)`, `Persona Description`, `Character Description`, `Scenario`, `Lorebook (After)`, `Chat History`, `World & Runtime State`, and `Output Format`; `Character Personality` and `Chat Examples` are preserved for SillyTavern preset compatibility and will populate once Phase 10 card interop lands). `Chat History`, `World & Runtime State`, and `Output Format` are non-deletable Engine Markers.
 
 ### Importing & exporting Prompt Presets
 
@@ -65,7 +65,7 @@ Two readonly presets ship with the app:
 
 | Prompt Preset | Turn Prompt Entries | Character format |
 |---|---|---|
-| **Default** | Core narrative and style entries; explicit content entries off | Ten sections |
+| **Default** | Eight core narrative and style entries (no explicit content entries) | Ten sections |
 | **Default (NSFW)** | The same core entries plus *Gritty Style*, *Mature Content*, and *Explicit Content* | The same ten plus `[Sexual Capabilities]` |
 
 Read-only means they can't be *overwritten* — every field is editable as your **Working Prompt Config**, and **Save as New…** keeps your version under its own name. The Prompt Preset you use
@@ -74,7 +74,7 @@ asked to write. Their image blocks differ too; see [Image generation](image-gene
 
 ### Default's Turn Prompt Entries
 
-| Module | Purpose |
+| Prompt Entry | Purpose |
 |---|---|
 | Core GM | Establishes the narrator/GM role, that the model never speaks for you, and that it works from the state it is given |
 | Response Format | Quotes for speech, backticks for thoughts, bold for emphasis |
@@ -106,7 +106,7 @@ Unknown `{{...}}` macros stay literal and emit a non-blocking warning in the tur
 
 ## The character sheet format
 
-The **Character Sheet** tab is a sections editor, not a module list. Sheet structure — which
+The **Character Sheet** tab is a sections editor, not a Prompt Entry list. Sheet structure — which
 sections exist, their order, whether each is inline or block, and the instruction and examples
 the model gets — belongs to the preset's `characterFormat`, and that format is the sheet's
 authoritative contract. Whether `[Sexual Capabilities]` exists is a property of the format.
@@ -115,15 +115,14 @@ See [Character format](character-format.md) for what the sections themselves mea
 
 ## Configuring
 
-1. Open **Settings → Prompts**
-2. Pick a preset from the dropdown, or create one with **Save as New…**
-3. On **Turn**: toggle modules, reorder them by dragging the grip, edit a module's name and content,
-   or add a new one
+1. Open **Settings → Prompts** (edits apply live to your **Working Prompt Config**)
+2. Pick a Prompt Preset from the dropdown, create one with **Save as New…**, or use **Import Preset** / **Export** for native `.prompt-preset.json` and SillyTavern Chat Completion JSON presets
+3. On **Turn**: filter or toggle Prompt Entries, drag the grip to reorder entries and Engine Markers, edit an entry's name, `role`, relative vs. `@Depth` placement, and content, add new entries, or tune **SillyTavern Prompt Options** (`squashSystemMessages`, `assistantPrefill`)
 4. On **Character Sheet**: edit the section list — name, `inline`, the model instruction and an
    optional example body — and reorder sections by dragging the grip
 5. On **Image Generation**: edit the image instruction and its mode, the prefixes, the
    character limit, the history count and the inclusion flags
-6. **Save** writes the configuration back to the preset; **Load/Reload** discards unsaved edits
+6. **Save** writes the Working Prompt Config back to the selected preset; **Load/Reload** discards unsaved edits
    and re-copies the preset
 
 Switching presets copies the chosen preset over the global configuration, and asks first if you
@@ -140,12 +139,12 @@ data/user-settings.json        the global configuration: active preset id, promp
 
 ## Design principles
 
-- **Presets own their modules and their format.** Each preset carries its own copy of every
-  module's content, order and enabled state, plus its own sheet format and image block.
-- **The global configuration is the source of truth.** Generation reads it, never the
+- **Prompt Presets own their entries and format.** Each preset carries its own copy of every
+  Prompt Entry's content, order, role, depth, and enabled state, plus its own sheet format, image block, and Preset Regex Scripts.
+- **The Working Prompt Config is the source of truth.** Generation reads it, never the
   playthrough — one configuration for every story, and an edit reaches all of them on the next
   turn.
 - **Shipped presets are immutable.** You copy them to customize.
-- **Modules are passive text with sequential prompt-build macros.** Stored presets keep macros verbatim; at prompt-build time the engine evaluates the verified ST macro subset sequentially in `prompt_order` (runtime placeholders, turn-scoped `{{setvar}}`/`{{getvar}}` variables, `{{random}}`, `{{roll}}`) without executing arbitrary code.
-- **Format drives structure, modules drive tone.** The sheet contract comes from
-  `characterFormat`; the output contract is always appended after the enabled modules.
+- **Prompt Entries are passive text with sequential prompt-build macros.** Stored presets keep macros verbatim; at prompt-build time the engine evaluates the verified ST macro subset sequentially in `prompt_order` (runtime placeholders, turn-scoped `{{setvar}}`/`{{getvar}}` variables, `{{random}}`, `{{roll}}`) without executing arbitrary code.
+- **Format drives structure, Prompt Entries drive tone.** The sheet contract comes from
+  `characterFormat`; the JSON output contract lives in the reorderable, non-deletable **`Output Format`** Engine Marker on the Prompt Timeline (with optional `assistantPrefill` appended after post-history entries when `jsonMode` is `off`).

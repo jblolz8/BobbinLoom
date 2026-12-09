@@ -44,8 +44,7 @@ stories. Initial lorebooks are chosen at setup, and you can attach or detach lor
 | `cooldown` | Turns it must stay inactive after firing |
 | `delay` | Turns to wait before it can activate at all |
 
-The remaining World Info fields are preserved on import, so an imported file round-trips
-unchanged.
+Remaining **entry-level** World Info fields are preserved on import (via loose schema pass-through), so imported entries round-trip intact; top-level file storage currently persists `name`, `scanDepth`, `caseSensitive`, and `matchWholeWords` (preserving extra top-level World Info settings on import is planned for Phase 8A).
 
 ## How an entry activates
 
@@ -67,9 +66,7 @@ turn re-derives them from the re-scan rather than restoring a stored value.
 
 ## Where it lands in the prompt
 
-Activated entries are grouped by their configured position and placed accordingly: the
-before-the-transcript group near the top, the just-before-your-turn group at the tail, and the
-deeper ones inserted partway up the message list, ordered by depth and then by order.
+Activated entries are grouped by their configured position and injected at the corresponding **Prompt Timeline** slots: `worldInfoBefore` entries (`0`/`3`) land at the **`Lorebook (Before)`** Engine Marker, `worldInfoAfter` entries (`1`/`5`/`6`/`7`) land at the **`Lorebook (After)`** Engine Marker (or after `World & Runtime State` in legacy marker-less presets), and `@Depth` entries (`2`/`4`) are spliced into `Chat History` at their configured depth, ordered by depth and then by `order`.
 
 The context meter reports lorebook content as its own segments, so you can see what a book is
 costing on any given turn.

@@ -109,7 +109,7 @@ type TagTaxonomyConfig = {
 
 ## 4. Card import, export & CCv2 conversion
 
-Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 PNG cards** (`chara` tEXt/iTXt chunk), or **standalone JSON** cards (V1 flat, V2 structured, or BL JSON). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export supports `.webp` (default), `.png`, `.json`, optional CCv2 compatibility embedding, and `.charapack` family tree bundles.
+Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 / basic CCv3 PNG cards** (`chara` tEXt/iTXt chunk), or **standalone JSON** cards (V1 flat, V2 `chara_card_v2`, basic V3 `chara_card_v3`, or BL JSON; full CCv3 `ccv3`/greeting/lorebook interop is planned for Phase 10). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export supports `.webp` (default), `.png`, `.json`, optional CCv2 compatibility embedding, and `.charapack` family tree bundles.
 
 - **Dedup:** importing a card whose name+creator already exists as a converted
   BL record is a no-op (`already_converted` notice).

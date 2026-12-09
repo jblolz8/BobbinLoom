@@ -18,10 +18,7 @@ clean single line and expanding smoothly up to four lines before scrolling, savi
 The Send button becomes a red **Cancel** for the duration; cancelling restores your text
 and marks the turn as cancelled rather than failing it. When the input box is empty and at least one visible message exists, the button switches to **Continue**, allowing you to ask the model to reply to a trailing player turn, seamlessly resume a `Truncated` (`finishReason: "length"`) response, or advance the scene from the last assistant message without sending a player bubble.
 
-A turn sends the assembled prompt (see [Prompt architecture](prompt-architecture.md)), applies
-whatever state patches the model returned, records the response, refreshes the context meter
-and stores a snapshot of the state as it was before the turn. Once the AI responds, the chat
-auto-scrolls based on your preference in Settings → Chat (smoothly to the start of the new message by default).
+A turn sends the assembled prompt over SSE streaming (`POST /api/turn/stream`, with automatic buffered fallback if a provider rejects streaming — see [Prompt architecture](prompt-architecture.md)). While generating, the reply card shows a pulsing **Thinking…** badge if the model emits reasoning deltas or `<think>` blocks, then streams live Markdown narrative prose as it arrives (keeping the viewport anchored within `160px` of the bottom when **Bottom of Message** auto-scroll is active). Once the turn finishes, the engine applies whatever state patches the model returned, records the final response, refreshes the context meter, and stores a snapshot of the state as it was before the turn. Chat auto-scrolls on completion based on your preference in Settings → Chat (smoothly to the start of the new message by default).
 
 ## Message actions
 
@@ -41,7 +38,7 @@ the inventory and the chapter data all roll back with the message, not just the 
 wrote after that turn goes with it — which is why the confirmation names the messages, turns and
 images it will take, and offers **Duplicate as backup** before you commit to it.
 
-The turn then runs in the chat the way a send does: the composer locks, its **Cancel** stops it, and
+The retried turn currently runs buffered (`POST /api/playthroughs/:id/retry`; streaming regeneration is planned with Phase 9 Head-Turn Swipes): the composer locks, its **Cancel** stops it, and
 the rest of the play view stays usable. **Nothing is written until the new response arrives**, so a
 failed or a cancelled retry leaves the story exactly as it is; while it waits, the response being
 replaced is dimmed and the messages that will go with it are marked, under one line saying how many.
@@ -116,7 +113,7 @@ does not turn into a retry loop.
 ## The context meter
 
 Below the input sits a stacked bar showing how the next prompt divides up against the model's
-context window. Each segment can be hovered or clicked for its token count: modules, output
+context window. Each segment can be hovered or clicked for its token count: prompt entries, output
 format, lorebook, Story So Far, state summary, chat history, memory events, lorebook depth and
 your input.
 
