@@ -9,7 +9,7 @@ import {
   type PageSize,
 } from "../engine/pagination";
 import {
-  adoptLocalPreferences,
+  getViewPreferences,
   updateViewPreferences,
   type PageSizeSurface,
 } from "../api";
@@ -60,7 +60,7 @@ export function usePersistedPageSize(surface: PageSizeSurface): {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled) return;
       if (!chosenRef.current) {
         const stored = preferences.pageSizes?.[surface];

@@ -95,7 +95,6 @@ function makeControlledProvider(
     summarizeChapter: (transcript, signal) =>
       base.summarizeChapter(transcript, signal),
     compactStorySoFar: (input, signal) => base.compactStorySoFar(input, signal),
-    embedTexts: (texts, signal) => base.embedTexts(texts, signal),
     generateCharacterSheet: (npc, storyContext, signal, format) =>
       base.generateCharacterSheet(npc, storyContext, signal, format),
     refineCharacterSheet: (

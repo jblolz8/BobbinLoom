@@ -6,6 +6,7 @@ import {
   remapPlaythroughIdentity,
   remapPlaythroughImageRefs,
   repairMemoryEventTurns,
+  stripSnapshotEmbeddings,
 } from "../../engine/engine";
 import { PlaythroughSchema, type Playthrough } from "../../schemas";
 import { migratePlaythrough } from "../dataMigrations";
@@ -132,6 +133,8 @@ export function exportPlaythroughArchive(
 
   for (let i = 0; i < records.length; i++) {
     const pt = records[i];
+    // Strip legacy historical snapshot embeddings on every exported branch (ADR-0002 / BUG-106).
+    stripSnapshotEmbeddings(pt);
     const entryPath = includeTimelines
       ? `playthroughs/${pt.id}.json`
       : "playthrough.json";
@@ -216,6 +219,7 @@ function parseAndValidatePlaythrough(raw: unknown, label: string): Playthrough {
   }
   const pt = validated.data;
   repairMemoryEventTurns(pt);
+  stripSnapshotEmbeddings(pt);
   return pt;
 }
 

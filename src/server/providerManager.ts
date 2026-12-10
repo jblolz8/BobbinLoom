@@ -11,6 +11,10 @@ import type {
   ProviderConnection,
   TextProviderSource,
 } from "../schemas";
+import type {
+  AiTaskKey,
+  TaskProviderOverrides,
+} from "../schemas/settingsDefaults";
 import {
   activeConnectionOfKind,
   createConnection,
@@ -21,12 +25,9 @@ import {
   getRegistry,
   listConnections,
   setActiveConnection as setActiveRegistryConnection,
-  setChapterTextProvider as setChapterRegistryTextProvider,
-  setGenerationTextProvider as setGenerationRegistryTextProvider,
-  setCharacterTextProvider as setCharacterRegistryTextProvider,
-  setTagTextProvider as setTagRegistryTextProvider,
   setEmbeddingTextProvider as setEmbeddingRegistryTextProvider,
   setProviderTestPrompt,
+  setTaskProviderOverrides as setRegistryTaskProviderOverrides,
   testProviderConnection,
   testProviderResponse,
   updateConnection,
@@ -77,44 +78,77 @@ export class ProviderManager {
     return this.activeTextConnection();
   }
 
-  /** The stored "which connection creates new playthroughs" preference, or null when
-   *  unset — null means the caller should follow the active connection. */
+  /** Unified per-task text-provider lookup (ADR-0003). `null` means follow active. */
+  taskProviderId(task: AiTaskKey): string | null {
+    return getRegistry(this.dataDir).taskProviders?.[task] ?? null;
+  }
+
+  /** Whether `taskProviders` explicitly owns `task` (including explicit `null` = "Follow active"). */
+  hasExplicitTaskProvider(task: AiTaskKey): boolean {
+    return task in (getRegistry(this.dataDir).taskProviders ?? {});
+  }
+
+  /** Unified per-task text-provider mutator (ADR-0003). */
+  setTaskProviderOverrides(
+    patch: TaskProviderOverrides,
+  ): PublicProviderRegistry {
+    return setRegistryTaskProviderOverrides(this.dataDir, patch);
+  }
+
+  /** Resolve effective provider ID: `explicitOverrideId > taskProviders[task] > active`. */
+  resolveTaskProviderId(
+    task: AiTaskKey,
+    explicitOverrideId?: string | null,
+  ): string | undefined {
+    const trimmed = explicitOverrideId?.trim();
+    if (trimmed) return trimmed;
+    return this.taskProviderId(task) ?? undefined;
+  }
+
+  /** Resolve a `TurnProvider` for a task (`explicitOverrideId > taskProviders[task] > active`). */
+  resolveTaskProvider(
+    task: AiTaskKey,
+    explicitOverrideId?: string | null,
+  ): TurnProvider {
+    return this.getProvider(
+      this.resolveTaskProviderId(task, explicitOverrideId),
+    );
+  }
+
   generationTextProviderId(): string | null {
-    return getRegistry(this.dataDir).generationTextProviderId ?? null;
+    return this.taskProviderId("generation");
   }
 
   setGenerationTextProvider(id: string | null): PublicProviderRegistry {
-    return setGenerationRegistryTextProvider(this.dataDir, id);
+    return this.setTaskProviderOverrides({ generation: id });
   }
 
-  /** The stored "which connection closes chapters" preference, or null when unset — null means
-   *  the caller should follow the active connection, exactly like the generation preference. */
   chapterTextProviderId(): string | null {
-    return getRegistry(this.dataDir).chapterTextProviderId ?? null;
+    return this.taskProviderId("chapter");
   }
 
   setChapterTextProvider(id: string | null): PublicProviderRegistry {
-    return setChapterRegistryTextProvider(this.dataDir, id);
+    return this.setTaskProviderOverrides({ chapter: id });
   }
 
   characterTextProviderId(): string | null {
-    return getRegistry(this.dataDir).characterTextProviderId ?? null;
+    return this.taskProviderId("character");
   }
 
   setCharacterTextProvider(id: string | null): PublicProviderRegistry {
-    return setCharacterRegistryTextProvider(this.dataDir, id);
+    return this.setTaskProviderOverrides({ character: id });
   }
 
   tagTextProviderId(): string | null {
-    return getRegistry(this.dataDir).tagTextProviderId ?? null;
+    return this.taskProviderId("tag");
   }
 
   setTagTextProvider(id: string | null): PublicProviderRegistry {
-    return setTagRegistryTextProvider(this.dataDir, id);
+    return this.setTaskProviderOverrides({ tag: id });
   }
 
   getTagProvider(): TurnProvider {
-    return this.getProvider(this.tagTextProviderId() ?? undefined);
+    return this.resolveTaskProvider("tag");
   }
 
   /** The stored embeddings provider override, or null when disabled (keyword-only).

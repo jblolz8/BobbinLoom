@@ -33,7 +33,7 @@ import {
 import type { CharacterEditPayload } from "../../../../api";
 import {
   CAST_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
+  getViewPreferences,
   resolveCastPreferences,
   updateViewPreferences,
 } from "../../../../api";
@@ -203,7 +203,7 @@ export function CharsTab({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled || castTouchedRef.current) return;
       const resolved = resolveCastPreferences(preferences);
       setCastViewModeState(resolved.viewMode);

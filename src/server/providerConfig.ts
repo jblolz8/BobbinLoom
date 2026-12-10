@@ -35,31 +35,6 @@ export type PublicProviderConnection = Omit<ProviderConnection, "apiKey"> & {
   apiKeyMasked: string | null;
 };
 
-/** Client/Create input — apiKey optional (blank keeps existing; null clears).
- *  temperature/maxTokens/contextWindow optional — the registry defaults them
- *  at runtime. id is derived from the label; readonly is server-owned. */
-export type ProviderConnectionInput = {
-  id?: string;
-  label: string;
-  baseUrl: string;
-  model: string;
-  apiKey?: string | null;
-  temperature?: number;
-  maxTokens?: number;
-  contextWindow?: number;
-  timeoutMs?: number | null;
-  textSource?: TextProviderSource | null;
-  topP?: number | null;
-  minP?: number | null;
-  topA?: number | null;
-  topK?: number | null;
-  frequencyPenalty?: number | null;
-  presencePenalty?: number | null;
-  repetitionPenalty?: number | null;
-  stop?: string[] | null;
-  jsonMode?: TextJsonMode | null;
-};
-
 export function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (!trimmed) return trimmed;

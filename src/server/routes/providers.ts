@@ -4,6 +4,7 @@ import {
   ImageApiStyleSchema,
   ProviderKindSchema,
   RegionDirectionSchema,
+  TaskProvidersSchema,
   TextJsonModeSchema,
   TextProviderSourceSchema,
 } from "../../schemas";
@@ -184,6 +185,22 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     const { id } = ProviderIdParam.parse(request.params);
     return manager.setActiveConnection(id);
   });
+
+  app.put(
+    "/api/settings/providers/task-overrides",
+    async (request, reply) => {
+      const parsedBody = TaskProvidersSchema.safeParse(request.body ?? {});
+      if (!parsedBody.success) {
+        const reason = parsedBody.error.issues
+          .map((i) => `${i.path.join(".") || "body"} ${i.message}`)
+          .join("; ");
+        return reply
+          .code(400)
+          .send({ error: `Invalid task provider overrides: ${reason}` });
+      }
+      return manager.setTaskProviderOverrides(parsedBody.data);
+    },
+  );
 
   /** Which text connection CREATES new playthroughs (the scenario seed and the opening
    *  turn). A preference rather than a route, so `{ providerId: null }` means "follow the

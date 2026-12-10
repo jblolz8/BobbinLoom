@@ -1,8 +1,7 @@
 import type {
-  AutoScrollBehavior,
+  AppSettings,
   AvatarShape,
   ChapterOpeningMode,
-  CharacterContextScope,
   CoverAspect,
   CustomThemeColors,
   ExportFormat,
@@ -11,6 +10,36 @@ import type {
   ThemeMode,
   ViewPreferences,
 } from "../../schemas";
+import {
+  APP_SETTINGS_DEFAULTS,
+  CAST_PREFERENCE_DEFAULTS,
+  CHAT_PREFERENCE_DEFAULTS,
+  DEFAULT_APP_SETTINGS,
+  LIBRARY_PREFERENCE_DEFAULTS,
+  NAV_PREFERENCE_DEFAULTS,
+  PROVIDER_PREFERENCE_DEFAULTS,
+  SETUP_PREFERENCE_DEFAULTS,
+  STORAGE_PREFERENCE_DEFAULTS,
+  VIEW_PREFERENCE_DEFAULTS,
+  resolveAppSettings,
+  resolveCastPreferences,
+  resolveChatPreferences,
+  resolveLibraryPreferences,
+  resolveNavPreferences,
+  resolveProviderPreferences,
+  resolveSetupPreferences,
+  resolveStoragePreferences,
+  resolveViewPreferences,
+  type ResolvedAppSettings,
+  type ResolvedCastPreferences,
+  type ResolvedChatPreferences,
+  type ResolvedLibraryPreferences,
+  type ResolvedNavPreferences,
+  type ResolvedProviderPreferences,
+  type ResolvedSetupPreferences,
+  type ResolvedStoragePreferences,
+  type ResolvedViewPreferences,
+} from "../../schemas/settingsDefaults";
 import {
   COVER_ASPECT_VALUES,
   avatarBadgeRadius,
@@ -27,15 +56,83 @@ export type {
   ChapterOpeningMode,
   ExportFormat,
   MessageFontSize,
+  ResolvedAppSettings,
+  ResolvedCastPreferences,
+  ResolvedChatPreferences,
+  ResolvedLibraryPreferences,
+  ResolvedNavPreferences,
+  ResolvedProviderPreferences,
+  ResolvedSetupPreferences,
+  ResolvedStoragePreferences,
+  ResolvedViewPreferences,
 };
 
-/**
- * The reader's display preferences as stored — only what was chosen.
- *
- * Unlike the appearance GET, this does NOT fill defaults: an absent leaf is the signal the one-shot
- * adoption reads to tell "never migrated" from "chosen equal to the default". `resolveViewPreferences`
- * is the one place the UI turns this into concrete values.
- */
+export {
+  APP_SETTINGS_DEFAULTS,
+  CAST_PREFERENCE_DEFAULTS,
+  CHAT_PREFERENCE_DEFAULTS,
+  DEFAULT_APP_SETTINGS,
+  LIBRARY_PREFERENCE_DEFAULTS,
+  NAV_PREFERENCE_DEFAULTS,
+  PROVIDER_PREFERENCE_DEFAULTS,
+  SETUP_PREFERENCE_DEFAULTS,
+  STORAGE_PREFERENCE_DEFAULTS,
+  VIEW_PREFERENCE_DEFAULTS,
+  resolveAppSettings,
+  resolveCastPreferences,
+  resolveChatPreferences,
+  resolveLibraryPreferences,
+  resolveNavPreferences,
+  resolveProviderPreferences,
+  resolveSetupPreferences,
+  resolveStoragePreferences,
+  resolveViewPreferences,
+};
+
+/** Unified resolved settings read (ADR-0003). */
+export function getAppSettings(): Promise<ResolvedAppSettings> {
+  return request<ResolvedAppSettings>("/api/settings");
+}
+
+/** Unified partial settings patch (ADR-0003). */
+export async function patchAppSettings(
+  patch: Partial<
+    Pick<
+      AppSettings,
+      | "avatarShape"
+      | "coverAspect"
+      | "workspaceWidthPercent"
+      | "themeMode"
+      | "themePreset"
+      | "customThemeColors"
+      | "adaptDisplayHtmlLightMode"
+      | "paneSwipeEnabled"
+      | "chapterOpeningMode"
+      | "brainstormIncludeOriginalCard"
+      | "brainstormAllowNewSections"
+      | "tagTaxonomy"
+      | "viewPreferences"
+    >
+  >,
+): Promise<ResolvedAppSettings> {
+  if (patch.viewPreferences) {
+    for (const listener of viewPreferencesListeners) {
+      listener(patch.viewPreferences);
+    }
+  }
+  const res = await request<ResolvedAppSettings>("/api/settings", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+  if (patch.tagTaxonomy !== undefined) {
+    for (const listener of tagTaxonomyListeners) {
+      listener(res.tagTaxonomy);
+    }
+  }
+  return res;
+}
+
+/** Resolved server-owned display preferences (defaults filled server-side; ADR-0003). */
 export function getViewPreferences(): Promise<ViewPreferences> {
   return request<{ preferences: ViewPreferences }>(
     "/api/settings/preferences",
@@ -91,116 +188,7 @@ export function updateViewPreferences(
   ).then((result) => result.preferences ?? {});
 }
 
-/** What a reader who has never chosen anything gets for the chat toggles. These are the values the
- *  hook's old `loadChatSettings` fell back to, moved here so a default lives in ONE place rather than
- *  a `?? true` per call site. */
-export const CHAT_PREFERENCE_DEFAULTS = {
-  choicesEnabled: true,
-  showDebug: true,
-  showContextUsage: true,
-  showGenerationTime: true,
-  showMessageTimestamps: true,
-  showModelName: true,
-  showMessageNumbers: true,
-  imagePromptPreview: true,
-  /** Costs a text call plus a render per turn, and a local render runs for minutes: OFF. */
-  autoImageAfterTurn: false,
-  /** Skips the confirmation when re-sending an image's request body: OFF. */
-  alwaysDiscardOldImage: false,
-  /** Behavior when receiving a new AI message turn: start of message (default), bottom, or none. */
-  autoScrollBehavior: "start" as AutoScrollBehavior,
-  /** Font size preset for chat messages, inline edit mode, and the prompt composer. */
-  messageFontSize: "standard" as MessageFontSize,
-} as const;
-
-export type ResolvedChatPreferences = {
-  choicesEnabled: boolean;
-  showDebug: boolean;
-  showContextUsage: boolean;
-  showGenerationTime: boolean;
-  showMessageTimestamps: boolean;
-  showModelName: boolean;
-  showMessageNumbers: boolean;
-  imagePromptPreview: boolean;
-  autoImageAfterTurn: boolean;
-  alwaysDiscardOldImage: boolean;
-  autoScrollBehavior: AutoScrollBehavior;
-  messageFontSize: MessageFontSize;
-};
-
-/** The chat toggles with defaults filled. An absent leaf means "never chosen", so defaults are applied
- *  HERE and nowhere else — and a stored value must beat a default, which is why the spread
- *  order is the whole point of this function. */
-export function resolveChatPreferences(
-  stored: ViewPreferences | undefined,
-): ResolvedChatPreferences {
-  return { ...CHAT_PREFERENCE_DEFAULTS, ...(stored?.chat ?? {}) };
-}
-
-/** What a reader who has never chosen anything gets for the two browsing lists. The old initializers
- *  had these literals scattered across both components; they live here now so a default exists once. */
-export const LIBRARY_PREFERENCE_DEFAULTS = {
-  /** The character library. */
-  viewMode: "portrait",
-  sortBy: "name",
-  sortDir: "asc",
-  sidebarViewMode: "grouped",
-  collapsedCategories: [] as string[],
-  search: "",
-  /** The home shelf. Its own view mode, sort and direction — a different list, same group. */
-  playthroughViewMode: "grid",
-  playthroughSortBy: "updatedAt",
-  playthroughSortDir: "desc",
-  playthroughLineageFilter: "parents",
-  playthroughCompactLandscape: false,
-  playthroughShowFullTitle: false,
-  playthroughShowAllTags: false,
-  characterShowFullTitle: false,
-  characterShowFullComments: false,
-  characterShowAllTags: true,
-  characterConvertImmediately: false,
-  characterConvertProviderId: "",
-  /** The persona library. */
-  personaViewMode: "list",
-  personaSortBy: "default",
-  personaSortDir: "asc",
-} satisfies ResolvedLibraryPreferences;
-
-export type ResolvedLibraryPreferences = {
-  viewMode: "portrait" | "list" | "grid";
-  sortBy: "name" | "createdAt" | "updatedAt";
-  sortDir: "asc" | "desc";
-  sidebarViewMode: "grouped" | "flat";
-  collapsedCategories: string[];
-  search: string;
-  playthroughViewMode: "grid" | "list";
-  playthroughSortBy: "updatedAt" | "name" | "turn";
-  playthroughSortDir: "asc" | "desc";
-  playthroughLineageFilter: "parents" | "grouped" | "children";
-  playthroughCompactLandscape: boolean;
-  playthroughShowFullTitle: boolean;
-  playthroughShowAllTags: boolean;
-  characterShowFullTitle: boolean;
-  characterShowFullComments: boolean;
-  characterShowAllTags: boolean;
-  characterConvertImmediately: boolean;
-  characterConvertProviderId: string;
-  personaViewMode: "portrait" | "list" | "grid";
-  personaSortBy: "default" | "name";
-  personaSortDir: "asc" | "desc";
-};
-
-/** The library group, defaults filled. Absent means "never chosen", so the defaults are applied HERE
- *  and nowhere else — a stored value always wins, including one that matches a default. */
-export function resolveLibraryPreferences(
-  stored: ViewPreferences | undefined,
-): ResolvedLibraryPreferences {
-  return { ...LIBRARY_PREFERENCE_DEFAULTS, ...(stored?.library ?? {}) };
-}
-
-/** Which list a pager is, keyed as `viewPreferences.pageSizes` keys it. Page size has no resolver here
- *  — unlike the other groups there is no meaningful "default" to fill, because a list that has never
- *  been sized keeps the pager's own `DEFAULT_PAGE_SIZE`. */
+/** Which list a pager is, keyed as `viewPreferences.pageSizes` keys it. */
 export type PageSizeSurface =
   | "library"
   | "lorebook"
@@ -208,110 +196,6 @@ export type PageSizeSurface =
   | "setupCast"
   | "setupLorebook"
   | "home";
-
-/** The shape every resolver below shares: defaults first, so a stored value always wins — including one
- *  that happens to equal a default. `undefined` for a leaf means "never chosen", which is why the
- *  server's answer never fills defaults of its own. */
-function resolveGroup<T extends object>(
-  defaults: T,
-  stored: Partial<T> | undefined,
-): T {
-  return { ...defaults, ...(stored ?? {}) };
-}
-
-export const SETUP_PREFERENCE_DEFAULTS: ResolvedSetupPreferences = {
-  castSearch: "",
-  castSortBy: "name",
-  castSortDir: "asc",
-  castViewMode: "portrait",
-  showTagFilters: false,
-  showLorebooks: false,
-};
-
-export type ResolvedSetupPreferences = {
-  castSearch: string;
-  castSortBy: "name" | "createdAt" | "updatedAt";
-  castSortDir: "asc" | "desc";
-  castViewMode: "portrait" | "list" | "grid";
-  showTagFilters: boolean;
-  showLorebooks: boolean;
-};
-
-export function resolveSetupPreferences(
-  stored?: ViewPreferences,
-): ResolvedSetupPreferences {
-  return resolveGroup(SETUP_PREFERENCE_DEFAULTS, stored?.setup);
-}
-
-export const CAST_PREFERENCE_DEFAULTS: ResolvedCastPreferences = {
-  viewMode: "portrait",
-  contextScope: "chapter",
-  recentCount: 8,
-  reviewFleshOut: false,
-  autoPortraitOnFleshOut: false,
-};
-
-export type ResolvedCastPreferences = {
-  viewMode: "portrait" | "compact";
-  contextScope: CharacterContextScope;
-  recentCount: number;
-  reviewFleshOut: boolean;
-  autoPortraitOnFleshOut: boolean;
-};
-
-export function resolveCastPreferences(
-  stored?: ViewPreferences,
-): ResolvedCastPreferences {
-  return resolveGroup(CAST_PREFERENCE_DEFAULTS, stored?.cast);
-}
-
-export const PROVIDER_PREFERENCE_DEFAULTS: ResolvedProviderPreferences = {
-  sortByText: "lastActiveAt",
-  sortDirText: "desc",
-  sortByImage: "lastActiveAt",
-  sortDirImage: "desc",
-};
-
-export type ResolvedProviderPreferences = {
-  sortByText: "lastActiveAt" | "label" | "updatedAt" | "createdAt";
-  sortDirText: "asc" | "desc";
-  sortByImage: "lastActiveAt" | "label" | "updatedAt" | "createdAt";
-  sortDirImage: "asc" | "desc";
-};
-
-export function resolveProviderPreferences(
-  stored?: ViewPreferences,
-): ResolvedProviderPreferences {
-  return resolveGroup(PROVIDER_PREFERENCE_DEFAULTS, stored?.providers);
-}
-
-export const NAV_PREFERENCE_DEFAULTS: ResolvedNavPreferences = {
-  showPlayNavTabs: true,
-};
-
-export type ResolvedNavPreferences = { showPlayNavTabs: boolean };
-
-export function resolveNavPreferences(
-  stored?: ViewPreferences,
-): ResolvedNavPreferences {
-  return resolveGroup(NAV_PREFERENCE_DEFAULTS, stored?.nav);
-}
-
-export const STORAGE_PREFERENCE_DEFAULTS: ResolvedStoragePreferences = {
-  exportFormat: "webp",
-  alwaysAskExportFormat: true,
-};
-
-export type ResolvedStoragePreferences = {
-  exportFormat: ExportFormat;
-  alwaysAskExportFormat: boolean;
-};
-
-export function resolveStoragePreferences(
-  stored?: ViewPreferences,
-): ResolvedStoragePreferences {
-  return resolveGroup(STORAGE_PREFERENCE_DEFAULTS, stored?.storage);
-}
 
 export type StorageCategoryStat = {
   bytes: number;
@@ -407,27 +291,18 @@ export function formatStorageBytes(bytes: number): string {
   return `${gb.toFixed(2)} GB`;
 }
 
-export const UI_PREFERENCE_DEFAULTS: ResolvedUiPreferences = {
-  settingsTab: "provider",
-  settingsProviderKind: "text",
-};
+/** Ephemeral Settings dialog tab IDs (kept in React state, not persisted to disk; ADR-0003). */
+export type SettingsTab =
+  | "provider"
+  | "prompts"
+  | "regex"
+  | "tags"
+  | "chat"
+  | "interface"
+  | "appearance"
+  | "storage";
 
-export type SettingsTab = NonNullable<
-  NonNullable<ViewPreferences["ui"]>["settingsTab"]
->;
-
-export type ResolvedUiPreferences = {
-  settingsTab: SettingsTab;
-  settingsProviderKind: NonNullable<
-    NonNullable<ViewPreferences["ui"]>["settingsProviderKind"]
-  >;
-};
-
-export function resolveUiPreferences(
-  stored?: ViewPreferences,
-): ResolvedUiPreferences {
-  return resolveGroup(UI_PREFERENCE_DEFAULTS, stored?.ui);
-}
+export type SettingsProviderKind = "text" | "image" | "overrides";
 
 export interface AppearanceSettings {
   avatarShape: AvatarShape;

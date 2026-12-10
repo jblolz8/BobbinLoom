@@ -4,6 +4,7 @@ export {
   createInitialPlaythrough,
   createPlaythroughFromSeed,
   createBlankPlaythrough,
+  stripSnapshotEmbeddings,
   takeTurnSnapshot,
   restoreSnapshotState,
   ensureMessageTurns,

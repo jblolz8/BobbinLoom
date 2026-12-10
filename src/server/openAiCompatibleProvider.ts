@@ -60,6 +60,11 @@ import {
   StreamUnsupportedError,
   TimeoutError,
 } from "./provider/openaiClient";
+import {
+  formatLengthTruncationHint,
+  runChatCompletion,
+  runStructuredCompletion,
+} from "./provider/structuredCompletion";
 
 export {
   extractJsonPayload,
@@ -896,59 +901,31 @@ export class OpenAICompatibleProvider {
 
     const messages: ChatMessage[] = [{ role: "user", content: prompt }];
 
-    const body: Record<string, unknown> = {
-      model: this.config.model,
+    return runStructuredCompletion(this.config, this.fetchImpl, {
       messages,
       temperature: this.config.temperature,
-      max_tokens: Math.max(4000, this.config.maxTokens),
-      ...buildTextSamplingParams(this.config, {
-        includeStop: true,
-        jsonObject: true,
-      }),
-    };
-
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      completionValidator,
+      maxTokens: Math.max(4000, this.config.maxTokens),
+      includeStop: true,
+      jsonObject: true,
+      validateRaw: completionValidator,
       signal,
-    );
-    const rawOutput = await response.text();
-    let payload: {
-      choices?: Array<{
-        message?: { content?: string | null };
-        finish_reason?: string | null;
-      }>;
-    } = { choices: [] };
-    try {
-      payload = JSON.parse(rawOutput) as typeof payload;
-    } catch {
-      // Non-JSON body
-    }
-
-    const content = payload.choices?.[0]?.message?.content?.trim() ?? "";
-    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
-    const extracted = extractJsonPayload(content);
-
-    if (extracted) {
-      const parsed = ScenarioSeedSchema.safeParse(extracted);
-      if (parsed.success) return parsed.data;
-
-      if (parsed.error) {
+      parse: ({ content, finishReason }) => {
+        const extracted = extractJsonPayload(content);
+        if (extracted) {
+          const parsed = ScenarioSeedSchema.safeParse(extracted);
+          if (parsed.success) return parsed.data;
+          if (parsed.error) {
+            throw new Error(
+              `Generated scenario failed validation: ${parsed.error.issues.map((i) => `${i.path.join(".") || "root"}: ${i.message}`).join("; ")}`,
+            );
+          }
+        }
+        const snippet = content ? content.slice(0, 300) : "(empty response)";
         throw new Error(
-          `Generated scenario failed validation: ${parsed.error.issues.map((i) => `${i.path.join(".") || "root"}: ${i.message}`).join("; ")}`,
+          `The model did not return a valid scenario. Raw response snippet: "${snippet}"${formatLengthTruncationHint(finishReason, "sentence")}`,
         );
-      }
-    }
-
-    const snippet = content ? content.slice(0, 300) : "(empty response)";
-    const truncationHint =
-      finishReason === "length"
-        ? ' The response was cut off at the token limit (finish_reason: "length") — raise Max Tokens for this connection in Settings and try again.'
-        : "";
-    throw new Error(
-      `The model did not return a valid scenario. Raw response snippet: "${snippet}"${truncationHint}`,
-    );
+      },
+    });
   }
 
   async generateCharacterSheet(
@@ -1071,129 +1048,108 @@ export class OpenAICompatibleProvider {
       .filter(Boolean)
       .join("\n");
 
-    const messages = [{ role: "user" as const, content: prompt }];
-    const body: Record<string, unknown> = {
-      model: this.config.model,
-      messages,
+    return runStructuredCompletion(this.config, this.fetchImpl, {
+      messages: [{ role: "user", content: prompt }],
       temperature: this.config.temperature ?? 0.7,
-      max_tokens: Math.max(4000, this.config.maxTokens),
-      ...buildTextSamplingParams(this.config, {
-        includeStop: true,
-        jsonObject: true,
-      }),
-    };
-
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      undefined,
+      maxTokens: Math.max(4000, this.config.maxTokens),
+      includeStop: true,
+      jsonObject: true,
       signal,
-    );
-    const payload = (await response.json()) as {
-      choices?: Array<{
-        message?: { content?: string };
-        finish_reason?: string | null;
-      }>;
-    };
+      parse: ({ content: rawContent, finishReason }) => {
+        const extracted = extractJsonPayload(rawContent);
 
-    const rawContent = payload.choices?.[0]?.message?.content?.trim() ?? "";
-    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
-    const extracted = extractJsonPayload(rawContent);
+        if (
+          extracted &&
+          typeof extracted === "object" &&
+          !Array.isArray(extracted)
+        ) {
+          const obj = extracted as Record<string, unknown>;
+          const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
+          if (!rawName) {
+            const truncationHint =
+              finishReason === "length"
+                ? " (Response truncated due to max_tokens: finish_reason='length'.)"
+                : "";
+            throw new Error(
+              `The model did not return a valid character name.${truncationHint}`,
+            );
+          }
+          const name = rawName;
+          const storyRole =
+            typeof obj.storyRole === "string" && obj.storyRole.trim()
+              ? obj.storyRole.trim()
+              : "Stranger";
+          const description =
+            typeof obj.description === "string" && obj.description.trim()
+              ? obj.description.trim()
+              : "A newcomer in the area.";
+          const mood =
+            typeof obj.mood === "string" && obj.mood.trim()
+              ? obj.mood.trim()
+              : "neutral";
+          const towardPlayer =
+            typeof obj.towardPlayer === "string" && obj.towardPlayer.trim()
+              ? obj.towardPlayer.trim()
+              : "neutral";
 
-    if (
-      extracted &&
-      typeof extracted === "object" &&
-      !Array.isArray(extracted)
-    ) {
-      const obj = extracted as Record<string, unknown>;
-      const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
-      if (!rawName) {
-        const truncationHint =
-          finishReason === "length"
-            ? " (Response truncated due to max_tokens: finish_reason='length'.)"
-            : "";
-        throw new Error(
-          `The model did not return a valid character name.${truncationHint}`,
-        );
-      }
-      const name = rawName;
-      const storyRole =
-        typeof obj.storyRole === "string" && obj.storyRole.trim()
-          ? obj.storyRole.trim()
-          : "Stranger";
-      const description =
-        typeof obj.description === "string" && obj.description.trim()
-          ? obj.description.trim()
-          : "A newcomer in the area.";
-      const mood =
-        typeof obj.mood === "string" && obj.mood.trim()
-          ? obj.mood.trim()
-          : "neutral";
-      const towardPlayer =
-        typeof obj.towardPlayer === "string" && obj.towardPlayer.trim()
-          ? obj.towardPlayer.trim()
-          : "neutral";
+          let clothing: ClothingItem[] = [];
+          if (Array.isArray(obj.clothing)) {
+            clothing = obj.clothing
+              .filter(
+                (c): c is { slot: string; name: string; state?: string } =>
+                  Boolean(
+                    c &&
+                      typeof c === "object" &&
+                      typeof c.slot === "string" &&
+                      typeof c.name === "string",
+                  ),
+              )
+              .map((c) => ({
+                slot: String(c.slot).trim(),
+                name: String(c.name).trim(),
+                state:
+                  typeof c.state === "string" && c.state.trim()
+                    ? c.state.trim()
+                    : undefined,
+              }))
+              .filter((c) => c.slot.length > 0 && c.name.length > 0);
+          }
 
-      let clothing: ClothingItem[] = [];
-      if (Array.isArray(obj.clothing)) {
-        clothing = obj.clothing
-          .filter((c): c is { slot: string; name: string; state?: string } =>
-            Boolean(
-              c &&
-              typeof c === "object" &&
-              typeof c.slot === "string" &&
-              typeof c.name === "string",
-            ),
-          )
-          .map((c) => ({
-            slot: String(c.slot).trim(),
-            name: String(c.name).trim(),
-            state:
-              typeof c.state === "string" && c.state.trim()
-                ? c.state.trim()
-                : undefined,
-          }))
-          .filter((c) => c.slot.length > 0 && c.name.length > 0);
-      }
+          let sheetContent: string | undefined = undefined;
+          if (isDetailed) {
+            if (
+              typeof obj.sheetContent === "string" &&
+              obj.sheetContent.trim()
+            ) {
+              sheetContent = obj.sheetContent.trim();
+            } else if (typeof obj.content === "string" && obj.content.trim()) {
+              sheetContent = obj.content.trim();
+            } else {
+              throw new Error(
+                `Detailed character generation did not include sheetContent.${formatLengthTruncationHint(finishReason, "paren")}`,
+              );
+            }
+          }
 
-      let sheetContent: string | undefined = undefined;
-      if (isDetailed) {
-        if (typeof obj.sheetContent === "string" && obj.sheetContent.trim()) {
-          sheetContent = obj.sheetContent.trim();
-        } else if (typeof obj.content === "string" && obj.content.trim()) {
-          sheetContent = obj.content.trim();
-        } else {
-          const truncationHint =
-            finishReason === "length"
-              ? " (Response truncated due to max_tokens: finish_reason='length'. Increase Max Tokens in Settings.)"
-              : "";
-          throw new Error(
-            `Detailed character generation did not include sheetContent.${truncationHint}`,
-          );
+          return {
+            name,
+            storyRole,
+            description,
+            mood,
+            towardPlayer,
+            clothing,
+            sheetContent,
+          };
         }
-      }
 
-      return {
-        name,
-        storyRole,
-        description,
-        mood,
-        towardPlayer,
-        clothing,
-        sheetContent,
-      };
-    }
-
-    const truncationHint =
-      finishReason === "length"
-        ? " (Response truncated due to max_tokens: finish_reason='length'. Increase Max Tokens in Settings.)"
-        : "";
-    const errSnippet = rawContent
-      ? rawContent.slice(0, 300)
-      : "(empty response)";
-    throw new Error(
-      `The model did not return a valid character definition. Raw response snippet: "${errSnippet}"${truncationHint}`,
-    );
+        const errSnippet = rawContent
+          ? rawContent.slice(0, 300)
+          : "(empty response)";
+        throw new Error(
+          `The model did not return a valid character definition. Raw response snippet: "${errSnippet}"${formatLengthTruncationHint(finishReason, "paren")}`,
+        );
+      },
+    });
   }
 
   async convertCharacterSheet(
@@ -1360,62 +1316,30 @@ export class OpenAICompatibleProvider {
     signal: AbortSignal | undefined,
     errorPrefix: string,
   ): Promise<string> {
-    const messages: ChatMessage[] = [{ role: "user", content: prompt }];
-
-    const body: Record<string, unknown> = {
-      model: this.config.model,
-      messages,
+    return runStructuredCompletion(this.config, this.fetchImpl, {
+      messages: [{ role: "user", content: prompt }],
       temperature: this.config.temperature ?? 0.7,
-      max_tokens: Math.max(4000, this.config.maxTokens),
-      ...buildTextSamplingParams(this.config, {
-        includeStop: false,
-        jsonObject: true,
-      }),
-    };
-
-    const validateSheetPayload = (rawText: string): string | null => {
-      try {
-        const parsed = JSON.parse(rawText) as {
-          choices?: Array<{ message?: { content?: string | null } }>;
-        };
-        const content = parsed.choices?.[0]?.message?.content?.trim() ?? "";
-        if (extractSheetContentFromOutput(content)) return null;
-        return "Model response did not contain a valid character sheet.";
-      } catch {
-        return "Provider response was not valid JSON.";
-      }
-    };
-
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      validateSheetPayload,
+      maxTokens: Math.max(4000, this.config.maxTokens),
+      includeStop: false,
+      jsonObject: true,
+      validateContent: (content) =>
+        extractSheetContentFromOutput(content)
+          ? null
+          : "Model response did not contain a valid character sheet.",
       signal,
-    );
-    const payload = (await response.json()) as {
-      choices?: Array<{
-        message?: { content?: string | null };
-        finish_reason?: string | null;
-      }>;
-    };
-
-    const rawContent = payload.choices?.[0]?.message?.content?.trim() ?? "";
-    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
-    const sheetContent = extractSheetContentFromOutput(rawContent);
-    if (sheetContent) {
-      return sheetContent;
-    }
-
-    const errSnippet = rawContent
-      ? rawContent.slice(0, 300)
-      : "(empty response)";
-    const truncationHint =
-      finishReason === "length"
-        ? ' The response was cut off at the token limit (finish_reason: "length") — raise Max Tokens for this connection in Settings and try again.'
-        : "";
-    throw new Error(
-      `${errorPrefix} Raw response snippet: "${errSnippet}"${truncationHint}`,
-    );
+      parse: ({ content: rawContent, finishReason }) => {
+        const sheetContent = extractSheetContentFromOutput(rawContent);
+        if (sheetContent) {
+          return sheetContent;
+        }
+        const errSnippet = rawContent
+          ? rawContent.slice(0, 300)
+          : "(empty response)";
+        throw new Error(
+          `${errorPrefix} Raw response snippet: "${errSnippet}"${formatLengthTruncationHint(finishReason, "sentence")}`,
+        );
+      },
+    });
   }
 
   async suggestCharacterTags(
@@ -1799,29 +1723,16 @@ export class OpenAICompatibleProvider {
       { role: "user", content: input.userMessage },
     ];
 
-    const body: Record<string, unknown> = {
-      model: this.config.model,
-      messages,
-      temperature: this.config.temperature ?? 0.7,
-      max_tokens: maxTokens,
-      ...buildTextSamplingParams(this.config),
-    };
-
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      undefined,
-      signal,
+    const { content: rawContent, finishReason } = await runChatCompletion(
+      this.config,
+      this.fetchImpl,
+      {
+        messages,
+        temperature: this.config.temperature ?? 0.7,
+        maxTokens,
+        signal,
+      },
     );
-    const payload = (await response.json()) as {
-      choices?: Array<{
-        finish_reason?: string | null;
-        message?: { content?: string };
-      }>;
-    };
-    const choice = payload.choices?.[0];
-    const rawContent = choice?.message?.content?.trim() ?? "";
-    const finishReason = choice?.finish_reason ?? null;
     const parsed = parseBrainstormReply(
       rawContent,
       fmt.sections.map((section) => section.name),
@@ -1861,63 +1772,41 @@ export class OpenAICompatibleProvider {
       "Return ONLY the JSON object, nothing else.",
     ].join("\n");
 
-    const body: Record<string, unknown> = {
-      model: this.config.model,
+    return runStructuredCompletion(this.config, this.fetchImpl, {
       messages: [{ role: "system", content: summaryPrompt }],
       temperature: 0.3,
-      max_tokens: Math.max(2048, this.config.maxTokens),
-
-      ...buildTextSamplingParams(this.config, {
-        includeStop: true,
-        jsonObject: true,
-      }),
-    };
-
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      undefined,
-      signal,
-    );
-    const payload = (await response.json()) as {
-      choices?: Array<{
-        message?: { content?: string };
-        finish_reason?: string | null;
-      }>;
-    };
-
-    const content = payload.choices?.[0]?.message?.content?.trim() ?? "";
-    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
-    if (finishReason === "length") {
-      throw new Error(
+      maxTokens: Math.max(2048, this.config.maxTokens),
+      includeStop: true,
+      jsonObject: true,
+      rejectOnLength:
         "summarizeChapter: model response was truncated due to token limit (finish_reason='length'). Increase Max Tokens in Provider Settings and try again.",
-      );
-    }
-
-    const extracted = extractJsonPayload(content);
-    if (
-      extracted &&
-      typeof extracted === "object" &&
-      !Array.isArray(extracted)
-    ) {
-      const obj = extracted as Record<string, unknown>;
-      const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
-      const name = rawName || "Untitled Chapter";
-      const shortDescription =
-        typeof obj.shortDescription === "string"
-          ? obj.shortDescription.trim()
-          : "";
-      const fullSummary =
-        typeof obj.fullSummary === "string" ? obj.fullSummary.trim() : "";
-      if (fullSummary) {
-        return { name, shortDescription, fullSummary };
-      }
-    }
-
-    const errSnippet = content ? content.slice(0, 300) : "(empty response)";
-    throw new Error(
-      `summarizeChapter: model did not return valid chapter summary JSON with fullSummary. Raw response snippet: "${errSnippet}"`,
-    );
+      signal,
+      parse: ({ content }) => {
+        const extracted = extractJsonPayload(content);
+        if (
+          extracted &&
+          typeof extracted === "object" &&
+          !Array.isArray(extracted)
+        ) {
+          const obj = extracted as Record<string, unknown>;
+          const rawName = typeof obj.name === "string" ? obj.name.trim() : "";
+          const name = rawName || "Untitled Chapter";
+          const shortDescription =
+            typeof obj.shortDescription === "string"
+              ? obj.shortDescription.trim()
+              : "";
+          const fullSummary =
+            typeof obj.fullSummary === "string" ? obj.fullSummary.trim() : "";
+          if (fullSummary) {
+            return { name, shortDescription, fullSummary };
+          }
+        }
+        const errSnippet = content ? content.slice(0, 300) : "(empty response)";
+        throw new Error(
+          `summarizeChapter: model did not return valid chapter summary JSON with fullSummary. Raw response snippet: "${errSnippet}"`,
+        );
+      },
+    });
   }
 
   async compactStorySoFar(
@@ -1959,35 +1848,23 @@ export class OpenAICompatibleProvider {
       "Return ONLY the summary text, no JSON.",
     );
 
-    const body: Record<string, unknown> = {
-      model: this.config.model,
-      messages: [{ role: "system", content: parts.join("\n") }],
-      temperature: 0.3,
-      max_tokens: Math.max(2048, this.config.maxTokens),
-      ...buildTextSamplingParams(this.config),
-    };
-
-    const response = await this.executeRequest(
-      body,
-      "/chat/completions",
-      undefined,
-      signal,
+    const { rawContent, finishReason } = await runChatCompletion(
+      this.config,
+      this.fetchImpl,
+      {
+        messages: [{ role: "system", content: parts.join("\n") }],
+        temperature: 0.3,
+        maxTokens: Math.max(2048, this.config.maxTokens),
+        signal,
+      },
     );
-    const payload = (await response.json()) as {
-      choices?: Array<{
-        message?: { content?: string };
-        finish_reason?: string | null;
-      }>;
-    };
 
-    const finishReason = payload.choices?.[0]?.finish_reason ?? null;
     if (finishReason === "length") {
       throw new Error(
         "compactStorySoFar: model response was truncated due to token limit (finish_reason='length'). Increase Max Tokens in Provider Settings and try again.",
       );
     }
 
-    const rawContent = payload.choices?.[0]?.message?.content ?? "";
     const content = stripThinkBlocks(rawContent).trim();
     if (content) {
       return { summary: content };

@@ -151,10 +151,6 @@ class MockProviderShim implements TurnProvider {
     throw new Error("not used in promote tests");
   }
 
-  async embedTexts(_texts: string[]): Promise<number[][]> {
-    return [];
-  }
-
   async generateCharacterSheet(
     _npc: { name: string; description: string; disposition?: string },
     _storyContext: string,
@@ -421,9 +417,6 @@ describe("closeChapterAction — NPC staleness pruning (Phase E)", () => {
       },
       async compactStorySoFar(): Promise<{ summary: string }> {
         return { summary: "compacted" };
-      },
-      async embedTexts(): Promise<number[][]> {
-        return [];
       },
       async generateCharacterSheet(): Promise<string> {
         throw new Error("not used");
@@ -732,9 +725,6 @@ describe("closeChapterAction — the opening message and the opening mode", () =
       },
       async compactStorySoFar(): Promise<{ summary: string }> {
         return { summary: "compacted" };
-      },
-      async embedTexts(): Promise<number[][]> {
-        return [];
       },
       async generateCharacterSheet(): Promise<string> {
         throw new Error("not used");

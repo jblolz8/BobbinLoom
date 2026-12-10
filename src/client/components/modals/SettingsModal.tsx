@@ -4,13 +4,7 @@ import type {
   MessageFontSize,
   ProviderKind,
 } from "../../../schemas";
-import {
-  UI_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
-  resolveUiPreferences,
-  updateViewPreferences,
-  type SettingsTab,
-} from "../../api";
+import type { SettingsTab } from "../../api";
 import {
   PromptEditorPanel,
   type PromptPanelHandle,
@@ -143,53 +137,16 @@ export function SettingsModal(props: SettingsModalProps) {
   const titleId = useId();
   const nav = useSideNavMode();
 
-  const [settingsTab, setSettingsTabState] = useState<SettingsTab>(
-    UI_PREFERENCE_DEFAULTS.settingsTab,
-  );
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("provider");
   const activeTabItem =
     SETTINGS_TABS.find((t) => t.id === settingsTab) ?? SETTINGS_TABS[0];
-  const [providerKind, setProviderKindState] = useState<ProviderSubTab>(
-    UI_PREFERENCE_DEFAULTS.settingsProviderKind,
-  );
+  const [providerKind, setProviderKind] = useState<ProviderSubTab>("text");
 
-  /** Set the moment the reader picks a tab or provider kind so the initial server read never overwrites their choice. */
-  const settingsTabTouchedRef = useRef(false);
-  const providerKindTouchedRef = useRef(false);
-
-  /** The reader picked a tab: state first so the click feels instant, then the one leaf that changed. */
-  const setSettingsTab = (tab: SettingsTab) => {
-    settingsTabTouchedRef.current = true;
-    setSettingsTabState(tab);
-    void updateViewPreferences({ ui: { settingsTab: tab } }).catch(() => {
-      /* The next read reconciles; a failed write must not break the tabs. */
-    });
-  };
-
-  const setProviderKind = (kind: ProviderSubTab) => {
-    providerKindTouchedRef.current = true;
-    setProviderKindState(kind);
-    void updateViewPreferences({ ui: { settingsProviderKind: kind } }).catch(
-      () => {
-        /* The next read reconciles; a failed write must not break the tabs. */
-      },
-    );
-  };
-
-  /**
-   * Panels are mounted on FIRST VISIT and then KEPT mounted — hidden rather than
-   * unmounted — so switching tabs can no longer throw away an in-progress
-   * provider draft. Lazily mounting on first visit preserves the previous
-   * behaviour of not fetching a panel the user never opened.
-   *
-   * Seeded from the default so the initial paint has content to show; the read
-   * below adds the stored tab, which the effects further down then visit.
-   */
   const [visitedTabs, setVisitedTabs] = useState<Set<SettingsTab>>(
-    () => new Set<SettingsTab>([UI_PREFERENCE_DEFAULTS.settingsTab]),
+    () => new Set<SettingsTab>(["provider"]),
   );
   const [visitedKinds, setVisitedKinds] = useState<Set<ProviderSubTab>>(
-    () =>
-      new Set<ProviderSubTab>([UI_PREFERENCE_DEFAULTS.settingsProviderKind]),
+    () => new Set<ProviderSubTab>(["text"]),
   );
 
   /** Reported up from ProviderConnections, which owns the form. Keyed by kind
@@ -204,33 +161,10 @@ export function SettingsModal(props: SettingsModalProps) {
 
   const dirty = dirtyKinds.text || dirtyKinds.image;
 
-  // Both leaves come from the server (adopting whatever this device still held first), so they arrive
-  // after first paint — which is what keeps the swap invisible.
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const { preferences } = await adoptLocalPreferences();
-      if (cancelled) return;
-      const resolved = resolveUiPreferences(preferences);
-      if (!settingsTabTouchedRef.current) {
-        setSettingsTabState(resolved.settingsTab);
-      }
-      if (!providerKindTouchedRef.current) {
-        setProviderKindState(resolved.settingsProviderKind);
-      }
-    })().catch(() => {
-      /* A failed read leaves the defaults on screen; nothing is written, so nothing is lost. */
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   useEffect(() => {
     if (!open || !requestedTab) return;
     if (!SETTINGS_TABS.some((t) => t.id === requestedTab.tab)) return;
-    settingsTabTouchedRef.current = true;
-    setSettingsTabState(requestedTab.tab);
+    setSettingsTab(requestedTab.tab);
     setVisitedTabs((prev) =>
       prev.has(requestedTab.tab) ? prev : new Set(prev).add(requestedTab.tab),
     );

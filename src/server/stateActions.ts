@@ -776,11 +776,6 @@ export async function generateNewCharacterAction(
   });
 }
 
-/** @deprecated Use fleshOutCharacterAction */
-export const promoteNpcAction = fleshOutCharacterAction;
-/** @deprecated Use fleshOutCharacterDraftAction */
-export const promoteNpcDraftAction = fleshOutCharacterDraftAction;
-
 /**
  * Save a playthrough character's local template into the global library.
  * Name and startingStats sync from the instance's CURRENT state.

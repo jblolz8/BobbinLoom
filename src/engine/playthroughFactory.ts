@@ -4,6 +4,7 @@ import {
   CharacterTemplate,
   EMPTY_MODULE_SET,
   Item,
+  MemoryEvent,
   ParsedUserInput,
   PlayerPersona,
   Playthrough,
@@ -346,24 +347,82 @@ export function createBlankPlaythrough(
   };
 }
 
-export function takeTurnSnapshot(playthrough: Playthrough): TurnSnapshot {
-  return clone({
-    turn: playthrough.turn,
-    worldState: playthrough.worldState,
-    playerCharacter: playthrough.playerCharacter,
-    characters: playthrough.characters,
-    activeCharacters: playthrough.activeCharacters,
-    characterTemplates: playthrough.characterTemplates,
-    inventory: playthrough.inventory,
-    itemCatalog: playthrough.itemCatalog,
-    memoryEvents: playthrough.memoryEvents,
-    memoryLayers: playthrough.memoryLayers,
-    lorebookIds: playthrough.lorebookIds,
-    lorebookTimingStates: playthrough.lorebookTimingStates,
-    chapters: playthrough.chapters ?? [],
-    storyMetaSummaries: playthrough.storyMetaSummaries ?? [],
-    currentChapterStartedAtTurn: playthrough.currentChapterStartedAtTurn ?? 1,
+function stripEmbeddingsFromEvents(
+  events: MemoryEvent[] | undefined,
+): boolean {
+  if (!events || events.length === 0) return false;
+  let stripped = false;
+  for (const ev of events) {
+    if (ev.embedding !== undefined) {
+      delete ev.embedding;
+      stripped = true;
+    }
+    if (ev.embeddingModel !== undefined) {
+      delete ev.embeddingModel;
+      stripped = true;
+    }
+  }
+  return stripped;
+}
+
+/**
+ * Strips derived float `embedding` and `embeddingModel` vectors from all
+ * historical `TurnSnapshot`s on `playthrough` in place (ADR-0002). Returns
+ * `true` if any snapshot field was removed. Live embeddings on the active
+ * `memoryEvents` / `memoryLayers` are untouched and re-attached on revert via
+ * `restoreSnapshotState`'s `liveEmbeddingsById`.
+ */
+export function stripSnapshotEmbeddings(playthrough: Playthrough): boolean {
+  const snapshots = playthrough.snapshots;
+  if (!snapshots) return false;
+  let stripped = false;
+  for (const snap of Object.values(snapshots)) {
+    if (!snap) continue;
+    if (stripEmbeddingsFromEvents(snap.memoryEvents)) stripped = true;
+    if (stripEmbeddingsFromEvents(snap.memoryLayers?.recent)) stripped = true;
+    if (stripEmbeddingsFromEvents(snap.memoryLayers?.compressed))
+      stripped = true;
+  }
+  return stripped;
+}
+
+function cloneEventsWithoutEmbeddings(
+  events: MemoryEvent[] | undefined,
+): MemoryEvent[] {
+  if (!events || events.length === 0) return [];
+  return events.map((ev) => {
+    if (ev.embedding === undefined && ev.embeddingModel === undefined) {
+      return clone(ev);
+    }
+    const { embedding: _e, embeddingModel: _m, ...rest } = ev;
+    return clone(rest as MemoryEvent);
   });
+}
+
+export function takeTurnSnapshot(playthrough: Playthrough): TurnSnapshot {
+  const layers = playthrough.memoryLayers;
+  return {
+    turn: playthrough.turn,
+    worldState: clone(playthrough.worldState),
+    playerCharacter: clone(playthrough.playerCharacter),
+    characters: clone(playthrough.characters),
+    activeCharacters: clone(playthrough.activeCharacters),
+    characterTemplates: clone(playthrough.characterTemplates),
+    inventory: clone(playthrough.inventory),
+    itemCatalog: clone(playthrough.itemCatalog),
+    memoryEvents: cloneEventsWithoutEmbeddings(playthrough.memoryEvents),
+    memoryLayers: layers
+      ? {
+          recent: cloneEventsWithoutEmbeddings(layers.recent),
+          compressed: cloneEventsWithoutEmbeddings(layers.compressed),
+        }
+      : undefined,
+    lorebookIds: clone(playthrough.lorebookIds),
+    lorebookTimingStates: clone(playthrough.lorebookTimingStates),
+    chapters: clone(playthrough.chapters ?? []),
+    storyMetaSummaries: clone(playthrough.storyMetaSummaries ?? []),
+    currentChapterStartedAtTurn: playthrough.currentChapterStartedAtTurn ?? 1,
+  };
 }
 
 /**

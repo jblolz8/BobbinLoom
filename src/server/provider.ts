@@ -136,11 +136,6 @@ export interface TurnProvider {
     signal?: AbortSignal,
   ): Promise<{ summary: string }>;
 
-  /** Compute embedding vectors for one or more texts. Returns vectors in input
-   *  order. Returns empty array when embeddings are unsupported (mock) or the
-   *  API call fails — callers fall back to keyword-based retrieval. */
-  embedTexts(texts: string[], signal?: AbortSignal): Promise<number[][]>;
-
   /** Generate a detailed character sheet content blob from a background NPC's
    *  basic data and the current story context. Returns just the content string
    *  (the text blob of the preset's sections). `format` is the target character
@@ -327,13 +322,6 @@ export class MockProvider implements TurnProvider {
     throw new Error(
       "Chapter compaction is not available with the Mock provider. Switch to a real provider in Settings.",
     );
-  }
-
-  async embedTexts(
-    _texts: string[],
-    _signal?: AbortSignal,
-  ): Promise<number[][]> {
-    return []; // mock doesn't support embeddings
   }
 
   async generateCharacterSheet(

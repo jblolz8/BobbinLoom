@@ -96,7 +96,13 @@ export type CharacterRoutesOptions = {
   dataDir?: string;
   charactersDir?: string;
   settingsDir?: string;
-  providerManager?: Pick<ProviderManager, "getProvider" | "getTagProvider">;
+  providerManager?: Pick<ProviderManager, "getProvider" | "getTagProvider"> &
+    Partial<
+      Pick<
+        ProviderManager,
+        "taskProviderId" | "hasExplicitTaskProvider" | "resolveTaskProvider"
+      >
+    >;
 };
 
 export const characterRoutes: FastifyPluginAsync<
@@ -403,7 +409,16 @@ export const characterRoutes: FastifyPluginAsync<
     if (body.action === "generate") {
       const controller = abortOnClientDisconnect(reply);
       try {
-        const provider = providerManager.getProvider(body.providerId);
+        const provider = providerManager.resolveTaskProvider
+          ? providerManager.resolveTaskProvider(
+              "characterConvert",
+              body.providerId,
+            )
+          : providerManager.getProvider(
+              body.providerId ??
+                providerManager.taskProviderId?.("characterConvert") ??
+                undefined,
+            );
         const result = await convertCardGenerate(
           provider,
           {
@@ -477,7 +492,16 @@ export const characterRoutes: FastifyPluginAsync<
     if (body.action === "generate") {
       const controller = abortOnClientDisconnect(reply);
       try {
-        const provider = providerManager.getProvider(body.providerId);
+        const provider = providerManager.resolveTaskProvider
+          ? providerManager.resolveTaskProvider(
+              "characterConvert",
+              body.providerId,
+            )
+          : providerManager.getProvider(
+              body.providerId ??
+                providerManager.taskProviderId?.("characterConvert") ??
+                undefined,
+            );
         const format = resolveCharacterFormat(body.format);
         // On retry the client sends the previously-generated sheet plus feedback.
         const source = body.currentContent ?? template.content;
@@ -617,12 +641,29 @@ export const characterRoutes: FastifyPluginAsync<
     );
     if (!body) return;
     const controller = abortOnClientDisconnect(reply);
-    // The chosen connection, or the saved brainstorm override, or the active one.
-    const effectiveProviderId =
-      body.providerId ||
-      loadAppSettings(settingsDir).brainstormTextProviderId ||
-      undefined;
-    const provider = providerManager.getProvider(effectiveProviderId);
+    // Resolve explicit request override > unified taskProviders.brainstorm >
+    // legacy user-settings fallback (only if taskProviders has no explicit brainstorm entry) > active.
+    const explicitOverride = body.providerId || undefined;
+    let provider: ReturnType<ProviderManager["getProvider"]>;
+    if (providerManager.resolveTaskProvider) {
+      const hasTaskEntry = providerManager.hasExplicitTaskProvider
+        ? providerManager.hasExplicitTaskProvider("brainstorm")
+        : providerManager.taskProviderId?.("brainstorm") != null;
+      const legacyBrainstormId =
+        !explicitOverride && !hasTaskEntry
+          ? loadAppSettings(settingsDir).brainstormTextProviderId || undefined
+          : undefined;
+      provider = providerManager.resolveTaskProvider(
+        "brainstorm",
+        explicitOverride ?? legacyBrainstormId,
+      );
+    } else {
+      const fallbackId =
+        explicitOverride ??
+        providerManager.taskProviderId?.("brainstorm") ??
+        (loadAppSettings(settingsDir).brainstormTextProviderId || undefined);
+      provider = providerManager.getProvider(fallbackId);
+    }
     try {
       const result = await provider.brainstormCharacter(
         {

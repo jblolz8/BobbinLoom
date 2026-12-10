@@ -8,26 +8,28 @@ import {
   applyMessageFontSize,
   CHAT_PREFERENCE_DEFAULTS,
   getTagTaxonomy,
+  getViewPreferences,
   onTagTaxonomyUpdated,
   onThemeApplied,
   onViewPreferencesUpdated,
   type ResolvedChatPreferences,
+  type ResolvedViewPreferences,
   resolveChatPreferences,
+  resolveViewPreferences,
   updateViewPreferences,
 } from "../api/settings";
-import { adoptLocalPreferences } from "../api/settingsAdoption";
 
 export type ChatPreferenceKey = keyof ResolvedChatPreferences;
 
 export interface PreferencesStoreDeps {
-  adoptLocalPreferences: typeof adoptLocalPreferences;
+  getViewPreferences: typeof getViewPreferences;
   updateViewPreferences: typeof updateViewPreferences;
   getTagTaxonomy: typeof getTagTaxonomy;
   applyMessageFontSize: typeof applyMessageFontSize;
 }
 
 const DEFAULT_DEPS: PreferencesStoreDeps = {
-  adoptLocalPreferences,
+  getViewPreferences,
   updateViewPreferences,
   getTagTaxonomy,
   applyMessageFontSize,
@@ -35,6 +37,7 @@ const DEFAULT_DEPS: PreferencesStoreDeps = {
 
 export interface PreferencesState {
   chat: ResolvedChatPreferences;
+  viewPreferences: ResolvedViewPreferences;
   hydrated: boolean;
   tagTaxonomy: TagTaxonomyConfig | null;
   lastLibraryPatch: NonNullable<ViewPreferences["library"]> | null;
@@ -74,6 +77,7 @@ export function createPreferencesStore(
 
   return createStore<PreferencesState>((set, get) => ({
     chat: { ...CHAT_PREFERENCE_DEFAULTS },
+    viewPreferences: resolveViewPreferences(),
     hydrated: false,
     tagTaxonomy: null,
     lastLibraryPatch: null,
@@ -91,9 +95,10 @@ export function createPreferencesStore(
       if (hydratePromise) return hydratePromise;
       const versionAtStart = hydrateVersion;
       hydratePromise = deps
-        .adoptLocalPreferences()
-        .then(({ preferences }) => {
+        .getViewPreferences()
+        .then((preferences) => {
           if (hydrateVersion !== versionAtStart) return;
+          const resolvedView = resolveViewPreferences(preferences);
           const resolved = resolveChatPreferences(preferences);
           set((prev) => {
             const merged: ResolvedChatPreferences = { ...resolved };
@@ -103,7 +108,11 @@ export function createPreferencesStore(
             if (!touchedChatKeys.has("messageFontSize")) {
               deps.applyMessageFontSize(merged.messageFontSize);
             }
-            return { chat: merged, hydrated: true };
+            return {
+              chat: merged,
+              viewPreferences: { ...resolvedView, chat: merged },
+              hydrated: true,
+            };
           });
         })
         .catch(() => {
@@ -119,9 +128,13 @@ export function createPreferencesStore(
 
     setChatPreference(key, value) {
       touchedChatKeys.add(key);
-      set((prev) => ({
-        chat: { ...prev.chat, [key]: value },
-      }));
+      set((prev) => {
+        const nextChat = { ...prev.chat, [key]: value };
+        return {
+          chat: nextChat,
+          viewPreferences: { ...prev.viewPreferences, chat: nextChat },
+        };
+      });
       if (key === "messageFontSize") {
         deps.applyMessageFontSize(value as ResolvedChatPreferences["messageFontSize"]);
       }
@@ -161,21 +174,79 @@ export function createPreferencesStore(
     },
 
     applyViewPreferencesPatch(patch) {
-      if (!patch.library && !patch.storage) return;
-      set((prev) => ({
-        lastLibraryPatch: patch.library
-          ? { ...(prev.lastLibraryPatch ?? {}), ...patch.library }
-          : prev.lastLibraryPatch,
-        libraryPrefsRevision: patch.library
-          ? prev.libraryPrefsRevision + 1
-          : prev.libraryPrefsRevision,
-        lastStoragePatch: patch.storage
-          ? { ...(prev.lastStoragePatch ?? {}), ...patch.storage }
-          : prev.lastStoragePatch,
-        storagePrefsRevision: patch.storage
-          ? prev.storagePrefsRevision + 1
-          : prev.storagePrefsRevision,
-      }));
+      if (patch.chat) {
+        for (const key of Object.keys(patch.chat) as ChatPreferenceKey[]) {
+          if (patch.chat[key] !== undefined) {
+            touchedChatKeys.add(key);
+          }
+        }
+        if (patch.chat.messageFontSize !== undefined) {
+          deps.applyMessageFontSize(patch.chat.messageFontSize);
+        }
+      }
+      set((prev) => {
+        const nextView = resolveViewPreferences({
+          ...prev.viewPreferences,
+          ...(patch.chat
+            ? { chat: { ...prev.viewPreferences.chat, ...patch.chat } }
+            : {}),
+          ...(patch.library
+            ? { library: { ...prev.viewPreferences.library, ...patch.library } }
+            : {}),
+          ...(patch.pageSizes
+            ? {
+                pageSizes: {
+                  ...prev.viewPreferences.pageSizes,
+                  ...patch.pageSizes,
+                },
+              }
+            : {}),
+          ...(patch.setup
+            ? { setup: { ...prev.viewPreferences.setup, ...patch.setup } }
+            : {}),
+          ...(patch.cast
+            ? { cast: { ...prev.viewPreferences.cast, ...patch.cast } }
+            : {}),
+          ...(patch.providers
+            ? {
+                providers: {
+                  ...prev.viewPreferences.providers,
+                  ...patch.providers,
+                },
+              }
+            : {}),
+          ...(patch.nav
+            ? { nav: { ...prev.viewPreferences.nav, ...patch.nav } }
+            : {}),
+          ...(patch.storage
+            ? { storage: { ...prev.viewPreferences.storage, ...patch.storage } }
+            : {}),
+          ...(patch.staleNoteDismissals
+            ? {
+                staleNoteDismissals: {
+                  ...prev.viewPreferences.staleNoteDismissals,
+                  ...patch.staleNoteDismissals,
+                },
+              }
+            : {}),
+        });
+        return {
+          ...(patch.chat ? { chat: nextView.chat } : {}),
+          viewPreferences: nextView,
+          lastLibraryPatch: patch.library
+            ? { ...(prev.lastLibraryPatch ?? {}), ...patch.library }
+            : prev.lastLibraryPatch,
+          libraryPrefsRevision: patch.library
+            ? prev.libraryPrefsRevision + 1
+            : prev.libraryPrefsRevision,
+          lastStoragePatch: patch.storage
+            ? { ...(prev.lastStoragePatch ?? {}), ...patch.storage }
+            : prev.lastStoragePatch,
+          storagePrefsRevision: patch.storage
+            ? prev.storagePrefsRevision + 1
+            : prev.storagePrefsRevision,
+        };
+      });
     },
 
     bumpProvidersRevision() {
@@ -208,6 +279,7 @@ export function createPreferencesStore(
       taxonomyVersion += 1;
       set({
         chat: { ...CHAT_PREFERENCE_DEFAULTS },
+        viewPreferences: resolveViewPreferences(),
         hydrated: false,
         tagTaxonomy: null,
         lastLibraryPatch: null,

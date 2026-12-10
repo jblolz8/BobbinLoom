@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadAppSettings } from "./appSettingsStore";
+import { migrateLegacySettingsTaskOverrides } from "./migrateLegacyTaskOverrides";
 import { cleanupStaleTmp } from "./persistence";
 import { injectThemeFirstPaint } from "./themeFirstPaint";
 import {
@@ -31,6 +32,7 @@ import { playthroughRoutes } from "./routes/playthroughs";
 import { presetRoutes } from "./routes/presets";
 import { promptConfigRoutes } from "./routes/promptConfig";
 import { providerRoutes } from "./routes/providers";
+import { settingsRoutes } from "./routes/settings";
 import { turnRoutes } from "./routes/turns";
 
 export type BuildAppOptions = {
@@ -50,6 +52,8 @@ export async function buildApp(
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? true });
   const effectiveSettingsDir = options.settingsDir ?? defaultSettingsDir;
+  // Fold legacy user-settings.json task provider pointers into providers.json (ADR-0003).
+  migrateLegacySettingsTaskOverrides(effectiveSettingsDir);
 
   app.get("/api/health", async () => ({ ok: true, name: "bobbinloom" }));
 
@@ -106,6 +110,15 @@ export async function buildApp(
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.providerManager ? { manager: options.providerManager } : {}),
+  });
+  await app.register(settingsRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.personasDir ? { personasDir: options.personasDir } : {}),
+    ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
     ...(options.providerManager ? { manager: options.providerManager } : {}),
   });
   await app.register(docsRoutes);

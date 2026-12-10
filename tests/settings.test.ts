@@ -904,14 +904,20 @@ describe("image generation: preset routes and the global prompt config", () => {
 
     startedIn = process.cwd();
     process.chdir(dir);
-    const [{ presetRoutes }, { playthroughRoutes }, { promptConfigRoutes }] =
-      await Promise.all([
-        import("../src/server/routes/presets"),
-        import("../src/server/routes/playthroughs"),
-        import("../src/server/routes/promptConfig"),
-      ]);
+    const [
+      { presetRoutes },
+      { settingsRoutes },
+      { playthroughRoutes },
+      { promptConfigRoutes },
+    ] = await Promise.all([
+      import("../src/server/routes/presets"),
+      import("../src/server/routes/settings"),
+      import("../src/server/routes/playthroughs"),
+      import("../src/server/routes/promptConfig"),
+    ]);
     app = Fastify();
     await app.register(presetRoutes);
+    await app.register(settingsRoutes);
     await app.register(playthroughRoutes);
     await app.register(promptConfigRoutes);
     await app.ready();

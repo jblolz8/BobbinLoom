@@ -1,58 +1,37 @@
 import { createReadStream } from "node:fs";
-import { join } from "node:path";
 import type { FastifyPluginAsync, FastifyPluginOptions } from "fastify";
 import { z } from "zod";
-import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../../engine/imageDefaults";
 import type {
   CharacterPortrait,
-  ChatMessage,
   GalleryImage,
-  ImageGenerationSettings,
   MessageImage,
   Playthrough,
-  ProviderConnection,
 } from "../../schemas";
-import { ImageGenerationSettingsSchema } from "../../schemas";
 import {
-  A1111_IMAGE_PROMPT_CAP,
-  OPENAI_IMAGE_PROMPT_CAP,
-  VENICE_IMAGE_PROMPT_CAP,
-} from "../imageProvider";
-import { clampChars } from "../imageProvider/shared";
-import {
-  clearImageProgress,
-  publishImageProgress,
-  readImageProgress,
-} from "../imageProgress";
+  buildImagePromptInput,
+  decodeBase64UploadToWebp,
+  executeImagePromptAndRender,
+  executeImagePromptPreview,
+  mutatePlaythroughWithPinnedImages,
+  parseRawRequestBody,
+  resolveImageSettings,
+  syncHeadSnapshotCharacterPortraits,
+  validateRawRequestOption,
+} from "../imagePipeline";
+import { readImageProgress } from "../imageProgress";
 import {
   imageFilePath,
   mimeForFile,
-  pinPendingImage,
-  saveImageBytes,
   sweepOrphansInDataDir,
   sweepOrphansWithStats,
-  unpinPendingImage,
   IMAGES_DIR,
 } from "../imageStore";
-import { transcodeToWebp } from "../imageTranscode";
 import type { ProviderManager } from "../providerManager";
+import { buildCharacterPortraitPromptContext } from "../provider/imageContext";
 import {
-  buildCharacterPortraitPromptContext,
-  buildImageCastBlock,
-  buildImageHistoryBlock,
-  buildImageStateBlock,
-  previousWriterAnswer,
-} from "../provider/imageContext";
-import type { ImagePromptInput } from "../provider/imagePrompt";
-import { generateImagePrompt } from "../provider/imagePrompt";
-import {
-  cleanupBackupFiles,
-  computeStorageBreakdown,
   getPlaythroughRecord,
   getPlaythroughRecordAsync,
-  linkOrCopyFile,
   mutatePlaythroughAsync,
-  playthroughImagesDir,
 } from "../store";
 import { loadPromptConfig } from "../promptConfigStore";
 import {
@@ -112,221 +91,6 @@ const GeneratePortraitBody = GenerateImageBody.extend({
   note: z.string().optional(),
   includeStoryContext: z.boolean().optional(),
 });
-
-/** Syncs a character's portrait state (`avatarFile` and `avatars`) onto the
- *  playthrough's current HEAD snapshot (and, when `fromTurn` is supplied by a
- *  background portrait generation that started at `fromTurn`, any turn snapshots
- *  with `snap.turn >= fromTurn`), without touching earlier turn snapshots
- *  (`snap.turn < fromTurn`). That way, generating a portrait at Turn T—even if
- *  the user continues playing to Turn T+1 while it renders in the background—is
- *  preserved on Turn T..T+N snapshots while branching at Turn 1..T-1 restores
- *  the earlier portrait state. */
-function syncHeadSnapshotCharacterPortraits(
-  playthrough: Playthrough,
-  characterId: string,
-  avatarFile: string | undefined,
-  avatars: CharacterPortrait[] | undefined,
-  fromTurn?: number,
-): void {
-  const snapshots = playthrough.snapshots;
-  if (!snapshots) return;
-
-  const applyToSnapChar = (snapChar: Playthrough["characters"][number]) => {
-    if (avatarFile) snapChar.avatarFile = avatarFile;
-    else delete snapChar.avatarFile;
-    if (avatars && avatars.length > 0) {
-      snapChar.avatars = structuredClone(avatars);
-    } else {
-      delete snapChar.avatars;
-    }
-  };
-
-  if (fromTurn !== undefined) {
-    let matchedAny = false;
-    for (const snap of Object.values(snapshots)) {
-      if (snap.turn >= fromTurn) {
-        matchedAny = true;
-        const snapChar = snap.characters.find((c) => c.id === characterId);
-        if (snapChar) applyToSnapChar(snapChar);
-      }
-    }
-    if (matchedAny) return;
-  }
-
-  for (let i = playthrough.messages.length - 1; i >= 0; i -= 1) {
-    const msgId = playthrough.messages[i].id;
-    const snap = snapshots[msgId];
-    if (!snap) continue;
-    const snapChar = snap.characters.find((c) => c.id === characterId);
-    if (snapChar) applyToSnapChar(snapChar);
-    break;
-  }
-}
-
-/** The endpoint's hard prompt cap, per dialect. Applied to the COMPOSED text so
- *  a long prefix or a long user edit can never 400 the image call.
- *
- *  a1111 is the odd one out: the WebUI publishes NO prompt cap — it chunks at 75
- *  CLIP tokens and simply weights everything past the first chunk less — so
- *  trimming here would silently delete the tail tags the user was explicitly
- *  warned about in the review modal instead. `A1111_IMAGE_PROMPT_CAP` is a
- *  runaway-string ceiling, not a trim. */
-function dialectPromptCap(conn: ProviderConnection): number {
-  const apiStyle = conn.apiStyle ?? "openai";
-  if (apiStyle === "a1111") return A1111_IMAGE_PROMPT_CAP;
-  return apiStyle === "venice"
-    ? VENICE_IMAGE_PROMPT_CAP
-    : OPENAI_IMAGE_PROMPT_CAP;
-}
-
-/** Clamp to BOTH the preset's soft limit and the dialect's hard cap, ignoring a
- *  0 limit (the schema allows it and it reads as "unlimited"). This is the
- *  PROMPT's budget: a model-written tag list the preset sizes. */
-function composedLimit(
-  settings: ImageGenerationSettings,
-  conn: ProviderConnection,
-): number {
-  return settings.promptCharacterLimit > 0
-    ? Math.min(settings.promptCharacterLimit, dialectPromptCap(conn))
-    : dialectPromptCap(conn);
-}
-
-/** The NEGATIVE has its own ceiling: the dialect's hard cap ALONE. It is a fixed
- *  list BobbinLoom ships (plus, rarely, the model's volunteered extra), not a
- *  tag list the preset sizes — so the preset's `promptCharacterLimit` must never
- *  cut it. Reuses `dialectPromptCap`, so there is one cap source, not two. */
-function clampNegative(text: string, conn: ProviderConnection): string {
-  return clampChars(text, dialectPromptCap(conn));
-}
-
-/** The clamped text plus whether clamping actually cut anything. The cut happens
- *  at the END of the text — where the tag list's action and physical-state tags
- *  live — so the dry-run route warns when it bites. */
-function clampComposed(
-  text: string,
-  settings: ImageGenerationSettings,
-  conn: ProviderConnection,
-): { text: string; truncated: boolean } {
-  const clamped = clampChars(text, composedLimit(settings, conn));
-  return { text: clamped, truncated: clamped.length < text.length };
-}
-
-/** The global image prompt settings. Sourced from the single global prompt
- *  config (there is no per-playthrough snapshot anymore); a config that carries
- *  no block falls back to the shipped defaults. Parsed (not just copied) so a
- *  partial block always comes back complete. */
-function resolveImageSettings(
-  imageGeneration: ImageGenerationSettings | undefined,
-): ImageGenerationSettings {
-  if (imageGeneration)
-    return ImageGenerationSettingsSchema.parse(imageGeneration);
-  return { ...DEFAULT_IMAGE_GENERATION_SETTINGS };
-}
-
-/** The stored prompt-call response is capped: a verbose reasoning model can
- *  return tens of thousands of characters and the playthrough record is not the
- *  place for them. The marker keeps the truncation honest — the disclosure
- *  shows it rather than pretending the body ended there. */
-const PROMPT_RESPONSE_STORE_CHARS = 4000;
-
-function clampStoredPromptResponse(text: string): string {
-  return text.length > PROMPT_RESPONSE_STORE_CHARS
-    ? `${text.slice(0, PROMPT_RESPONSE_STORE_CHARS)}\n…[truncated]`
-    : text;
-}
-
-/** The nearest visible user message before `message` — the action the image is
- *  answering. Hidden (state-only) user messages are skipped. Returns the message
- *  rather than its text so the caller can tell whether the history window already
- *  carries it. */
-function previousUserMessage(
-  playthrough: { messages: ChatMessage[] },
-  message: ChatMessage,
-): ChatMessage | undefined {
-  const index = playthrough.messages.findIndex((m) => m.id === message.id);
-  for (let i = index - 1; i >= 0; i -= 1) {
-    const candidate = playthrough.messages[i];
-    if (candidate.role === "user" && !candidate.hidden) return candidate;
-  }
-  return undefined;
-}
-
-/** A re-sent body as an object, or null when it is not a JSON object.
- *
- *  Strict about the SHAPE, deliberately lenient about the FIELDS: which keys a
- *  dialect accepts is the provider's business, but a body that is not an object
- *  cannot be sent at all (an array or a bare string would be a payload the
- *  provider never asked for), and that is the one thing worth refusing here. */
-function parseRawRequestBody(text: string): Record<string, unknown> | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    return null;
-  return parsed as Record<string, unknown>;
-}
-
-/** The prompt side of a re-sent body, read for the stored ref's own metadata:
- *  everything downstream (the caption, the full-screen viewer, the alt text, the
- *  previous-answer reference) reads `image.prompt`, so it has to describe the text
- *  the provider was actually given. No clamping — this path sends the body as it
- *  stands. */
-function promptFromRawBody(rawBody: Record<string, unknown>): {
-  prompt: string;
-  negativePrompt: string;
-} {
-  const prompt = rawBody.prompt;
-  const negative = rawBody.negative_prompt;
-  return {
-    prompt: typeof prompt === "string" ? prompt : "",
-    negativePrompt: typeof negative === "string" ? negative : "",
-  };
-}
-
-/** Everything the text → image-prompt call is given, built in ONE place: the dry
- *  run and the generate call must send the same context or the review modal stops
- *  being a review of what will actually be sent. */
-function buildImagePromptInput(
-  playthrough: Playthrough,
-  message: ChatMessage,
-  settings: ImageGenerationSettings,
-): { input: ImagePromptInput; historyMessages: number } {
-  const history = buildImageHistoryBlock(
-    playthrough,
-    message,
-    settings.historyMessages,
-  );
-  const action = previousUserMessage(playthrough, message);
-  return {
-    input: {
-      messageContent: message.content,
-      // Inside the window the action is already in the history block, and the same
-      // prose twice in one user message is waste — so the explicit block is only for
-      // the case the window could not reach back that far.
-      previousUserContent:
-        action && !history.messageIds.includes(action.id)
-          ? action.content
-          : undefined,
-      history: history.text || undefined,
-      // Gated here as well as in the block: with the toggle off the answer is not
-      // even read, so nothing downstream can leak it into a request.
-      previousAnswer: settings.includePreviousAnswer
-        ? previousWriterAnswer(playthrough, message)
-        : undefined,
-      stateSummary: buildImageStateBlock(playthrough),
-      // The mode decides whether the player is described at all: in `scene` mode the
-      // frame is not seen through their eyes, so naming them is what put their
-      // wardrobe on the character.
-      castSummary: buildImageCastBlock(playthrough, settings.instructionMode),
-    },
-    // What the history block ACTUALLY carried — the dry run reports it, so the
-    // modal can say what the writer was given rather than what was configured.
-    historyMessages: history.messageIds.length,
-  };
-}
 
 export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
   app,
@@ -405,88 +169,29 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         loadPromptConfig(settingsDir).promptConfig.imageGeneration,
       );
       const controller = abortOnClientDisconnect(reply);
-
-      let prompt: string;
-      let negativePrompt: string;
-      let warnings: string[];
-      let promptTruncated: boolean;
-      let promptDurationMs: number;
-      let writerPrompt: string;
-      let writerNegative: string;
-      let promptRequest: string;
-      let promptResponse: string;
       const promptContext = buildImagePromptInput(
         playthrough,
         message,
         settings,
       );
-      try {
-        const result = await generateImagePrompt(
-          promptConfig,
-          settings,
-          promptContext.input,
-          fetchImpl,
-          controller.signal,
-        );
-        prompt = result.prompt;
-        negativePrompt = result.negativePrompt;
-        warnings = result.warnings;
-        promptTruncated = result.promptTruncated;
-        promptDurationMs = result.durationMs;
-        // The model's own answer, echoed back by the modal so the generate call that
-        // makes no text call of its own can still store what the writer wrote.
-        writerPrompt = result.writerPrompt;
-        writerNegative = result.writerNegative;
-        promptRequest = result.rawInput;
-        promptResponse = clampStoredPromptResponse(result.rawOutput);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const reason =
-          error instanceof Error
-            ? error.message
-            : "Image prompt generation failed";
-        return reply.code(502).send({ error: reason });
+      const preview = await executeImagePromptPreview({
+        promptConfig,
+        imageConn,
+        settings,
+        input: promptContext.input,
+        historyMessages: promptContext.historyMessages,
+        instructionMode: settings.instructionMode,
+        fetchImpl,
+        signal: controller.signal,
+        truncationMessage: (limit) =>
+          `The composed prompt is longer than the ${limit}-character limit, so it was cut at the end — where the action and physical-state tags sit. Move the essential tags earlier in the list, or raise the character limit on the Image Generation tab.`,
+        defaultError: "Image prompt generation failed",
+      });
+      if (!preview.ok) {
+        if ("aborted" in preview) return;
+        return reply.code(preview.status).send({ error: preview.error });
       }
-      if (controller.signal.aborted) return;
-
-      // Clamp to the dialect cap here too, so what the modal shows is byte-for-byte
-      // what the generate call will send. The PROMPT keeps the preset's soft limit;
-      // the NEGATIVE is a fixed shipped list and answers to the dialect cap alone.
-      const composedPrompt = clampComposed(prompt, settings, imageConn);
-      const composedNegative = clampNegative(negativePrompt, imageConn);
-      // The cut happens at the END of the text, which is exactly where the tag
-      // list's action and physical-state tags live — say so before the image call
-      // is paid for. The prompt side call clamps to the preset limit first, so
-      // both cuts are reported (a ceiling hit anywhere is a ceiling hit).
-      if (promptTruncated || composedPrompt.truncated) {
-        warnings.push(
-          `The composed prompt is longer than the ${composedLimit(settings, imageConn)}-character limit, so it was cut at the end — where the action and physical-state tags sit. Move the essential tags earlier in the list, or raise the character limit on the Image Generation tab.`,
-        );
-      }
-      return {
-        prompt: composedPrompt.text,
-        negativePrompt: composedNegative,
-        // Advisory only — the modal shows these above the editable prompt and the
-        // user decides. Never a reason to fail the call.
-        warnings,
-        // The text provider's half of the result. Carried in the dry-run response
-        // so the preview modal can show it AND so the client can hand it back on
-        // the generate request that stores the ref.
-        promptDurationMs,
-        // …and the writer's own answer + raw provenance, which only this call can
-        // produce when the generate call reuses the dry-run output.
-        writerPrompt,
-        writerNegative,
-        promptRequest,
-        promptResponse,
-        // What the writer was actually given, for the modal's context line. The count
-        // is what the history block CARRIED, not what the preset asks for — on the
-        // first message of a chat they differ.
-        context: {
-          historyMessages: promptContext.historyMessages,
-          instructionMode: settings.instructionMode,
-        },
-      };
+      return preview.data;
     },
   );
 
@@ -499,45 +204,6 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
     } catch (error) {
       const reason =
         error instanceof Error ? error.message : "Image sweep failed";
-      return reply.code(500).send({ error: reason });
-    }
-  });
-
-  // Storage breakdown across playthroughs, images, characters, personas, lorebooks,
-  // settings/presets, orphan images, and .bak quarantine files.
-  app.get("/api/settings/storage", async (request, reply) => {
-    try {
-      return computeStorageBreakdown({
-        playthroughsDir: dataDir,
-        imagesDir: options.imagesDir,
-        settingsDir: options.settingsDir,
-        charactersDir: options.charactersDir,
-        personasDir: options.personasDir,
-        lorebooksDir: options.lorebooksDir,
-      });
-    } catch (error) {
-      const reason =
-        error instanceof Error
-          ? error.message
-          : "Failed to compute storage breakdown";
-      return reply.code(500).send({ error: reason });
-    }
-  });
-
-  // Remove all .bak and .bak.<timestamp> backup/quarantine files and folders.
-  app.post("/api/settings/storage/cleanup-backups", async (request, reply) => {
-    try {
-      return cleanupBackupFiles({
-        playthroughsDir: dataDir,
-        imagesDir: options.imagesDir,
-        settingsDir: options.settingsDir,
-        charactersDir: options.charactersDir,
-        personasDir: options.personasDir,
-        lorebooksDir: options.lorebooksDir,
-      });
-    } catch (error) {
-      const reason =
-        error instanceof Error ? error.message : "Backup cleanup failed";
       return reply.code(500).send({ error: reason });
     }
   });
@@ -735,24 +401,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         return reply.code(404).send({ error: "Playthrough not found" });
       }
 
-      const rawBase64 = parsedBody.data.dataBase64.replace(
-        /^data:[^;]+;base64,/,
-        "",
+      const decoded = await decodeBase64UploadToWebp(
+        parsedBody.data.dataBase64,
+        parsedBody.data.fileName,
+        "Uploaded image is empty.",
       );
-      const bytes = Buffer.from(rawBase64, "base64");
-      if (!bytes.length) {
-        return reply.code(400).send({ error: "Uploaded image is empty." });
+      if (!decoded.ok) {
+        return reply.code(decoded.status).send({ error: decoded.error });
       }
-
-      const rawExt =
-        parsedBody.data.fileName
-          ?.split(".")
-          .pop()
-          ?.toLowerCase()
-          ?.replace(/^jpeg$/, "jpg") || "png";
-      const fallbackExt =
-        rawExt === "jpg" || rawExt === "webp" ? rawExt : "png";
-      const transcoded = await transcodeToWebp(bytes, fallbackExt);
+      const transcoded = decoded.transcoded;
 
       const cleanLabel = (
         parsedBody.data.label?.trim() ||
@@ -761,50 +418,28 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       ).trim();
       const createdAt = new Date().toISOString();
 
-      const pinnedFiles: string[] = [];
-      let committed: { playthrough: Playthrough; image: GalleryImage } | null;
-      try {
-        committed = await mutatePlaythroughAsync(
-          dataDir,
-          params.id,
-          (fresh) => {
-            if (!fresh) return { result: null };
-            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-            const { file } = saveImageBytes(
-              transcoded.bytes,
-              transcoded.mime,
-              ptImagesDir,
-            );
-            pinPendingImage(file);
-            pinnedFiles.push(file);
-            if (options.imagesDir) {
-              try {
-                linkOrCopyFile(
-                  join(ptImagesDir, file),
-                  join(options.imagesDir, file),
-                );
-              } catch {
-                /* ignore test-seam mirror failure */
-              }
-            }
-            const entry: GalleryImage = {
-              file,
-              ...(cleanLabel ? { label: cleanLabel } : {}),
-              createdAt,
-            };
-            const existing = (fresh.galleryImages ?? []).filter(
-              (g) => g.file !== file,
-            );
-            fresh.galleryImages = [...existing, entry];
-            return {
-              state: fresh,
-              result: { playthrough: fresh, image: entry },
-            };
-          },
-        );
-      } finally {
-        for (const f of pinnedFiles) unpinPendingImage(f);
-      }
+      const committed = await mutatePlaythroughWithPinnedImages({
+        dataDir,
+        playthroughId: params.id,
+        mirrorImagesDir: options.imagesDir,
+        mutate: (fresh, saveAndPin) => {
+          if (!fresh) return { result: null };
+          const file = saveAndPin(transcoded);
+          const entry: GalleryImage = {
+            file,
+            ...(cleanLabel ? { label: cleanLabel } : {}),
+            createdAt,
+          };
+          const existing = (fresh.galleryImages ?? []).filter(
+            (g) => g.file !== file,
+          );
+          fresh.galleryImages = [...existing, entry];
+          return {
+            state: fresh,
+            result: { playthrough: fresh, image: entry },
+          };
+        },
+      });
       if (!committed) {
         return reply.code(404).send({ error: "Playthrough not found" });
       }
@@ -922,20 +557,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       let existingFileRef: string | null = null;
 
       if (body.dataBase64 && body.dataBase64.trim()) {
-        const rawBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/, "");
-        const bytes = Buffer.from(rawBase64, "base64");
-        if (!bytes.length) {
-          return reply.code(400).send({ error: "Uploaded image is empty." });
+        const decoded = await decodeBase64UploadToWebp(
+          body.dataBase64,
+          body.fileName,
+          "Uploaded image is empty.",
+        );
+        if (!decoded.ok) {
+          return reply.code(decoded.status).send({ error: decoded.error });
         }
-        const rawExt =
-          body.fileName
-            ?.split(".")
-            .pop()
-            ?.toLowerCase()
-            ?.replace(/^jpeg$/, "jpg") || "png";
-        const fallbackExt =
-          rawExt === "jpg" || rawExt === "webp" ? rawExt : "png";
-        transcodedUpload = await transcodeToWebp(bytes, fallbackExt);
+        transcodedUpload = decoded.transcoded;
       } else if (body.file && body.file.trim()) {
         existingFileRef = body.file.trim();
         if (!imageFilePath(existingFileRef, imagesDir, dataDir, params.id)) {
@@ -947,12 +577,11 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .send({ error: "Provide either file or dataBase64 to attach." });
       }
 
-      const pinnedFiles: string[] = [];
-      let outcome:
-        | { ok: false; status: number; error: string }
-        | { ok: true; playthrough: Playthrough; image: MessageImage };
-      try {
-        outcome = await mutatePlaythroughAsync(dataDir, params.id, (fresh) => {
+      const outcome = await mutatePlaythroughWithPinnedImages({
+        dataDir,
+        playthroughId: params.id,
+        mirrorImagesDir: options.imagesDir,
+        mutate: (fresh, saveAndPin) => {
           if (!fresh) {
             return {
               result: {
@@ -979,25 +608,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           let resolvedLabel = baseLabel;
 
           if (transcodedUpload) {
-            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-            const saved = saveImageBytes(
-              transcodedUpload.bytes,
-              transcodedUpload.mime,
-              ptImagesDir,
-            );
-            targetFile = saved.file;
-            pinPendingImage(targetFile);
-            pinnedFiles.push(targetFile);
-            if (options.imagesDir) {
-              try {
-                linkOrCopyFile(
-                  join(ptImagesDir, targetFile),
-                  join(options.imagesDir, targetFile),
-                );
-              } catch {
-                /* ignore test-seam mirror failure */
-              }
-            }
+            targetFile = saveAndPin(transcodedUpload);
             const entry: GalleryImage = {
               file: targetFile,
               ...(resolvedLabel ? { label: resolvedLabel } : {}),
@@ -1055,10 +666,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             state: fresh,
             result: { ok: true as const, playthrough: fresh, image: imageRef },
           };
-        });
-      } finally {
-        for (const f of pinnedFiles) unpinPendingImage(f);
-      }
+        },
+      });
 
       if (!outcome.ok) {
         return reply.code(outcome.status).send({ error: outcome.error });
@@ -1095,45 +704,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             "No image provider configured — add one in Settings → Provider → Images.",
         });
 
-      // The re-send path: the body came from the client, so nothing is composed
-      // and no text provider is called. It therefore needs no prompt writer at all
-      // — an image connection alone can re-issue a stored request.
-      const hasRaw = typeof body.rawRequest === "string";
-      if (
-        hasRaw &&
-        (typeof body.promptOverride === "string" ||
-          typeof body.negativeOverride === "string")
-      ) {
-        return reply.code(400).send({
-          error:
-            "Send either a raw request body or prompt overrides, not both.",
-        });
-      }
-      let rawBody: Record<string, unknown> | null = null;
-      if (hasRaw) {
-        rawBody = parseRawRequestBody(body.rawRequest!);
-        if (!rawBody)
-          return reply
-            .code(400)
-            .send({ error: "The request body must be a JSON object." });
-        // …and it must still have a HOME. A body carries a dialect's fields (and,
-        // on a1111, the checkpoint it pinned), so a body whose connection has been
-        // deleted is reported rather than aimed at whatever is active now: the
-        // fallback above exists for the ordinary path, where the connection knows
-        // what to send.
-        if (
-          body.imageProviderId &&
-          !manager.imageConnectionById(body.imageProviderId)
-        ) {
-          return reply.code(400).send({
-            error:
-              "The image connection this request body belongs to no longer exists.",
-          });
-        }
+      const rawCheck = validateRawRequestOption(body, (id) =>
+        Boolean(manager.imageConnectionById(id)),
+      );
+      if (!rawCheck.ok) {
+        return reply.code(rawCheck.status).send({ error: rawCheck.error });
       }
 
       const promptConfig = manager.resolveImagePromptConfig(imageConn);
-      if (!hasRaw && !promptConfig)
+      if (!rawCheck.hasRaw && !promptConfig)
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
         });
@@ -1142,254 +721,108 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         loadPromptConfig(settingsDir).promptConfig.imageGeneration,
       );
       const controller = abortOnClientDisconnect(reply);
-      const imageProvider = manager.getImageProvider(body.imageProviderId);
-
-      // The seed this generation will use: a per-request seed wins, then the
-      // connection's own. Neither present (or 0, which Venice documents as "pick
-      // one at random") leaves it unset and the provider chooses — and then the
-      // ref stores nothing, because a random image is not reproducible anyway.
-      const seed = body.seed ?? imageConn.seed;
-
-      // 1) The prompt. SKIPPED only when BOTH overrides are present — that is the
-      //    preview-modal path: the user already reviewed (and possibly edited) the
-      //    text, so re-running the text model would cost tokens and discard their
-      //    edits. One override alone still runs the text call and then replaces
-      //    just that side. An override is the FINAL composed text (the modal shows
-      //    the composed prompt), so the preset prefix is never applied twice.
-      const hasPrompt = typeof body.promptOverride === "string";
-      const hasNegative = typeof body.negativeOverride === "string";
-      let promptUsed: string;
-      let negativeUsed: string;
-      // The prompt-writing side call's provenance, when that call actually ran.
-      // Undefined on the both-overrides path (no text call was made).
-      let promptCall: { request: string; response: string } | undefined;
-      // The text provider's measured time. Measured here when this request made
-      // the call; taken from the body when the prompt was written earlier (the
-      // review-modal path), so the stored ref carries the number either way.
-      let promptDurationMs: number | undefined = body.promptDurationMs;
-      // The writer's own answer, un-composed — what a LATER image may be handed as a
-      // shape reference. On the review path the dry run wrote it and this request
-      // makes no text call, so the client echoes it back (exactly like the measured
-      // time above); otherwise the call below replaces both with what it just got.
-      let writerPrompt: string | undefined = body.writerPrompt
-        ? clampStoredPromptResponse(body.writerPrompt)
-        : undefined;
-      let writerNegative: string | undefined = body.writerNegative
-        ? clampStoredPromptResponse(body.writerNegative)
-        : undefined;
-      if (rawBody) {
-        // The re-send path: the body IS the request. No text call, no clamping,
-        // and nothing to echo — a re-issued body has no writer's answer behind it,
-        // so the ref carries none of the prompt-call provenance below (and the
-        // chat's `prompt call` disclosure stays absent, exactly as on the
-        // reviewed-prompt path).
-        const parsedPrompt = promptFromRawBody(rawBody);
-        promptUsed = parsedPrompt.prompt;
-        negativeUsed = parsedPrompt.negativePrompt;
-        promptDurationMs = undefined;
-        writerPrompt = undefined;
-        writerNegative = undefined;
-      } else if (hasPrompt && hasNegative) {
-        promptUsed = clampComposed(
-          body.promptOverride!,
+      const rendered = await executeImagePromptAndRender({
+        body,
+        rawBody: rawCheck.rawBody,
+        imageConn,
+        promptConfig,
+        settings,
+        buildPromptContext: () => ({
           settings,
-          imageConn,
-        ).text;
-        negativeUsed = clampNegative(body.negativeOverride!, imageConn);
-        if (body.promptRequest) {
-          promptCall = {
-            request: body.promptRequest,
-            response: body.promptResponse
-              ? clampStoredPromptResponse(body.promptResponse)
-              : "",
-          };
-        }
-      } else {
-        try {
-          const written = await generateImagePrompt(
-            promptConfig!,
-            settings,
-            buildImagePromptInput(playthrough, message, settings).input,
-            fetchImpl,
-            controller.signal,
-          );
-          promptUsed = clampComposed(
-            hasPrompt ? body.promptOverride! : written.prompt,
-            settings,
-            imageConn,
-          ).text;
-          negativeUsed = clampNegative(
-            hasNegative ? body.negativeOverride! : written.negativePrompt,
-            imageConn,
-          );
-          promptCall = {
-            request: written.rawInput,
-            response: clampStoredPromptResponse(written.rawOutput),
-          };
-          promptDurationMs = written.durationMs;
-          writerPrompt = written.writerPrompt || undefined;
-          writerNegative = written.writerNegative || undefined;
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          const reason =
-            error instanceof Error
-              ? error.message
-              : "Image prompt generation failed";
-          return reply.code(502).send({ error: reason });
-        }
-        if (controller.signal.aborted) return;
-      }
-
-      // 2) Generate. `promptUsed`/`negativeUsed` are exactly what is sent here, so
-      //    the stored ref and the response agree with what the provider received.
-      //    A dialect that can report progress (a1111) publishes it here, keyed by
-      //    the CONNECTION — the id the client polls with. The entry is cleared in
-      //    the `finally`, so a FAILED render clears it too: a crashed generation
-      //    must not leave a permanent phantom progress bar in the user's footer.
-      let result;
-      try {
-        result = await imageProvider.generateImage({
-          prompt: promptUsed,
-          negativePrompt: negativeUsed || undefined,
-          size: imageConn.size,
-          aspectRatio: imageConn.aspectRatio,
-          seed,
-          variants: imageConn.variants,
-          safeMode: imageConn.safeMode,
-          stylePreset: imageConn.stylePreset,
-          hideWatermark: imageConn.hideWatermark,
-          // The re-send path. When this is set the adapter builds no body at all
-          // and ignores every field above that only feeds its own body
-          // construction (size, seed, variants, style preset, safe mode, the
-          // checkpoint) — the body carries them itself.
-          rawBody: rawBody ?? undefined,
-          signal: controller.signal,
-          onProgress: (progress) =>
-            publishImageProgress(imageConn.id, progress),
-        });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const reason =
-          error instanceof Error ? error.message : "Image generation failed";
-        return reply.code(502).send({ error: reason });
-      } finally {
-        clearImageProgress(imageConn.id);
-      }
-      if (controller.signal.aborted) return;
-
-      // 3) Transcode returned raster images to WebP for compact storage, persist
-      //    the bytes content-addressed, then append the ref(s) to the message.
-      //    Every returned variant is kept; `image` is the first one.
-      if (!result.images.length)
-        return reply
-          .code(502)
-          .send({ error: "Image provider returned no image data" });
-      const createdAt = new Date().toISOString();
-      const transcodedImages = await Promise.all(
-        result.images.map(async (image) => {
-          const fallbackExt =
-            image.mime === "image/jpeg"
-              ? "jpg"
-              : image.mime === "image/webp"
-                ? "webp"
-                : "png";
-          return transcodeToWebp(image.bytes, fallbackExt);
+          input: buildImagePromptInput(playthrough, message, settings).input,
         }),
-      );
-
-      const pinnedFiles: string[] = [];
-      let commitOutcome:
-        | { ok: false; status: number; error: string }
-        | { ok: true; playthrough: Playthrough; refs: MessageImage[] };
-      try {
-        commitOutcome = await mutatePlaythroughAsync(
-          dataDir,
-          params.id,
-          (fresh) => {
-            if (!fresh) {
-              return {
-                result: {
-                  ok: false as const,
-                  status: 404,
-                  error: "Playthrough not found",
-                },
-              };
-            }
-            const freshMessage = fresh.messages.find(
-              (m) => m.id === params.messageId,
-            );
-            if (!freshMessage) {
-              return {
-                result: {
-                  ok: false as const,
-                  status: 404,
-                  error: "Message not found",
-                },
-              };
-            }
-
-            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-            const refs: MessageImage[] = transcodedImages.map((transcoded) => {
-              const { file } = saveImageBytes(
-                transcoded.bytes,
-                transcoded.mime,
-                ptImagesDir,
-              );
-              pinPendingImage(file);
-              pinnedFiles.push(file);
-              if (options.imagesDir) {
-                try {
-                  linkOrCopyFile(
-                    join(ptImagesDir, file),
-                    join(options.imagesDir, file),
-                  );
-                } catch {
-                  /* ignore test-seam mirror failure */
-                }
-              }
-              return {
-                file,
-                prompt: promptUsed,
-                negativePrompt: negativeUsed || undefined,
-                providerId: result.providerId,
-                model: result.model,
-                seed: result.seed,
-                durationMs: result.durationMs,
-                promptDurationMs,
-                ...(writerPrompt
-                  ? {
-                      writerPrompt,
-                      writerNegative: writerNegative || undefined,
-                    }
-                  : {}),
-                request: result.rawRequest,
-                ...(promptCall
-                  ? {
-                      promptRequest: promptCall.request,
-                      promptResponse: promptCall.response,
-                    }
-                  : {}),
-                createdAt,
-              };
-            });
-
-            const existing = freshMessage.images ?? [];
-            const kept = body.replaceFile
-              ? existing.filter((image) => image.file !== body.replaceFile)
-              : existing;
-            const next = [...kept, ...refs];
-            if (next.length) freshMessage.images = next;
-            else delete freshMessage.images;
-
-            return {
-              state: fresh,
-              result: { ok: true as const, playthrough: fresh, refs },
-            };
-          },
-        );
-      } finally {
-        for (const f of pinnedFiles) unpinPendingImage(f);
+        imageProvider: manager.getImageProvider(body.imageProviderId),
+        fetchImpl,
+        signal: controller.signal,
+        promptErrorFallback: "Image prompt generation failed",
+        renderErrorFallback: "Image generation failed",
+      });
+      if (!rendered.ok) {
+        if ("aborted" in rendered) return;
+        return reply.code(rendered.status).send({ error: rendered.error });
       }
+
+      const {
+        promptUsed,
+        negativeUsed,
+        promptDurationMs,
+        writerPrompt,
+        writerNegative,
+        promptCall,
+        result,
+        transcodedImages,
+      } = rendered.data;
+      const createdAt = new Date().toISOString();
+
+      const commitOutcome = await mutatePlaythroughWithPinnedImages({
+        dataDir,
+        playthroughId: params.id,
+        mirrorImagesDir: options.imagesDir,
+        mutate: (fresh, saveAndPin) => {
+          if (!fresh) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
+              },
+            };
+          }
+          const freshMessage = fresh.messages.find(
+            (m) => m.id === params.messageId,
+          );
+          if (!freshMessage) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Message not found",
+              },
+            };
+          }
+
+          const refs: MessageImage[] = transcodedImages.map((transcoded) => {
+            const file = saveAndPin(transcoded);
+            return {
+              file,
+              prompt: promptUsed,
+              negativePrompt: negativeUsed || undefined,
+              providerId: result.providerId,
+              model: result.model,
+              seed: result.seed,
+              durationMs: result.durationMs,
+              promptDurationMs,
+              ...(writerPrompt
+                ? {
+                    writerPrompt,
+                    writerNegative: writerNegative || undefined,
+                  }
+                : {}),
+              request: result.rawRequest,
+              ...(promptCall
+                ? {
+                    promptRequest: promptCall.request,
+                    promptResponse: promptCall.response,
+                  }
+                : {}),
+              createdAt,
+            };
+          });
+
+          const existing = freshMessage.images ?? [];
+          const kept = body.replaceFile
+            ? existing.filter((image) => image.file !== body.replaceFile)
+            : existing;
+          const next = [...kept, ...refs];
+          if (next.length) freshMessage.images = next;
+          else delete freshMessage.images;
+
+          return {
+            state: fresh,
+            result: { ok: true as const, playthrough: fresh, refs },
+          };
+        },
+      });
 
       if (!commitOutcome.ok) {
         return reply
@@ -1478,69 +911,24 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           includeStoryContext: body.includeStoryContext,
         },
       );
-
-      let prompt: string;
-      let negativePrompt: string;
-      let warnings: string[];
-      let promptTruncated: boolean;
-      let promptDurationMs: number;
-      let writerPrompt: string;
-      let writerNegative: string;
-      let promptRequest: string;
-      let promptResponse: string;
-      try {
-        const result = await generateImagePrompt(
-          promptConfig,
-          promptContext.portraitSettings,
-          promptContext.input,
-          fetchImpl,
-          controller.signal,
-        );
-        prompt = result.prompt;
-        negativePrompt = result.negativePrompt;
-        warnings = result.warnings;
-        promptTruncated = result.promptTruncated;
-        promptDurationMs = result.durationMs;
-        writerPrompt = result.writerPrompt;
-        writerNegative = result.writerNegative;
-        promptRequest = result.rawInput;
-        promptResponse = clampStoredPromptResponse(result.rawOutput);
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const reason =
-          error instanceof Error
-            ? error.message
-            : "Character portrait prompt generation failed";
-        return reply.code(502).send({ error: reason });
-      }
-      if (controller.signal.aborted) return;
-
-      const composedPrompt = clampComposed(
-        prompt,
-        promptContext.portraitSettings,
+      const preview = await executeImagePromptPreview({
+        promptConfig,
         imageConn,
-      );
-      const composedNegative = clampNegative(negativePrompt, imageConn);
-      if (promptTruncated || composedPrompt.truncated) {
-        warnings.push(
-          `The composed prompt is longer than the ${composedLimit(promptContext.portraitSettings, imageConn)}-character limit, so it was cut at the end.`,
-        );
+        settings: promptContext.portraitSettings,
+        input: promptContext.input,
+        historyMessages: promptContext.historyMessages,
+        instructionMode: "scene",
+        fetchImpl,
+        signal: controller.signal,
+        truncationMessage: (limit) =>
+          `The composed prompt is longer than the ${limit}-character limit, so it was cut at the end.`,
+        defaultError: "Character portrait prompt generation failed",
+      });
+      if (!preview.ok) {
+        if ("aborted" in preview) return;
+        return reply.code(preview.status).send({ error: preview.error });
       }
-
-      return {
-        prompt: composedPrompt.text,
-        negativePrompt: composedNegative,
-        warnings,
-        promptDurationMs,
-        writerPrompt,
-        writerNegative,
-        promptRequest,
-        promptResponse,
-        context: {
-          historyMessages: promptContext.historyMessages,
-          instructionMode: "scene" as const,
-        },
-      };
+      return preview.data;
     },
   );
 
@@ -1584,38 +972,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         });
       }
 
-      const hasRaw = typeof body.rawRequest === "string";
-      if (
-        hasRaw &&
-        (typeof body.promptOverride === "string" ||
-          typeof body.negativeOverride === "string")
-      ) {
-        return reply.code(400).send({
-          error:
-            "Send either a raw request body or prompt overrides, not both.",
-        });
-      }
-      let rawBody: Record<string, unknown> | null = null;
-      if (hasRaw) {
-        rawBody = parseRawRequestBody(body.rawRequest!);
-        if (!rawBody) {
-          return reply
-            .code(400)
-            .send({ error: "The request body must be a JSON object." });
-        }
-        if (
-          body.imageProviderId &&
-          !manager.imageConnectionById(body.imageProviderId)
-        ) {
-          return reply.code(400).send({
-            error:
-              "The image connection this request body belongs to no longer exists.",
-          });
-        }
+      const rawCheck = validateRawRequestOption(body, (id) =>
+        Boolean(manager.imageConnectionById(id)),
+      );
+      if (!rawCheck.ok) {
+        return reply.code(rawCheck.status).send({ error: rawCheck.error });
       }
 
       const promptConfig = manager.resolveImagePromptConfig(imageConn);
-      if (!hasRaw && !promptConfig) {
+      if (!rawCheck.hasRaw && !promptConfig) {
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
         });
@@ -1625,254 +990,140 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         loadPromptConfig(settingsDir).promptConfig.imageGeneration,
       );
       const controller = abortOnClientDisconnect(reply);
-      const imageProvider = manager.getImageProvider(body.imageProviderId);
-      const seed = body.seed ?? imageConn.seed;
-
-      const hasPrompt = typeof body.promptOverride === "string";
-      const hasNegative = typeof body.negativeOverride === "string";
-      let promptUsed: string;
-      let negativeUsed: string;
-      let promptCall: { request: string; response: string } | undefined;
-      let promptDurationMs: number | undefined = body.promptDurationMs;
-      let writerPrompt: string | undefined = body.writerPrompt
-        ? clampStoredPromptResponse(body.writerPrompt)
-        : undefined;
-      let writerNegative: string | undefined = body.writerNegative
-        ? clampStoredPromptResponse(body.writerNegative)
-        : undefined;
-
-      if (rawBody) {
-        const parsedPrompt = promptFromRawBody(rawBody);
-        promptUsed = parsedPrompt.prompt;
-        negativeUsed = parsedPrompt.negativePrompt;
-        promptDurationMs = undefined;
-        writerPrompt = undefined;
-        writerNegative = undefined;
-      } else if (hasPrompt && hasNegative) {
-        promptUsed = clampComposed(
-          body.promptOverride!,
-          settings,
-          imageConn,
-        ).text;
-        negativeUsed = clampNegative(body.negativeOverride!, imageConn);
-        if (body.promptRequest) {
-          promptCall = {
-            request: body.promptRequest,
-            response: body.promptResponse
-              ? clampStoredPromptResponse(body.promptResponse)
-              : "",
-          };
-        }
-      } else {
-        const promptContext = buildCharacterPortraitPromptContext(
-          playthrough,
-          character,
-          settings,
-          {
-            note: body.note,
-            includeStoryContext: body.includeStoryContext,
-          },
-        );
-        try {
-          const written = await generateImagePrompt(
-            promptConfig!,
-            promptContext.portraitSettings,
-            promptContext.input,
-            fetchImpl,
-            controller.signal,
+      const rendered = await executeImagePromptAndRender({
+        body,
+        rawBody: rawCheck.rawBody,
+        imageConn,
+        promptConfig,
+        settings,
+        buildPromptContext: () => {
+          const ctx = buildCharacterPortraitPromptContext(
+            playthrough,
+            character,
+            settings,
+            {
+              note: body.note,
+              includeStoryContext: body.includeStoryContext,
+            },
           );
-          promptUsed = clampComposed(
-            hasPrompt ? body.promptOverride! : written.prompt,
-            promptContext.portraitSettings,
-            imageConn,
-          ).text;
-          negativeUsed = clampNegative(
-            hasNegative ? body.negativeOverride! : written.negativePrompt,
-            imageConn,
-          );
-          promptCall = {
-            request: written.rawInput,
-            response: clampStoredPromptResponse(written.rawOutput),
-          };
-          promptDurationMs = written.durationMs;
-          writerPrompt = written.writerPrompt || undefined;
-          writerNegative = written.writerNegative || undefined;
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          const reason =
-            error instanceof Error
-              ? error.message
-              : "Character portrait prompt generation failed";
-          return reply.code(502).send({ error: reason });
-        }
-        if (controller.signal.aborted) return;
+          return { settings: ctx.portraitSettings, input: ctx.input };
+        },
+        imageProvider: manager.getImageProvider(body.imageProviderId),
+        fetchImpl,
+        signal: controller.signal,
+        promptErrorFallback: "Character portrait prompt generation failed",
+        renderErrorFallback: "Character portrait generation failed",
+      });
+      if (!rendered.ok) {
+        if ("aborted" in rendered) return;
+        return reply.code(rendered.status).send({ error: rendered.error });
       }
 
-      let result;
-      try {
-        result = await imageProvider.generateImage({
-          prompt: promptUsed,
-          negativePrompt: negativeUsed || undefined,
-          size: imageConn.size,
-          aspectRatio: imageConn.aspectRatio,
-          seed,
-          variants: imageConn.variants,
-          safeMode: imageConn.safeMode,
-          stylePreset: imageConn.stylePreset,
-          hideWatermark: imageConn.hideWatermark,
-          rawBody: rawBody ?? undefined,
-          signal: controller.signal,
-          onProgress: (progress) =>
-            publishImageProgress(imageConn.id, progress),
-        });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        const reason =
-          error instanceof Error
-            ? error.message
-            : "Character portrait generation failed";
-        return reply.code(502).send({ error: reason });
-      } finally {
-        clearImageProgress(imageConn.id);
-      }
-      if (controller.signal.aborted) return;
-
-      if (!result.images.length) {
-        return reply
-          .code(502)
-          .send({ error: "Image provider returned no image data" });
-      }
-
+      const {
+        promptUsed,
+        negativeUsed,
+        promptDurationMs,
+        writerPrompt,
+        writerNegative,
+        promptCall,
+        result,
+        transcodedImages: transcodedPortraits,
+      } = rendered.data;
       const originTurn = playthrough.turn;
       const createdAt = new Date().toISOString();
-      const transcodedPortraits = await Promise.all(
-        result.images.map(async (image) => {
-          const fallbackExt =
-            image.mime === "image/jpeg"
-              ? "jpg"
-              : image.mime === "image/webp"
-                ? "webp"
-                : "png";
-          return transcodeToWebp(image.bytes, fallbackExt);
-        }),
-      );
 
-      const pinnedFiles: string[] = [];
-      let portraitCommit:
-        | { ok: false; status: number; error: string }
-        | { ok: true; playthrough: Playthrough; portrait: CharacterPortrait };
-      try {
-        portraitCommit = await mutatePlaythroughAsync(
-          dataDir,
-          params.id,
-          (fresh) => {
-            if (!fresh) {
-              return {
-                result: {
-                  ok: false as const,
-                  status: 404,
-                  error: "Playthrough not found",
-                },
-              };
-            }
-            const targetCharacter = fresh.characters.find(
-              (c) => c.id === params.characterId,
-            );
-            if (!targetCharacter) {
-              return {
-                result: {
-                  ok: false as const,
-                  status: 404,
-                  error: "Character not found",
-                },
-              };
-            }
-            const closedChapterForOrigin = (fresh.chapters ?? []).find(
-              (ch) =>
-                originTurn >= ch.turnRange.start &&
-                originTurn <= ch.turnRange.end,
-            );
-            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-            const portraits: CharacterPortrait[] = transcodedPortraits.map(
-              (transcoded) => {
-                const { file } = saveImageBytes(
-                  transcoded.bytes,
-                  transcoded.mime,
-                  ptImagesDir,
-                );
-                pinPendingImage(file);
-                pinnedFiles.push(file);
-                if (options.imagesDir) {
-                  try {
-                    linkOrCopyFile(
-                      join(ptImagesDir, file),
-                      join(options.imagesDir, file),
-                    );
-                  } catch {
-                    /* ignore test-seam mirror failure */
-                  }
-                }
-                return {
-                  file,
-                  turn: originTurn,
-                  ...(closedChapterForOrigin
-                    ? { chapterId: closedChapterForOrigin.id }
-                    : {}),
-                  prompt: promptUsed,
-                  negativePrompt: negativeUsed || undefined,
-                  providerId: result.providerId,
-                  model: result.model,
-                  seed: result.seed,
-                  durationMs: result.durationMs,
-                  promptDurationMs,
-                  ...(writerPrompt
-                    ? {
-                        writerPrompt,
-                        writerNegative: writerNegative || undefined,
-                      }
-                    : {}),
-                  request: result.rawRequest,
-                  ...(promptCall
-                    ? {
-                        promptRequest: promptCall.request,
-                        promptResponse: promptCall.response,
-                      }
-                    : {}),
-                  createdAt,
-                };
-              },
-            );
-
-            const existing = targetCharacter.avatars ?? [];
-            const kept = body.replaceFile
-              ? existing.filter((p) => p.file !== body.replaceFile)
-              : existing.filter(
-                  (p) => !portraits.some((np) => np.file === p.file),
-                );
-            const nextAvatars = [...kept, ...portraits];
-            targetCharacter.avatars = nextAvatars;
-            targetCharacter.avatarFile = portraits[0].file;
-
-            syncHeadSnapshotCharacterPortraits(
-              fresh,
-              targetCharacter.id,
-              targetCharacter.avatarFile,
-              targetCharacter.avatars,
-              originTurn,
-            );
+      const portraitCommit = await mutatePlaythroughWithPinnedImages({
+        dataDir,
+        playthroughId: params.id,
+        mirrorImagesDir: options.imagesDir,
+        mutate: (fresh, saveAndPin) => {
+          if (!fresh) {
             return {
-              state: fresh,
               result: {
-                ok: true as const,
-                playthrough: fresh,
-                portrait: portraits[0],
+                ok: false as const,
+                status: 404,
+                error: "Playthrough not found",
               },
             };
-          },
-        );
-      } finally {
-        for (const f of pinnedFiles) unpinPendingImage(f);
-      }
+          }
+          const targetCharacter = fresh.characters.find(
+            (c) => c.id === params.characterId,
+          );
+          if (!targetCharacter) {
+            return {
+              result: {
+                ok: false as const,
+                status: 404,
+                error: "Character not found",
+              },
+            };
+          }
+          const closedChapterForOrigin = (fresh.chapters ?? []).find(
+            (ch) =>
+              originTurn >= ch.turnRange.start &&
+              originTurn <= ch.turnRange.end,
+          );
+          const portraits: CharacterPortrait[] = transcodedPortraits.map(
+            (transcoded) => {
+              const file = saveAndPin(transcoded);
+              return {
+                file,
+                turn: originTurn,
+                ...(closedChapterForOrigin
+                  ? { chapterId: closedChapterForOrigin.id }
+                  : {}),
+                prompt: promptUsed,
+                negativePrompt: negativeUsed || undefined,
+                providerId: result.providerId,
+                model: result.model,
+                seed: result.seed,
+                durationMs: result.durationMs,
+                promptDurationMs,
+                ...(writerPrompt
+                  ? {
+                      writerPrompt,
+                      writerNegative: writerNegative || undefined,
+                    }
+                  : {}),
+                request: result.rawRequest,
+                ...(promptCall
+                  ? {
+                      promptRequest: promptCall.request,
+                      promptResponse: promptCall.response,
+                    }
+                  : {}),
+                createdAt,
+              };
+            },
+          );
+
+          const existing = targetCharacter.avatars ?? [];
+          const kept = body.replaceFile
+            ? existing.filter((p) => p.file !== body.replaceFile)
+            : existing.filter(
+                (p) => !portraits.some((np) => np.file === p.file),
+              );
+          const nextAvatars = [...kept, ...portraits];
+          targetCharacter.avatars = nextAvatars;
+          targetCharacter.avatarFile = portraits[0].file;
+
+          syncHeadSnapshotCharacterPortraits(
+            fresh,
+            targetCharacter.id,
+            targetCharacter.avatarFile,
+            targetCharacter.avatars,
+            originTurn,
+          );
+          return {
+            state: fresh,
+            result: {
+              ok: true as const,
+              playthrough: fresh,
+              portrait: portraits[0],
+            },
+          };
+        },
+      });
 
       if (!portraitCommit.ok) {
         return reply
@@ -1958,20 +1209,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       let existingFileRef: string | null = null;
 
       if (body.dataBase64 && body.dataBase64.trim()) {
-        const rawBase64 = body.dataBase64.replace(/^data:[^;]+;base64,/, "");
-        const bytes = Buffer.from(rawBase64, "base64");
-        if (!bytes.length) {
-          return reply.code(400).send({ error: "Uploaded portrait is empty." });
+        const decoded = await decodeBase64UploadToWebp(
+          body.dataBase64,
+          body.fileName,
+          "Uploaded portrait is empty.",
+        );
+        if (!decoded.ok) {
+          return reply.code(decoded.status).send({ error: decoded.error });
         }
-        const rawExt =
-          body.fileName
-            ?.split(".")
-            .pop()
-            ?.toLowerCase()
-            ?.replace(/^jpeg$/, "jpg") || "png";
-        const fallbackExt =
-          rawExt === "jpg" || rawExt === "webp" ? rawExt : "png";
-        transcodedUpload = await transcodeToWebp(bytes, fallbackExt);
+        transcodedUpload = decoded.transcoded;
       } else if (body.file && body.file.trim()) {
         existingFileRef = body.file.trim();
         if (!imageFilePath(existingFileRef, imagesDir, dataDir, params.id)) {
@@ -1983,12 +1229,11 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .send({ error: "Provide either file or dataBase64." });
       }
 
-      const pinnedFiles: string[] = [];
-      let outcome:
-        | { ok: false; status: number; error: string }
-        | { ok: true; playthrough: Playthrough; portrait: CharacterPortrait };
-      try {
-        outcome = await mutatePlaythroughAsync(dataDir, params.id, (fresh) => {
+      const outcome = await mutatePlaythroughWithPinnedImages({
+        dataDir,
+        playthroughId: params.id,
+        mirrorImagesDir: options.imagesDir,
+        mutate: (fresh, saveAndPin) => {
           if (!fresh) {
             return {
               result: {
@@ -2028,26 +1273,9 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
 
           let targetPortrait: CharacterPortrait;
           if (transcodedUpload) {
-            const ptImagesDir = playthroughImagesDir(dataDir, params.id);
-            const saved = saveImageBytes(
-              transcodedUpload.bytes,
-              transcodedUpload.mime,
-              ptImagesDir,
-            );
-            pinPendingImage(saved.file);
-            pinnedFiles.push(saved.file);
-            if (options.imagesDir) {
-              try {
-                linkOrCopyFile(
-                  join(ptImagesDir, saved.file),
-                  join(options.imagesDir, saved.file),
-                );
-              } catch {
-                /* ignore test-seam mirror failure */
-              }
-            }
+            const file = saveAndPin(transcodedUpload);
             targetPortrait = {
-              file: saved.file,
+              file,
               turn: fresh.turn,
               prompt:
                 resolvedLabel || `Uploaded portrait for ${character.name}`,
@@ -2056,10 +1284,10 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
               createdAt,
             };
             const existing = (character.avatars ?? []).filter(
-              (p) => p.file !== saved.file,
+              (p) => p.file !== file,
             );
             character.avatars = [...existing, targetPortrait];
-            character.avatarFile = saved.file;
+            character.avatarFile = file;
           } else {
             const targetFile = existingFileRef!;
             const existingList = character.avatars ?? [];
@@ -2094,10 +1322,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
               portrait: targetPortrait,
             },
           };
-        });
-      } finally {
-        for (const f of pinnedFiles) unpinPendingImage(f);
-      }
+        },
+      });
 
       if (!outcome.ok) {
         return reply.code(outcome.status).send({ error: outcome.error });

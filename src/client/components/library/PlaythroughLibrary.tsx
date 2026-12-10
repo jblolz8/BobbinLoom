@@ -17,12 +17,12 @@ import type {
 } from "../../../schemas";
 import {
   LIBRARY_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
   applyLandscapeCardWidth,
   deletePlaythrough,
   downloadPlaythroughExport,
   downloadStoryExport,
   duplicatePlaythrough,
+  getViewPreferences,
   importPlaythroughArchive,
   listPlaythroughs,
   renamePlaythrough,
@@ -256,7 +256,7 @@ function PlaythroughLibraryInner(props: PlaythroughLibraryProps) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled) return;
       const resolved: ResolvedLibraryPreferences =
         resolveLibraryPreferences(preferences);

@@ -45,6 +45,7 @@ import {
   type AssembledTurnPrompt,
 } from "../src/server/provider/promptBuilder";
 import { presetRoutes } from "../src/server/routes/presets";
+import { settingsRoutes } from "../src/server/routes/settings";
 import { promptConfigRoutes } from "../src/server/routes/promptConfig";
 import { closeChapterAction } from "../src/server/stateActions";
 import {
@@ -872,6 +873,7 @@ describe("ST integration & lifecycle regression suite", () => {
 
     const app = Fastify();
     await app.register(presetRoutes, { settingsDir });
+    await app.register(settingsRoutes, { settingsDir });
     await app.register(promptConfigRoutes, { settingsDir });
     await app.ready();
 

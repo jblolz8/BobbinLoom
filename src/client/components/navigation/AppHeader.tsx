@@ -3,7 +3,7 @@ import type { ViewPreferences } from "../../../schemas";
 import type { HomeTab } from "../views/HomeView";
 import {
   NAV_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
+  getViewPreferences,
   resolveNavPreferences,
   updateViewPreferences,
 } from "../../api";
@@ -81,7 +81,7 @@ export function AppHeader({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled || navTouchedRef.current) return;
       setShowPlayNavTabs(resolveNavPreferences(preferences).showPlayNavTabs);
     })().catch(() => {

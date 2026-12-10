@@ -20,12 +20,18 @@ export function ensureStoreDir(dir: string): void {
   mkdirSync(dir, { recursive: true });
 }
 
+export const PLAYTHROUGH_DRAFT_FILENAME = "draft.json";
+
 /** True if any active *.json file in `folder` parses with the given id. */
 export function folderContainsId(folder: string, id: string): boolean {
   let files: string[];
   try {
     files = readdirSync(folder).filter(
-      (f) => f.endsWith(".json") && !isBackupEntryName(f) && !isTempEntryName(f),
+      (f) =>
+        f.endsWith(".json") &&
+        f !== PLAYTHROUGH_DRAFT_FILENAME &&
+        !isBackupEntryName(f) &&
+        !isTempEntryName(f),
     );
   } catch {
     return false;
@@ -65,6 +71,10 @@ export function playthroughFolderPath(dir: string, id: string): string {
 
 export function playthroughPath(dir: string, id: string): string {
   return join(playthroughFolderPath(dir, id), `${id}.json`);
+}
+
+export function playthroughDraftPath(dir: string, id: string): string {
+  return join(playthroughFolderPath(dir, id), PLAYTHROUGH_DRAFT_FILENAME);
 }
 
 export function playthroughImagesDir(dir: string, id: string): string {

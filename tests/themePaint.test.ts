@@ -31,7 +31,7 @@ import {
   loadAppSettings,
   saveAppSettings,
 } from "../src/server/appSettingsStore";
-import { presetRoutes } from "../src/server/routes/presets";
+import { settingsRoutes } from "../src/server/routes/settings";
 import {
   injectThemeFirstPaint,
   themeFirstPaint,
@@ -644,7 +644,7 @@ describe("theme first-paint adversarial, transition, and appearance route covera
 
     const app = Fastify();
     try {
-      await app.register(presetRoutes, { settingsDir: dir });
+      await app.register(settingsRoutes, { settingsDir: dir });
 
       const getRes = await app.inject({
         method: "GET",
@@ -705,7 +705,7 @@ describe("theme first-paint adversarial, transition, and appearance route covera
 
     const reloadedApp = Fastify();
     try {
-      await reloadedApp.register(presetRoutes, { settingsDir: dir });
+      await reloadedApp.register(settingsRoutes, { settingsDir: dir });
 
       const putLightRes = await reloadedApp.inject({
         method: "PUT",

@@ -444,22 +444,6 @@ export function mergeConcurrentPlaythroughEdits(
     }
   }
 
-  if (
-    onDisk.draft !== baseline.draft ||
-    onDisk.draftUpdatedAt !== baseline.draftUpdatedAt
-  ) {
-    if (onDisk.draft !== undefined) {
-      nextState.draft = onDisk.draft;
-    } else {
-      delete nextState.draft;
-    }
-    if (onDisk.draftUpdatedAt !== undefined) {
-      nextState.draftUpdatedAt = onDisk.draftUpdatedAt;
-    } else {
-      delete nextState.draftUpdatedAt;
-    }
-  }
-
   const baseMsgMap = new Map(baseline.messages.map((m) => [m.id, m]));
   const diskMsgMap = new Map(onDisk.messages.map((m) => [m.id, m]));
   for (const nextMsg of nextState.messages) {
@@ -532,16 +516,6 @@ export function hasConcurrentGameplayStateConflict(
   }
 
   return false;
-}
-
-export function mergeConcurrentCharacterPortraits(
-  dataDir: string,
-  nextState: Playthrough,
-  baseline?: Playthrough,
-): void {
-  const onDisk = getPlaythroughRecord(dataDir, nextState.id);
-  if (!onDisk) return;
-  mergeConcurrentPlaythroughEdits(onDisk, nextState, baseline);
 }
 
 /**

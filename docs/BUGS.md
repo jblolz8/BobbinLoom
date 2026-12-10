@@ -1,12 +1,28 @@
 # Known Bugs
 
-**Next ID:** BUG-105
+**Next ID:** BUG-109
 
 ## Open
 
-_(None currently tracked — all Phase 5.6, Phase 6C, Phase 6D, Phase 7, Phase 8A, and Phase 8B bugs `BUG-059`–`BUG-104` are resolved.)_
+_(None currently tracked — all Phase 5.6, Phase 6C, Phase 6D, Phase 7, Phase 8A, Phase 8B, and Pre-Phase-9 Simplification bugs `BUG-059`–`BUG-108` are resolved.)_
 
 ## Resolved
+
+### BUG-108 — `POST /api/playthroughs/generate` Rejected Explicit `presetId: null` with HTTP 500 (Resolved in Pre-Phase-9 Simplification)
+- **Location:** `src/server/routes/playthroughs.ts`
+- **Resolution:** Updated `GenerateBody.presetId` to `z.string().nullable().optional()` and switched request validation to `parseRouteBody(...)` so explicit `presetId: null` resolves the unpinned Working Prompt Config and malformed bodies return HTTP 400.
+
+### BUG-107 — `applyViewPreferencesPatch` Updated `viewPreferences.chat` Without Syncing Top-Level `preferencesStore.chat` (Resolved in Pre-Phase-9 Simplification)
+- **Location:** `src/client/stores/preferencesStore.ts`
+- **Resolution:** Updated `applyViewPreferencesPatch` to synchronize top-level `state.chat` with `nextView.chat`, mark patched keys in `touchedChatKeys`, and invoke `deps.applyMessageFontSize` when `patch.chat.messageFontSize` changes.
+
+### BUG-106 — `exportPlaythroughArchive(..., { includeTimelines: true })` Shipped Unstripped Legacy Snapshot Embeddings on Child Branches (Resolved in Pre-Phase-9 Simplification)
+- **Location:** `src/server/playthroughArchive/playthroughPackage.ts`
+- **Resolution:** Invoked `stripSnapshotEmbeddings(pt)` on every exported record (root and child timelines) before serializing JSON entries into `.blplay.zip`.
+
+### BUG-105 — `extractChatChoice` and `runStructuredCompletion` Threw Uncaught `TypeError` on Non-String `message.content` (Resolved in Pre-Phase-9 Simplification)
+- **Location:** `src/server/provider/structuredCompletion.ts`
+- **Resolution:** Added `extractMessageContent(content)` to safely coerce string or OpenAI text-part-array payloads (returning `""` for non-string values like numbers) and guarded `choices` / `finish_reason` in both `extractChatChoice` and `runStructuredCompletion`.
 
 ### BUG-104 — `StorySearchBar` Labeled Visible `role: "system"` Search Hits as `"Narrator"` Instead of `"System"` (Resolved in Phase 8B)
 - **Location:** `src/client/components/views/PlayView/StorySearchBar.tsx`, `src/engine/storyExport.ts`

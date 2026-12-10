@@ -21,23 +21,25 @@ import type {
   ProviderKind,
   ProviderRegistryFile,
   RegionDirection,
+  TextJsonMode,
   TextProviderSource,
 } from "../schemas";
-import type {
-  ProviderConnectionInput,
-  PublicProviderConnection,
-} from "./providerConfig";
+import {
+  AI_TASK_KEYS,
+  type AiTaskKey,
+  type TaskProviderOverrides,
+} from "../schemas/settingsDefaults";
+import type { PublicProviderConnection } from "./providerConfig";
 import { decryptApiKey, encryptApiKey, loadOrCreateVaultKey } from "./keyVault";
 
 export type ProviderRegistry = {
   activeTextProviderId: string;
   activeImageProviderId: string;
-  /** The text connection new playthroughs are generated with; null/absent = follow the
-   *  active text connection. */
+  /** Unified per-task text-provider override map (ADR-0003). `null`/absent follows
+   *  `activeTextProviderId`. */
+  taskProviders: Partial<Record<AiTaskKey, string | null>>;
+  /** Legacy top-level projections mirrored from `taskProviders` for API/test back-compat. */
   generationTextProviderId?: string | null;
-  /** The text connection that CLOSES chapters — the summary and the opening turn. Absent or
-   *  null follows whichever text connection is active, exactly like the generation preference
-   *  above, and it is remembered separately because a chapter is its own user action. */
   chapterTextProviderId?: string | null;
   characterTextProviderId?: string | null;
   tagTextProviderId?: string | null;
@@ -58,10 +60,30 @@ export type PublicProviderRegistry = Omit<ProviderRegistry, "connections"> & {
 };
 
 /** createConnection/updateConnection input: the shared connection fields plus
- *  the registry-v2 `kind` discriminator and the image-only fields. Declared
- *  here (and not in providerConfig.ts, which owns ProviderConnectionInput) so
- *  the image surface stays inside the registry. */
-export type ProviderConnectionDraft = ProviderConnectionInput & {
+ *  the registry-v2 `kind` discriminator and the image-only fields.
+ *  `apiKey` optional (blank keeps existing; null clears). `temperature`/
+ *  `maxTokens`/`contextWindow` optional (the registry defaults them at runtime).
+ *  `id` is derived from the label; `readonly` is server-owned. */
+export type ProviderConnectionDraft = {
+  id?: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  apiKey?: string | null;
+  temperature?: number;
+  maxTokens?: number;
+  contextWindow?: number;
+  timeoutMs?: number | null;
+  textSource?: TextProviderSource | null;
+  topP?: number | null;
+  minP?: number | null;
+  topA?: number | null;
+  topK?: number | null;
+  frequencyPenalty?: number | null;
+  presencePenalty?: number | null;
+  repetitionPenalty?: number | null;
+  stop?: string[] | null;
+  jsonMode?: TextJsonMode | null;
   kind?: ProviderKind;
   apiStyle?: ImageApiStyle;
   safeMode?: boolean;
@@ -79,7 +101,6 @@ export type ProviderConnectionDraft = ProviderConnectionInput & {
   cfgScale?: number;
   sampler?: string;
   scheduler?: string;
-  timeoutMs?: number | null;
   // ── a1111-only: Forge Couple regions (absent = on, Horizontal) ──
   regionsEnabled?: boolean;
   regionDirection?: RegionDirection;
@@ -166,6 +187,54 @@ function migrateToV2(raw: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+function normalizeTaskProviders(source: {
+  taskProviders?: Partial<Record<AiTaskKey, string | null>> | null;
+  generationTextProviderId?: string | null;
+  chapterTextProviderId?: string | null;
+  characterTextProviderId?: string | null;
+  tagTextProviderId?: string | null;
+}): Partial<Record<AiTaskKey, string | null>> {
+  const rawMap =
+    source.taskProviders && typeof source.taskProviders === "object"
+      ? source.taskProviders
+      : {};
+  const legacy: Partial<Record<AiTaskKey, string | null | undefined>> = {
+    generation: source.generationTextProviderId,
+    chapter: source.chapterTextProviderId,
+    character: source.characterTextProviderId,
+    tag: source.tagTextProviderId,
+  };
+  const out: Partial<Record<AiTaskKey, string | null>> = {};
+  for (const key of AI_TASK_KEYS) {
+    const val = rawMap[key] !== undefined ? rawMap[key] : legacy[key];
+    if (typeof val === "string" && val.trim()) {
+      out[key] = val.trim();
+    } else if (val === null) {
+      out[key] = null;
+    }
+  }
+  return out;
+}
+
+function withTaskProviderMirrors(
+  taskProviders: Partial<Record<AiTaskKey, string | null>>,
+): Pick<
+  ProviderRegistry,
+  | "taskProviders"
+  | "generationTextProviderId"
+  | "chapterTextProviderId"
+  | "characterTextProviderId"
+  | "tagTextProviderId"
+> {
+  return {
+    taskProviders,
+    generationTextProviderId: taskProviders.generation ?? null,
+    chapterTextProviderId: taskProviders.chapter ?? null,
+    characterTextProviderId: taskProviders.character ?? null,
+    tagTextProviderId: taskProviders.tag ?? null,
+  };
+}
+
 /** Read + validate the registry file. Three-tier contract (same as the
  *  character store):
  *  - unparseable JSON  → quarantine to .bak, warn, treat as missing;
@@ -214,14 +283,12 @@ function readRegistry(dir: string): ReadResult {
       // Re-parse what we just wrote so the returned registry is validated + typed.
       const parsed = ProviderRegistryFileSchema.parse(migrated);
       const vaultKey = loadOrCreateVaultKey(dir);
+      const taskProviders = normalizeTaskProviders(parsed);
       return {
         registry: {
           activeTextProviderId: parsed.activeTextProviderId,
           activeImageProviderId: parsed.activeImageProviderId,
-          generationTextProviderId: parsed.generationTextProviderId ?? null,
-          chapterTextProviderId: parsed.chapterTextProviderId ?? null,
-          characterTextProviderId: parsed.characterTextProviderId ?? null,
-          tagTextProviderId: parsed.tagTextProviderId ?? null,
+          ...withTaskProviderMirrors(taskProviders),
           embeddingTextProviderId: parsed.embeddingTextProviderId ?? null,
           embeddingModel: parsed.embeddingModel ?? null,
           testPrompt: parsed.testPrompt ?? null,
@@ -231,14 +298,12 @@ function readRegistry(dir: string): ReadResult {
       };
     }
     const vaultKey = loadOrCreateVaultKey(dir);
+    const taskProviders = normalizeTaskProviders(file.data);
     return {
       registry: {
         activeTextProviderId: file.data.activeTextProviderId,
         activeImageProviderId: file.data.activeImageProviderId,
-        generationTextProviderId: file.data.generationTextProviderId ?? null,
-        chapterTextProviderId: file.data.chapterTextProviderId ?? null,
-        characterTextProviderId: file.data.characterTextProviderId ?? null,
-        tagTextProviderId: file.data.tagTextProviderId ?? null,
+        ...withTaskProviderMirrors(taskProviders),
         embeddingTextProviderId: file.data.embeddingTextProviderId ?? null,
         embeddingModel: file.data.embeddingModel ?? null,
         testPrompt: file.data.testPrompt ?? null,
@@ -267,13 +332,13 @@ function readRegistry(dir: string): ReadResult {
         ? rawObj.activeProviderId
         : "";
   const keptText = kept.filter((c) => c.kind === "text");
-  const salvaged: ProviderRegistry = {
-    activeTextProviderId: keptText.some((c) => c.id === rawActive)
-      ? rawActive
-      : (keptText[0]?.id ?? ""),
-    activeImageProviderId: "",
-    // The file failed validation, so the parse output is not trustworthy here — read the
-    // preference off the raw object, like the active id above.
+  const salvagedTaskProviders = normalizeTaskProviders({
+    taskProviders:
+      rawObj.taskProviders &&
+      typeof rawObj.taskProviders === "object" &&
+      !Array.isArray(rawObj.taskProviders)
+        ? (rawObj.taskProviders as Partial<Record<AiTaskKey, string | null>>)
+        : undefined,
     generationTextProviderId:
       typeof rawObj.generationTextProviderId === "string" ||
       rawObj.generationTextProviderId === null
@@ -294,6 +359,13 @@ function readRegistry(dir: string): ReadResult {
       rawObj.tagTextProviderId === null
         ? rawObj.tagTextProviderId
         : null,
+  });
+  const salvaged: ProviderRegistry = {
+    activeTextProviderId: keptText.some((c) => c.id === rawActive)
+      ? rawActive
+      : (keptText[0]?.id ?? ""),
+    activeImageProviderId: "",
+    ...withTaskProviderMirrors(salvagedTaskProviders),
     embeddingTextProviderId:
       typeof rawObj.embeddingTextProviderId === "string" ||
       rawObj.embeddingTextProviderId === null
@@ -326,10 +398,7 @@ function readRegistry(dir: string): ReadResult {
     registry: {
       activeTextProviderId: salvaged.activeTextProviderId,
       activeImageProviderId: salvaged.activeImageProviderId,
-      generationTextProviderId: salvaged.generationTextProviderId ?? null,
-      chapterTextProviderId: salvaged.chapterTextProviderId ?? null,
-      characterTextProviderId: salvaged.characterTextProviderId ?? null,
-      tagTextProviderId: salvaged.tagTextProviderId ?? null,
+      ...withTaskProviderMirrors(salvaged.taskProviders),
       embeddingTextProviderId: salvaged.embeddingTextProviderId ?? null,
       embeddingModel: salvaged.embeddingModel ?? null,
       testPrompt: salvaged.testPrompt ?? null,
@@ -342,14 +411,16 @@ function readRegistry(dir: string): ReadResult {
 function writeRegistry(dir: string, reg: ProviderRegistry): void {
   mkdirSync(dir, { recursive: true });
   const vaultKey = loadOrCreateVaultKey(dir);
+  const taskProviders = normalizeTaskProviders(reg);
   const sealed: ProviderRegistryFile = {
     schemaVersion: 2,
     activeTextProviderId: reg.activeTextProviderId,
     activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
+    taskProviders,
+    generationTextProviderId: taskProviders.generation ?? null,
+    chapterTextProviderId: taskProviders.chapter ?? null,
+    characterTextProviderId: taskProviders.character ?? null,
+    tagTextProviderId: taskProviders.tag ?? null,
     embeddingTextProviderId: reg.embeddingTextProviderId ?? null,
     embeddingModel: reg.embeddingModel ?? null,
     testPrompt: reg.testPrompt ?? null,
@@ -367,10 +438,7 @@ export function seedRegistry(dir: string): ProviderRegistry {
   const reg: ProviderRegistry = {
     activeTextProviderId: "",
     activeImageProviderId: "",
-    generationTextProviderId: null,
-    chapterTextProviderId: null,
-    characterTextProviderId: null,
-    tagTextProviderId: null,
+    ...withTaskProviderMirrors({}),
     embeddingTextProviderId: null,
     embeddingModel: null,
     testPrompt: null,
@@ -400,13 +468,11 @@ function toPublicRegistry(
   reg: ProviderRegistry,
   warnings: string[] = [],
 ): PublicProviderRegistry {
+  const taskProviders = normalizeTaskProviders(reg);
   return {
     activeTextProviderId: reg.activeTextProviderId,
     activeImageProviderId: reg.activeImageProviderId,
-    generationTextProviderId: reg.generationTextProviderId ?? null,
-    chapterTextProviderId: reg.chapterTextProviderId ?? null,
-    characterTextProviderId: reg.characterTextProviderId ?? null,
-    tagTextProviderId: reg.tagTextProviderId ?? null,
+    ...withTaskProviderMirrors(taskProviders),
     embeddingTextProviderId: reg.embeddingTextProviderId ?? null,
     embeddingModel: reg.embeddingModel ?? null,
     testPrompt: reg.testPrompt ?? null,
@@ -645,61 +711,52 @@ export function setActiveConnection(
   return toPublicRegistry(reg);
 }
 
-/** Remember which text connection NEW playthroughs are generated with. `null` means
- *  "follow whichever connection is active".
- *
- *  Deliberately accepts an id that no longer names a connection: the value is a
- *  preference, and resolution already falls back to the active connection, so a
- *  deleted connection must not make the field unsaveable (the dropdown shows it as
- *  "(not found)" so it can be re-pointed). */
+/** Unified setter for per-task text-provider overrides (ADR-0003). `null` or empty
+ *  string clears an override ("follow whichever text connection is active"). */
+export function setTaskProviderOverrides(
+  dir: string,
+  patch: TaskProviderOverrides,
+): PublicProviderRegistry {
+  const reg = getRegistry(dir);
+  const next: Partial<Record<AiTaskKey, string | null>> = {
+    ...normalizeTaskProviders(reg),
+  };
+  for (const key of AI_TASK_KEYS) {
+    if (!(key in patch)) continue;
+    const raw = patch[key];
+    next[key] = typeof raw === "string" && raw.trim() ? raw.trim() : null;
+  }
+  Object.assign(reg, withTaskProviderMirrors(next));
+  writeRegistry(dir, reg);
+  return toPublicRegistry(reg);
+}
+
 export function setGenerationTextProvider(
   dir: string,
   id: string | null,
 ): PublicProviderRegistry {
-  const reg = getRegistry(dir);
-  reg.generationTextProviderId = id;
-  writeRegistry(dir, reg);
-  return toPublicRegistry(reg);
+  return setTaskProviderOverrides(dir, { generation: id });
 }
 
-/** Remember which text connection CLOSES chapters (the summary and the opening turn).
- *  `null` means "follow whichever connection is active". Accepts a dangling id for the same
- *  reason the generation preference does: it is a preference, resolution falls back at use
- *  time, and refusing the write would leave a stale choice unsaveable. */
 export function setChapterTextProvider(
   dir: string,
   id: string | null,
 ): PublicProviderRegistry {
-  const reg = getRegistry(dir);
-  reg.chapterTextProviderId = id;
-  writeRegistry(dir, reg);
-  return toPublicRegistry(reg);
+  return setTaskProviderOverrides(dir, { chapter: id });
 }
 
-/** Remember which text connection fleshes out simple characters.
- *  `null` means "follow whichever connection is active". Accepts a dangling id for the same
- *  reason the generation preference does: it is a preference, resolution falls back at use
- *  time, and refusing the write would leave a stale choice unsaveable. */
 export function setCharacterTextProvider(
   dir: string,
   id: string | null,
 ): PublicProviderRegistry {
-  const reg = getRegistry(dir);
-  reg.characterTextProviderId = id;
-  writeRegistry(dir, reg);
-  return toPublicRegistry(reg);
+  return setTaskProviderOverrides(dir, { character: id });
 }
 
-/** Remember which text connection suggests tags for playthroughs and characters.
- *  `null` means "follow whichever connection is active". */
 export function setTagTextProvider(
   dir: string,
   id: string | null,
 ): PublicProviderRegistry {
-  const reg = getRegistry(dir);
-  reg.tagTextProviderId = id;
-  writeRegistry(dir, reg);
-  return toPublicRegistry(reg);
+  return setTaskProviderOverrides(dir, { tag: id });
 }
 
 /** Remember which text connection (and optional model ID override) handles

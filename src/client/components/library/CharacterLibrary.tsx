@@ -25,10 +25,11 @@ import {
 import {
   LIBRARY_PREFERENCE_DEFAULTS,
   STORAGE_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
   getViewPreferences,
+  listProviderConnections,
   resolveLibraryPreferences,
   resolveStoragePreferences,
+  setTaskProviderOverrides,
   updateViewPreferences,
 } from "../../api";
 import type { Preset, ResolvedLibraryPreferences } from "../../api";
@@ -133,12 +134,7 @@ function CharacterLibraryInner({
   const [editorSessionKey, setEditorSessionKey] = useState(0);
   const editorUnsavedGuardRef = useRef<(() => boolean) | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [search, setSearchState] = useState(LIBRARY_PREFERENCE_DEFAULTS.search);
-
-  const setSearch = (val: string) => {
-    setSearchState(val);
-    writeLibraryPreference({ search: val });
-  };
+  const [search, setSearch] = useState("");
 
   const [importing, setImporting] = useState(false);
   const [viewMode, setViewModeState] = useState<ViewMode>(
@@ -177,9 +173,7 @@ function CharacterLibraryInner({
   const [convertingId, setConvertingId] = useState<string | null>(null);
   const [convertLoading, setConvertLoading] = useState(false);
   const [convertError, setConvertError] = useState<string | null>(null);
-  const [convertProviderId, setConvertProviderIdState] = useState(
-    LIBRARY_PREFERENCE_DEFAULTS.characterConvertProviderId,
-  );
+  const [convertProviderId, setConvertProviderIdState] = useState("");
   const [characterConvertImmediately, setCharacterConvertImmediatelyState] =
     useState<boolean>(LIBRARY_PREFERENCE_DEFAULTS.characterConvertImmediately);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -380,7 +374,11 @@ function CharacterLibraryInner({
 
   const setConvertProviderId = (providerId: string) => {
     setConvertProviderIdState(providerId);
-    writeLibraryPreference({ characterConvertProviderId: providerId });
+    void setTaskProviderOverrides({
+      characterConvert: providerId || null,
+    }).catch(() => {
+      /* The next read reconciles; a failed write must not break the picker. */
+    });
   };
 
   const handleToggleConvertImmediately = (checked: boolean) => {
@@ -394,21 +392,32 @@ function CharacterLibraryInner({
     setSortDirectionState(prefs.sortDir);
     setSidebarViewModeState(prefs.sidebarViewMode);
     setCollapsedCategories(new Set(prefs.collapsedCategories));
-    setSearchState(prefs.search);
     setCharacterShowFullTitle(prefs.characterShowFullTitle);
     setCharacterShowFullComments(prefs.characterShowFullComments);
     setCharacterShowAllTags(prefs.characterShowAllTags);
     setCharacterConvertImmediatelyState(prefs.characterConvertImmediately);
-    setConvertProviderIdState(prefs.characterConvertProviderId);
   };
 
-  // These preferences live on the server now (adopting whatever this device still holds first), so they
-  // arrive after the first paint — while the list is still loading, which is what keeps the swap
-  // invisible rather than a grid that rearranges itself.
+  const providersRevision = usePreferencesStore((s) => s.providersRevision);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listProviderConnections()
+      .then((reg) => {
+        if (!cancelled) {
+          setConvertProviderIdState(reg.taskProviders?.characterConvert ?? "");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [providersRevision]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled) return;
       const resolvedStorage = resolveStoragePreferences(preferences);
       setExportFormat(resolvedStorage.exportFormat);
@@ -423,7 +432,6 @@ function CharacterLibraryInner({
         setCharacterConvertImmediatelyState(
           resolved.characterConvertImmediately,
         );
-        setConvertProviderIdState(resolved.characterConvertProviderId);
       }
     })().catch(() => {
       /* A failed read leaves the defaults; the next load tries again. */
@@ -453,9 +461,6 @@ function CharacterLibraryInner({
       setCharacterConvertImmediatelyState(
         lastLibraryPatch.characterConvertImmediately,
       );
-    }
-    if (typeof lastLibraryPatch.characterConvertProviderId === "string") {
-      setConvertProviderIdState(lastLibraryPatch.characterConvertProviderId);
     }
   }, [libraryPrefsRevision, lastLibraryPatch]);
 

@@ -899,9 +899,6 @@ describe("executeTurn tokenUsage", () => {
       async compactStorySoFar() {
         throw new Error("not needed");
       },
-      async embedTexts() {
-        return [];
-      },
       async generateCharacterSheet() {
         throw new Error("not needed");
       },

@@ -21,6 +21,7 @@ import type {
 } from "../src/schemas";
 import { presetRoutes } from "../src/server/routes/presets";
 import { promptConfigRoutes } from "../src/server/routes/promptConfig";
+import { settingsRoutes } from "../src/server/routes/settings";
 
 const tempDirs: string[] = [];
 
@@ -49,6 +50,7 @@ function seedReadonlyDefaultPreset(dir: string): string {
 async function createRouteTestApp(settingsDir: string) {
   const app = Fastify();
   await app.register(presetRoutes, { settingsDir });
+  await app.register(settingsRoutes, { settingsDir });
   await app.register(promptConfigRoutes, { settingsDir });
   await app.ready();
   return app;

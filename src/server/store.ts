@@ -1,6 +1,10 @@
 export * from "./playthroughLock";
 export * from "./stores/shared";
 export * from "./stores/presets";
+export {
+  resolveEffectivePromptConfig,
+  resolvePresetForGeneration,
+} from "./promptConfigStore";
 export * from "./stores/personas";
 export * from "./stores/characters";
 export * from "./stores/lorebooks";

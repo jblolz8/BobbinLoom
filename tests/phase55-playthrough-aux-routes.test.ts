@@ -78,7 +78,6 @@ function makeStubProvider(overrides: Partial<TurnProvider> = {}): TurnProvider {
     generateScenarioSeed: mock.generateScenarioSeed.bind(mock),
     summarizeChapter: mock.summarizeChapter.bind(mock),
     compactStorySoFar: mock.compactStorySoFar.bind(mock),
-    embedTexts: mock.embedTexts.bind(mock),
     generateCharacterSheet: mock.generateCharacterSheet.bind(mock),
     refineCharacterSheet: mock.refineCharacterSheet.bind(mock),
     reformatCharacterSheet: mock.reformatCharacterSheet.bind(mock),
@@ -658,7 +657,7 @@ describe("Playthrough auxiliary routes", () => {
     expect(capturedContext).toContain("Flags: Map Unlocked");
   });
 
-  it("POST /characters/generate + /flesh-out/draft -> /flesh-out -> same-turn & post-turn /revert-to-simple + legacy /flesh-out-character", async () => {
+  it("POST /characters/generate + /flesh-out/draft -> /flesh-out -> same-turn & post-turn /revert-to-simple", async () => {
     const h = createHarness();
     const pt = createBlankPlaythroughRecord(h.dataDir, "Cast Lifecycle");
     pt.turn = 3;
@@ -838,17 +837,17 @@ describe("Playthrough auxiliary routes", () => {
       { slot: "Top", name: "Soiled Coat" },
     ]);
 
-    // 7) Legacy /flesh-out-character alias -> advance turn -> post-turn /revert-to-simple 400
-    const legacyFleshRes = await h.app.inject({
+    // 7) Re-flesh-out via canonical route -> advance turn -> post-turn /revert-to-simple 400
+    const secondFleshRes = await h.app.inject({
       method: "POST",
-      url: `/api/playthroughs/${pt.id}/flesh-out-character`,
-      payload: { characterId: simpleId },
+      url: `/api/playthroughs/${pt.id}/characters/${simpleId}/flesh-out`,
+      payload: {},
     });
-    expect(legacyFleshRes.statusCode).toBe(200);
+    expect(secondFleshRes.statusCode).toBe(200);
     expect(generateCharacterSheetSpy).toHaveBeenCalledTimes(2);
-    const legacyState = legacyFleshRes.json() as Playthrough;
+    const secondState = secondFleshRes.json() as Playthrough;
     expect(
-      legacyState.characters.find((c) => c.id === simpleId)?.templateId,
+      secondState.characters.find((c) => c.id === simpleId)?.templateId,
     ).toBeTruthy();
 
     const nextTurnState = getPlaythroughRecord(h.dataDir, pt.id)!;
@@ -904,11 +903,6 @@ describe("Playthrough auxiliary routes", () => {
         method: "POST",
         url: `/api/playthroughs/${pt.id}/characters/${charId}/flesh-out/draft`,
         payload: { recentCount: 999, scope: "galaxy" },
-      },
-      {
-        method: "POST",
-        url: `/api/playthroughs/${pt.id}/flesh-out-character`,
-        payload: { characterId: charId, recentCount: 999 },
       },
       {
         method: "POST",

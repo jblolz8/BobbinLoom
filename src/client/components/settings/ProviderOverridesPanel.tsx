@@ -15,18 +15,14 @@ import {
   type SimpleSelectOption,
 } from "../base";
 import {
-  getBrainstormSettings,
   listProviderConnections,
-  setBrainstormSettings,
-  setChapterTextProvider,
-  setCharacterTextProvider,
   setEmbeddingTextProvider,
-  setGenerationTextProvider,
-  setTagTextProvider,
+  setTaskProviderOverrides,
   updateProviderConnection,
   type ProviderConnection,
   type ProviderRegistry,
 } from "../../api";
+import type { AiTaskKey } from "../../../schemas/settingsDefaults";
 
 type OverrideFieldRowProps = {
   icon: IconName;
@@ -85,7 +81,6 @@ export function ProviderOverridesPanel({
   active = true,
 }: ProviderOverridesPanelProps) {
   const [registry, setRegistry] = useState<ProviderRegistry | null>(null);
-  const [brainstormProviderId, setBrainstormProviderId] = useState<string>("");
   const [embeddingModelDraft, setEmbeddingModelDraft] = useState<string>("");
   const [savingEmbeddingModel, setSavingEmbeddingModel] = useState(false);
   const [status, setStatus] = useState<{
@@ -106,13 +101,6 @@ export function ProviderOverridesPanel({
           text: err instanceof Error ? err.message : String(err),
         }),
       );
-    getBrainstormSettings()
-      .then((settings) => {
-        setBrainstormProviderId(settings.textProviderId ?? "");
-      })
-      .catch(() => {
-        /* Defaults apply when settings cannot be read. */
-      });
   }, [active]);
 
   const textConnections = useMemo(
@@ -222,11 +210,32 @@ export function ProviderOverridesPanel({
     );
   }
 
-  const genProviderId = registry?.generationTextProviderId ?? "";
-  const chapterProviderId = registry?.chapterTextProviderId ?? "";
-  const charProviderId = registry?.characterTextProviderId ?? "";
-  const tagProviderId = registry?.tagTextProviderId ?? "";
+  const genProviderId =
+    registry?.taskProviders?.generation ??
+    registry?.generationTextProviderId ??
+    "";
+  const chapterProviderId =
+    registry?.taskProviders?.chapter ?? registry?.chapterTextProviderId ?? "";
+  const charProviderId =
+    registry?.taskProviders?.character ??
+    registry?.characterTextProviderId ??
+    "";
+  const brainstormProviderId = registry?.taskProviders?.brainstorm ?? "";
+  const convertProviderId = registry?.taskProviders?.characterConvert ?? "";
+  const tagProviderId =
+    registry?.taskProviders?.tag ?? registry?.tagTextProviderId ?? "";
   const embeddingProviderId = registry?.embeddingTextProviderId ?? "";
+
+  function handleTaskOverrideChange(task: AiTaskKey, val: string) {
+    void setTaskProviderOverrides({ [task]: val || null })
+      .then(setRegistry)
+      .catch((err) =>
+        setStatus({
+          kind: "err",
+          text: err instanceof Error ? err.message : String(err),
+        }),
+      );
+  }
   const selectedEmbeddingConn = useMemo(
     () => textConnections.find((c) => c.id === embeddingProviderId) ?? null,
     [textConnections, embeddingProviderId],
@@ -312,17 +321,9 @@ export function ProviderOverridesPanel({
                     genProviderId,
                     isTextOverrideMissing(genProviderId),
                   )}
-                  onChange={(val) => {
-                    void setGenerationTextProvider(val || null)
-                      .then(setRegistry)
-                      .catch((err) =>
-                        setStatus({
-                          kind: "err",
-                          text:
-                            err instanceof Error ? err.message : String(err),
-                        }),
-                      );
-                  }}
+                  onChange={(val) =>
+                    handleTaskOverrideChange("generation", val)
+                  }
                 />
 
                 <OverrideFieldRow
@@ -335,17 +336,7 @@ export function ProviderOverridesPanel({
                     chapterProviderId,
                     isTextOverrideMissing(chapterProviderId),
                   )}
-                  onChange={(val) => {
-                    void setChapterTextProvider(val || null)
-                      .then(setRegistry)
-                      .catch((err) =>
-                        setStatus({
-                          kind: "err",
-                          text:
-                            err instanceof Error ? err.message : String(err),
-                        }),
-                      );
-                  }}
+                  onChange={(val) => handleTaskOverrideChange("chapter", val)}
                 />
 
                 <OverrideFieldRow
@@ -358,17 +349,7 @@ export function ProviderOverridesPanel({
                     charProviderId,
                     isTextOverrideMissing(charProviderId),
                   )}
-                  onChange={(val) => {
-                    void setCharacterTextProvider(val || null)
-                      .then(setRegistry)
-                      .catch((err) =>
-                        setStatus({
-                          kind: "err",
-                          text:
-                            err instanceof Error ? err.message : String(err),
-                        }),
-                      );
-                  }}
+                  onChange={(val) => handleTaskOverrideChange("character", val)}
                 />
 
                 <OverrideFieldRow
@@ -381,20 +362,24 @@ export function ProviderOverridesPanel({
                     brainstormProviderId,
                     isTextOverrideMissing(brainstormProviderId),
                   )}
-                  onChange={(val) => {
-                    const prev = brainstormProviderId;
-                    setBrainstormProviderId(val);
-                    void setBrainstormSettings({
-                      textProviderId: val || null,
-                    }).catch((err) => {
-                      setBrainstormProviderId(prev);
-                      setStatus({
-                        kind: "err",
-                        text:
-                          err instanceof Error ? err.message : String(err),
-                      });
-                    });
-                  }}
+                  onChange={(val) =>
+                    handleTaskOverrideChange("brainstorm", val)
+                  }
+                />
+
+                <OverrideFieldRow
+                  icon="RefreshCw"
+                  label="Character Card Conversion"
+                  value={convertProviderId}
+                  options={textOptionsFor(convertProviderId)}
+                  ariaLabel="Character Card Conversion Provider"
+                  badges={renderOverrideStatusBadge(
+                    convertProviderId,
+                    isTextOverrideMissing(convertProviderId),
+                  )}
+                  onChange={(val) =>
+                    handleTaskOverrideChange("characterConvert", val)
+                  }
                 />
 
                 <OverrideFieldRow
@@ -407,17 +392,7 @@ export function ProviderOverridesPanel({
                     tagProviderId,
                     isTextOverrideMissing(tagProviderId),
                   )}
-                  onChange={(val) => {
-                    void setTagTextProvider(val || null)
-                      .then(setRegistry)
-                      .catch((err) =>
-                        setStatus({
-                          kind: "err",
-                          text:
-                            err instanceof Error ? err.message : String(err),
-                        }),
-                      );
-                  }}
+                  onChange={(val) => handleTaskOverrideChange("tag", val)}
                 />
 
                 <Card variant="panel" padding="xs">

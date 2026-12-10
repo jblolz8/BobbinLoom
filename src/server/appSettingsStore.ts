@@ -2,46 +2,10 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteJson, quarantineFile, readJsonFile } from "./persistence";
 import { AppSettingsSchema, ViewPreferencesSchema } from "../schemas";
-import type {
-  AppSettings,
-  AvatarShape,
-  ChapterOpeningMode,
-  CoverAspect,
-  CustomThemeColors,
-  PromptConfig,
-  RegexScript,
-  TagTaxonomyConfig,
-  ThemeMode,
-  ViewPreferences,
-} from "../schemas";
+import { DEFAULT_APP_SETTINGS } from "../schemas/settingsDefaults";
+import type { AppSettings, ViewPreferences } from "../schemas";
 
-/**
- * Shipped product defaults — the single source of truth for a fresh install
- * (Bobbin Classic Dark theme, the Default preset, rounded avatars). This is
- * never written by the app; the committed data/settings.json is a matching
- * reference template only.
- */
-export const DEFAULT_APP_SETTINGS: AppSettings = {
-  schemaVersion: 1,
-  activePresetId: "default",
-  avatarShape: "rounded",
-  coverAspect: "landscape",
-  workspaceWidthPercent: 80,
-  themeMode: "dark",
-  themePreset: "default-dark",
-  customThemeColors: {},
-  adaptDisplayHtmlLightMode: true,
-  // Every close starts here; the player's last choice replaces it once they make one.
-  chapterOpeningMode: "continuation",
-  // Brainstorming starts without the CCv2 original in context; the reader opts in.
-  brainstormIncludeOriginalCard: false,
-  // …and a section the format does not list is a normal thing for a character to need.
-  brainstormAllowNewSections: true,
-  // A horizontal swipe moves between the panels; the tab bar is always there. The switch in
-  // Settings → Interface & Appearance is how a reader who keeps catching it while scrolling turns it
-  // off.
-  paneSwipeEnabled: true,
-};
+export { DEFAULT_APP_SETTINGS };
 
 /**
  * Runtime overrides file (gitignored). Holds only what the user has actually
@@ -95,24 +59,12 @@ export function loadAppSettings(dataDir: string): AppSettings {
   return merged;
 }
 
-/**
- * Merge a PARTIAL preferences patch into what is stored, group by group and leaf by leaf.
- *
- * `saveAppSettings` merges at the top level only, so handing it a `viewPreferences` object would
- * replace the whole thing — and a PUT that carries one leaf would silently drop every other
- * preference the reader has. This is the one place that nesting is flattened, and it is explicit
- * rather than a generic deep-merge so the shape stays readable.
- *
- * A group the reader has never chosen stays ABSENT rather than becoming an empty object: absent is
- * what the one-shot adoption reads as "not migrated yet".
- */
-export function saveViewPreferences(
-  dataDir: string,
+/** Pure group-by-group merge for partial `viewPreferences` patches. */
+export function mergeViewPreferences(
+  stored: ViewPreferences | undefined,
   patch: ViewPreferences,
-): AppSettings {
-  const current = loadAppSettings(dataDir);
-  const stored = current.viewPreferences ?? {};
-
+): ViewPreferences {
+  const base = stored ?? {};
   // One level deep, keyed by the SCHEMA's own groups: this list used to be spelled out by hand, and a
   // group added to the schema was then silently dropped on the way to disk (the page-size group was).
   const merged: Record<string, unknown> = {};
@@ -120,7 +72,7 @@ export function saveViewPreferences(
     ViewPreferencesSchema.shape,
   ) as (keyof ViewPreferences)[]) {
     const patchValue = patch[key];
-    const storedValue = stored[key];
+    const storedValue = base[key];
     // A group the patch does not mention is carried forward untouched — a write for one group must never
     // be the reason another one disappears.
     const next =
@@ -131,10 +83,49 @@ export function saveViewPreferences(
           : Object.assign({}, storedValue, patchValue);
     if (next !== undefined) merged[key] = next;
   }
+  return merged as ViewPreferences;
+}
 
-  return saveAppSettings(dataDir, {
-    viewPreferences: merged as ViewPreferences,
-  });
+/**
+ * Single-pass atomic settings patch (1 read + 1 atomic write): merges top-level
+ * fields and optional partial `viewPreferences` together without clobbering
+ * sibling view-preference groups.
+ */
+export function patchAppSettings(
+  dataDir: string,
+  input: {
+    topLevel?: Partial<
+      Omit<AppSettings, "schemaVersion" | "updatedAt" | "viewPreferences">
+    >;
+    viewPreferences?: ViewPreferences;
+  },
+): AppSettings {
+  mkdirSync(dataDir, { recursive: true });
+  const current = loadAppSettings(dataDir);
+  const nextViewPreferences =
+    input.viewPreferences !== undefined
+      ? mergeViewPreferences(current.viewPreferences, input.viewPreferences)
+      : current.viewPreferences;
+  const next: AppSettings = {
+    ...current,
+    ...(input.topLevel ?? {}),
+    ...(nextViewPreferences !== undefined
+      ? { viewPreferences: nextViewPreferences }
+      : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  atomicWriteJson(userSettingsPath(dataDir), next);
+  return next;
+}
+
+/**
+ * Merge a PARTIAL preferences patch into what is stored, group by group and leaf by leaf.
+ */
+export function saveViewPreferences(
+  dataDir: string,
+  patch: ViewPreferences,
+): AppSettings {
+  return patchAppSettings(dataDir, { viewPreferences: patch });
 }
 
 export function saveAppSettings(

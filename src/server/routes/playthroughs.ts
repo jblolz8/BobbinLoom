@@ -28,11 +28,11 @@ import {
   mutatePlaythroughAsync,
   renamePlaythroughRecord,
   resolveCast,
-  resolvePresetForGeneration,
   setPlaythroughCoverRecord,
   setPlaythroughTagsRecord,
   updatePlaythroughRecord,
   withPlaythroughLock,
+  writePlaythroughDraftAsync,
 } from "../store";
 import { inventoryAction } from "../midStoryActions";
 import {
@@ -57,7 +57,10 @@ import {
 } from "../turnActions";
 import { imageFilePath, sweepOrphansInDataDir } from "../imageStore";
 import { resolvePlaythroughCover } from "../coverResolver";
-import { loadPromptConfig } from "../promptConfigStore";
+import {
+  loadPromptConfig,
+  resolveEffectivePromptConfig,
+} from "../promptConfigStore";
 import {
   publishGenerationProgress,
   readGenerationProgress,
@@ -86,7 +89,7 @@ const CreatePlaythroughBody = z.object({
   blank: z.boolean().optional(),
   lorebookIds: z.array(z.string()).optional(),
   setting: z.string().optional(),
-  presetId: z.string().optional(),
+  presetId: z.string().nullable().optional(),
 });
 
 const RenameBody = z.object({ name: z.string().min(1) });
@@ -123,7 +126,7 @@ const GenerateBody = z.object({
   generateOpeningChoices: z.boolean().optional(),
   openingMode: z.enum(["quick", "fleshedOut"]).default("fleshedOut"),
   lorebookIds: z.array(z.string()).optional(),
-  presetId: z.string().optional(),
+  presetId: z.string().nullable().optional(),
   allowAdditionalCharacters: z.boolean().optional(),
   sessionId: z.string().optional(),
 });
@@ -543,15 +546,10 @@ export const playthroughRoutes: FastifyPluginAsync<
       "draft payload",
     );
     if (!body) return;
-    const draftUpdatedAt = await mutatePlaythroughAsync(
+    const draftUpdatedAt = await writePlaythroughDraftAsync(
       dataDir,
       params.id,
-      (playthrough) => {
-        if (!playthrough) return { result: null };
-        playthrough.draft = body.content;
-        playthrough.draftUpdatedAt = new Date().toISOString();
-        return { state: playthrough, result: playthrough.draftUpdatedAt };
-      },
+      body.content,
     );
     if (!draftUpdatedAt)
       return reply.code(404).send({ error: "Playthrough not found" });
@@ -592,10 +590,20 @@ export const playthroughRoutes: FastifyPluginAsync<
   });
 
   app.post("/api/playthroughs/generate", async (request, reply) => {
-    const body = GenerateBody.parse(request.body ?? {});
-    const preset = resolvePresetForGeneration(body.presetId, settingsDir);
-    if (body.presetId && !preset)
+    const body = parseRouteBody(
+      GenerateBody,
+      request.body ?? {},
+      reply,
+      "playthrough generation",
+    );
+    if (!body) return;
+    const resolvedPrompt = resolveEffectivePromptConfig(
+      settingsDir,
+      body.presetId,
+    );
+    if (body.presetId && !resolvedPrompt)
       return reply.code(404).send({ error: "Preset not found" });
+    const promptConfig = resolvedPrompt?.promptConfig;
     const allowAdditionalCharacters = body.allowAdditionalCharacters ?? true;
     const openingChoices = body.generateOpeningChoices ?? false;
     const selectedPersona = body.personaId
@@ -637,7 +645,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         preferences,
         body.lorebookIds,
         controller.signal,
-        preset?.characterFormat,
+        promptConfig?.characterFormat,
         lorebooksDir ? (id) => getLorebook(id, lorebooksDir) : undefined,
       );
       if (controller.signal.aborted) return;
@@ -711,9 +719,9 @@ export const playthroughRoutes: FastifyPluginAsync<
               },
               context,
               controller.signal,
-              preset?.characterFormat,
+              promptConfig?.characterFormat,
             );
-            content = ensureAllSections(content, preset?.characterFormat);
+            content = ensureAllSections(content, promptConfig?.characterFormat);
             const memorySummary = seedMemorySummary(char.name, content);
 
             // applyStatePatch is pure, so we reassign full state (keeps next.characterTemplates!)
@@ -726,7 +734,7 @@ export const playthroughRoutes: FastifyPluginAsync<
                   memorySummary,
                 },
               },
-              preset?.characterFormat,
+              promptConfig?.characterFormat,
             ).state;
             const startingChar = fleshed.characters.find(
               (c) => c.id === char.id,
@@ -760,7 +768,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
         },
-        loadPromptConfig(settingsDir).promptConfig,
+        promptConfig ?? loadPromptConfig(settingsDir).promptConfig,
       );
 
       if (controller.signal.aborted) return;
@@ -1050,45 +1058,6 @@ export const playthroughRoutes: FastifyPluginAsync<
       const result = await withPlaythroughLock(dataDir, id, () =>
         revertToSimpleCharacterAction(dataDir, id, characterId, imagesDir),
       );
-      if (!result.ok)
-        return reply.code(result.status).send({ error: result.error });
-      return result.state;
-    },
-  );
-
-  app.post(
-    "/api/playthroughs/:id/flesh-out-character",
-    async (request, reply) => {
-      const { id } = z.object({ id: z.string() }).parse(request.params);
-      const body = parseRouteBody(
-        z.object({
-          characterId: z.string(),
-          content: z.string().optional(),
-          scope: CharacterContextScopeSchema.optional(),
-          recentCount: z.number().int().min(1).max(50).optional(),
-        }),
-        request.body ?? {},
-        reply,
-        "flesh-out-character payload",
-      );
-      if (!body) return;
-
-      const controller = abortOnClientDisconnect(reply);
-      const result = await fleshOutCharacterAction(
-        dataDir,
-        id,
-        body.characterId,
-        manager.getProvider(manager.characterTextProviderId() ?? undefined),
-        body.content,
-        manager.getMaxTokens(manager.characterTextProviderId() ?? undefined),
-        controller.signal,
-        loadPromptConfig(settingsDir).promptConfig,
-        {
-          scope: body.scope,
-          recentCount: body.recentCount,
-        },
-      );
-      if (controller.signal.aborted) return;
       if (!result.ok)
         return reply.code(result.status).send({ error: result.error });
       return result.state;

@@ -1,6 +1,11 @@
+import { join } from "node:path";
 import { loadAppSettings, saveAppSettings } from "./appSettingsStore";
 import { loadPresets } from "./stores/presets";
-import type { PromptConfig } from "../schemas";
+import type {
+  CharacterFormat,
+  PromptConfig,
+  PromptModuleSet,
+} from "../schemas";
 
 /**
  * The single global prompt configuration every playthrough reads at generation
@@ -103,4 +108,75 @@ export function persistPromptConfig(
 ): PromptConfigState {
   saveAppSettings(dataDir, { activePresetId, promptConfig });
   return { activePresetId, promptConfig };
+}
+
+export interface ResolvedEffectivePromptConfig {
+  id: string;
+  name: string;
+  promptConfig: PromptConfig;
+}
+
+/**
+ * Resolve the full `PromptConfig` (preserving `modules`, `characterFormat`,
+ * `imageGeneration`, `squashSystemMessages`, `assistantPrefill`, and
+ * `regexScripts`) according to ADR-0003:
+ * - When `presetId` is absent or `null` (unpinned), return the live global
+ *   **Working Prompt Config** (falling back to the active/default saved preset
+ *   without mutating disk if not yet seeded).
+ * - When `presetId` is pinned to a named preset, return the saved preset's full
+ *   `PromptConfig`, or `null` if no preset matches `presetId`.
+ */
+export function resolveEffectivePromptConfig(
+  settingsDir: string = join(process.cwd(), "data"),
+  presetId?: string | null,
+): ResolvedEffectivePromptConfig | null {
+  const presets = loadPresets(settingsDir);
+  if (presetId) {
+    const found = presets.find((p) => p.id === presetId);
+    if (!found) return null;
+    return {
+      id: found.id,
+      name: found.name,
+      promptConfig: promptConfigFromPreset(found),
+    };
+  }
+  const settings = loadAppSettings(settingsDir);
+  const activePresetId = settings.activePresetId ?? "default";
+  const named =
+    presets.find((p) => p.id === activePresetId) ??
+    presets.find((p) => p.id === "default");
+  const promptConfig: PromptConfig = settings.promptConfig
+    ? promptConfigFromPreset(settings.promptConfig)
+    : named
+      ? promptConfigFromPreset(named)
+      : { modules: { turn: [] } };
+  return {
+    id: activePresetId,
+    name: named?.name ?? "Default",
+    promptConfig,
+  };
+}
+
+/** Back-compatible wrapper over `resolveEffectivePromptConfig` preserving the
+ *  flattened `{ id, name, modules, characterFormat }` projection alongside the
+ *  full `promptConfig`. */
+export function resolvePresetForGeneration(
+  presetId: string | undefined,
+  settingsDir?: string,
+): {
+  id: string;
+  name: string;
+  modules: PromptModuleSet;
+  characterFormat?: CharacterFormat;
+  promptConfig: PromptConfig;
+} | null {
+  const resolved = resolveEffectivePromptConfig(settingsDir, presetId);
+  if (!resolved) return null;
+  return {
+    id: resolved.id,
+    name: resolved.name,
+    modules: resolved.promptConfig.modules,
+    characterFormat: resolved.promptConfig.characterFormat,
+    promptConfig: resolved.promptConfig,
+  };
 }

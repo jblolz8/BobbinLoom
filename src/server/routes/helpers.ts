@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { z } from "zod";
 import {
   loadAppSettings,
+  patchAppSettings,
   saveAppSettings,
   saveViewPreferences,
 } from "../appSettingsStore";
@@ -18,6 +19,7 @@ import {
 export {
   loadAppSettings,
   loadPresets,
+  patchAppSettings,
   presetsPath,
   saveAppSettings,
   savePresets,

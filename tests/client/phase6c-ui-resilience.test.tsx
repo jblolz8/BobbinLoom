@@ -28,7 +28,6 @@ import {
   updateTagTaxonomy,
   updateViewPreferences,
 } from "../../src/client/api/settings";
-import { resetAdoptionCache } from "../../src/client/api/settingsAdoption";
 import { ErrorBoundary } from "../../src/client/components/common/ErrorBoundary/ErrorBoundary";
 import { ChatSettingsPanel } from "../../src/client/components/settings/ChatSettingsPanel";
 import {
@@ -202,7 +201,7 @@ function buildSeededLibraryPatch(
     patch.sortDir = sortDirs[Math.floor(nextRand() * sortDirs.length)];
   }
   if (nextRand() < 0.4) {
-    patch.search = `query-${Math.floor(nextRand() * 10)}`;
+    patch.characterShowFullTitle = nextRand() < 0.5;
   }
   if (nextRand() < 0.35) {
     patch.collapsedCategories = [`cat-${Math.floor(nextRand() * 4)}`];
@@ -237,7 +236,6 @@ function buildSeededStoragePatch(
 afterEach(() => {
   cleanup();
   resetPreferencesStore();
-  resetAdoptionCache();
   localStorage.clear();
   resetDocumentElementState();
   vi.restoreAllMocks();
@@ -592,8 +590,7 @@ describe("Phase 6C UI resilience", () => {
 
   it("ChatSettingsPanel_ZeroPropStoreBindingDomFontSyncHydrationAndPropOverrides", async () => {
     resetPreferencesStore();
-    resetAdoptionCache();
-    localStorage.clear();
+      localStorage.clear();
     resetDocumentElementState();
 
     const fetchCalls: Array<{
@@ -731,8 +728,7 @@ describe("Phase 6C UI resilience", () => {
       await act(async () => {});
       fetchSpy.mockRestore();
       resetPreferencesStore();
-      resetAdoptionCache();
-      localStorage.clear();
+          localStorage.clear();
       resetDocumentElementState();
     }
   });
@@ -970,8 +966,7 @@ describe("Phase 6C UI resilience", () => {
       }
       fetchSpy.mockRestore();
       resetPreferencesStore();
-      resetAdoptionCache();
-      resetDocumentElementState();
+          resetDocumentElementState();
     }
   });
 });

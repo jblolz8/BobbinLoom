@@ -43,7 +43,7 @@ import {
 } from "../src/server/store";
 import {
   executeTurn,
-  mergeConcurrentCharacterPortraits,
+  mergeConcurrentPlaythroughEdits,
   retryAssistantTurn,
 } from "../src/server/turnActions";
 
@@ -247,7 +247,8 @@ describe("phase4b concurrency, context pruning & snapshot lifecycle", () => {
       turnRes.state.memoryLayers?.compressed.some((e) => e.id === "ev-pin-live"),
     ).toBe(true);
 
-    mergeConcurrentCharacterPortraits(dir, turnRes.state, baseline);
+    const onDisk = getPlaythroughRecord(dir, turnRes.state.id);
+    if (onDisk) mergeConcurrentPlaythroughEdits(onDisk, turnRes.state, baseline);
     updatePlaythroughRecord(dir, turnRes.state);
 
     const persisted = getPlaythroughRecord(dir, pt.id)!;
@@ -546,8 +547,10 @@ describe("phase4b concurrency, context pruning & snapshot lifecycle", () => {
 
     const restoredEdited = findMemoryEventById(pt, "ev-edited");
     expect(restoredEdited?.summary).toBe("Original text");
-    expect(restoredEdited?.embedding).toEqual([0.1, 0.9]);
-    expect(restoredEdited?.embeddingModel).toBe("embed-v1");
+    // ADR-0002: snapshots strip derived embeddings, and liveEmbeddingsById skips
+    // mismatched summaries so the edited embedding never leaks onto reverted text.
+    expect(restoredEdited?.embedding).toBeUndefined();
+    expect(restoredEdited?.embeddingModel).toBeUndefined();
 
     expect(pt.scenarioDescription).toBe("Live scenario context");
     expect(pt.authorNote).toEqual({

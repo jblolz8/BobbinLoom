@@ -1,0 +1,10 @@
+# ADR-0003: Server-Owned Settings, Unified `taskProviders`, Prompt Precedence & Frozen `TurnProvider`
+
+**Status:** Accepted
+
+To stop Phase 9–10 features from bolting onto splintered settings, prompt, and provider seams:
+
+1. **Server-Owned Settings & Shared `zod`-Free Defaults:** Durable user preferences live exclusively server-side in `data/user-settings.json` (ensuring consistency across desktop, LAN, and Termux browsers), served resolved via `GET/PATCH /api/settings` using a single Layer-0 `zod`-free `src/schemas/settingsDefaults.ts` module so the browser bundle remains free of runtime `zod`. Purely transient per-tab inputs (active search-box strings and open modal tab) stay in local React state rather than persisting to disk.
+2. **Unified `taskProviders` Routing Table:** All *"override or follow active text connection"* workflow pointers (`generation`, `chapter`, `character`, `tag`, `brainstorm`, `characterConvert`) live in one `taskProviders` map resolved via `ProviderManager.resolveTaskProvider(task, explicitOverrideId?)` (ready for Phase 10's per-playthrough `textProviderId`). `embeddingTextProviderId` remains separate because `null` explicitly means **Disabled — Keyword Only**, and per-image-connection `promptProviderId` remains per connection because different image dialects require distinct prompt writers.
+3. **Working Prompt Config vs. Pinned Preset Precedence:** Unpinned playthroughs (`presetId == null`) read the live global **Working Prompt Config** (allowing hot-tweaking before saving). Pinned playthroughs (`presetId !== null`, Phase 10) strictly read the saved named **Prompt Preset** so global scratchpad experiments never leak into pinned stories.
+4. **Frozen `TurnProvider` Interface:** `TurnProvider` is frozen to core turn execution (and existing legacy methods until cleaned up); `embedTexts` belongs strictly on `EmbeddingProvider`. All new single-call AI tasks (including Phase 9 `impersonate`) must be authored as standalone functions over `ResolvedProviderConfig` + `structuredCompletion.ts` (matching `src/server/provider/imagePrompt.ts`), never added to `TurnProvider`.

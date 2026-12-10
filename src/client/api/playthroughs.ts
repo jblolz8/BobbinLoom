@@ -647,11 +647,6 @@ export function revertCharacterToSimple(
   );
 }
 
-/** @deprecated Use fleshOutCharacter */
-export const promoteNpc = fleshOutCharacter;
-/** @deprecated Use fleshOutCharacterDraft */
-export const promoteNpcDraft = fleshOutCharacterDraft;
-
 export function deletePlaythrough(
   id: string,
   options?: { deleteBranches?: boolean },

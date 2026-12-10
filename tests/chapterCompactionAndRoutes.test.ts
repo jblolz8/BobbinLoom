@@ -104,9 +104,6 @@ function makeStubProvider(
     async compactStorySoFar() {
       return { summary: "Stub compacted story." };
     },
-    async embedTexts() {
-      return [];
-    },
     async generateCharacterSheet() {
       throw new Error("not used");
     },

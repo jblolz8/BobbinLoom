@@ -20,6 +20,7 @@ import {
   repairMemoryEventTurns,
   resolveTimelineLineage,
   restoreSnapshotState,
+  stripSnapshotEmbeddings,
 } from "../../engine/engine";
 import {
   canonicalizePlaythroughTag,
@@ -57,6 +58,8 @@ import {
   copyPlaythroughImages,
   ensureStoreDir,
   legacyFlatPlaythroughPath,
+  PLAYTHROUGH_DRAFT_FILENAME,
+  playthroughDraftPath,
   playthroughFolderPath,
   playthroughPath,
   syncPlaythroughImagesFromLegacyDir,
@@ -153,6 +156,100 @@ export function createPlaythroughFromSeedRecord(
   return playthrough;
 }
 
+type PlaythroughDraftSidecar = {
+  draft: string;
+  draftUpdatedAt: string;
+};
+
+function parseDraftSidecar(raw: unknown): PlaythroughDraftSidecar | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as { draft?: unknown; draftUpdatedAt?: unknown };
+  if (typeof obj.draft !== "string") return null;
+  const draftUpdatedAt =
+    typeof obj.draftUpdatedAt === "string" ? obj.draftUpdatedAt : "";
+  return { draft: obj.draft, draftUpdatedAt };
+}
+
+function readDraftSidecar(
+  dir: string,
+  id: string,
+): PlaythroughDraftSidecar | null {
+  const r = readJsonFile(playthroughDraftPath(dir, id));
+  return r.ok ? parseDraftSidecar(r.data) : null;
+}
+
+async function readDraftSidecarAsync(
+  dir: string,
+  id: string,
+): Promise<PlaythroughDraftSidecar | null> {
+  const r = await readJsonFileAsync(playthroughDraftPath(dir, id));
+  return r.ok ? parseDraftSidecar(r.data) : null;
+}
+
+function isSameDraftSidecar(
+  existing: PlaythroughDraftSidecar | null,
+  draft: string,
+  draftUpdatedAt: string | undefined,
+): boolean {
+  if (!existing) return false;
+  return (
+    existing.draft === draft &&
+    draftUpdatedAt !== undefined &&
+    existing.draftUpdatedAt === draftUpdatedAt
+  );
+}
+
+function shouldReplaceSidecar(
+  existing: PlaythroughDraftSidecar | null,
+  incomingUpdatedAt: string | undefined,
+): boolean {
+  if (!existing) return true;
+  if (!existing.draftUpdatedAt) return true;
+  if (!incomingUpdatedAt) return false;
+  const existingMs = Date.parse(existing.draftUpdatedAt);
+  const incomingMs = Date.parse(incomingUpdatedAt);
+  if (Number.isNaN(existingMs)) return true;
+  if (Number.isNaN(incomingMs)) return false;
+  return incomingMs >= existingMs;
+}
+
+function mergeDraftSidecarIntoPlaythrough(
+  data: Playthrough,
+  sidecar: PlaythroughDraftSidecar | null,
+): void {
+  if (!sidecar) return;
+  if (
+    data.draft === undefined ||
+    shouldReplaceSidecar(
+      {
+        draft: data.draft,
+        draftUpdatedAt: data.draftUpdatedAt ?? "",
+      },
+      sidecar.draftUpdatedAt,
+    )
+  ) {
+    data.draft = sidecar.draft;
+    if (sidecar.draftUpdatedAt) {
+      data.draftUpdatedAt = sidecar.draftUpdatedAt;
+    } else {
+      delete data.draftUpdatedAt;
+    }
+  }
+}
+
+function omitInlineDraft(playthrough: Playthrough): Playthrough {
+  if (
+    playthrough.draft === undefined &&
+    playthrough.draftUpdatedAt === undefined
+  ) {
+    return playthrough;
+  }
+  const copy: Playthrough = { ...playthrough };
+  delete copy.draft;
+  delete copy.draftUpdatedAt;
+  return copy;
+}
+
 function validatePlaythroughForWrite(playthrough: Playthrough): void {
   const parsed = PlaythroughSchema.safeParse(playthrough);
   if (!parsed.success) {
@@ -169,8 +266,28 @@ function writePlaythroughUnlocked(dir: string, playthrough: Playthrough): void {
   validatePlaythroughForWrite(playthrough);
   const folder = playthroughFolderPath(dir, playthrough.id);
   ensureStoreDir(folder);
-  // Write the ORIGINAL in-memory object (not the parsed copy).
-  atomicWriteJson(playthroughPath(dir, playthrough.id), playthrough);
+  // Write `<id>.json` without inline draft fields (ADR-0002).
+  atomicWriteJson(
+    playthroughPath(dir, playthrough.id),
+    omitInlineDraft(playthrough),
+  );
+  if (
+    playthrough.draft !== undefined ||
+    playthrough.draftUpdatedAt !== undefined
+  ) {
+    const existing = readDraftSidecar(dir, playthrough.id);
+    const nextDraft = playthrough.draft ?? "";
+    if (
+      !isSameDraftSidecar(existing, nextDraft, playthrough.draftUpdatedAt) &&
+      shouldReplaceSidecar(existing, playthrough.draftUpdatedAt)
+    ) {
+      atomicWriteJson(playthroughDraftPath(dir, playthrough.id), {
+        draft: nextDraft,
+        draftUpdatedAt:
+          playthrough.draftUpdatedAt ?? new Date().toISOString(),
+      });
+    }
+  }
   const legacyPath = legacyFlatPlaythroughPath(dir, playthrough.id);
   if (existsSync(legacyPath)) {
     try {
@@ -190,7 +307,27 @@ async function writePlaythroughUnlockedAsync(
   validatePlaythroughForWrite(playthrough);
   const folder = playthroughFolderPath(dir, playthrough.id);
   await mkdir(folder, { recursive: true });
-  await atomicWriteJsonAsync(playthroughPath(dir, playthrough.id), playthrough);
+  await atomicWriteJsonAsync(
+    playthroughPath(dir, playthrough.id),
+    omitInlineDraft(playthrough),
+  );
+  if (
+    playthrough.draft !== undefined ||
+    playthrough.draftUpdatedAt !== undefined
+  ) {
+    const existing = await readDraftSidecarAsync(dir, playthrough.id);
+    const nextDraft = playthrough.draft ?? "";
+    if (
+      !isSameDraftSidecar(existing, nextDraft, playthrough.draftUpdatedAt) &&
+      shouldReplaceSidecar(existing, playthrough.draftUpdatedAt)
+    ) {
+      await atomicWriteJsonAsync(playthroughDraftPath(dir, playthrough.id), {
+        draft: nextDraft,
+        draftUpdatedAt:
+          playthrough.draftUpdatedAt ?? new Date().toISOString(),
+      });
+    }
+  }
   const legacyPath = legacyFlatPlaythroughPath(dir, playthrough.id);
   if (existsSync(legacyPath)) {
     try {
@@ -201,6 +338,34 @@ async function writePlaythroughUnlockedAsync(
   }
   syncPlaythroughImagesFromLegacyDir(dir, playthrough);
   invalidatePlaythroughCache();
+}
+
+/**
+ * Isolated hot-path draft writer (`data/playthroughs/<id>/draft.json`).
+ * Acquires the per-playthrough mutex, checks `<id>.json` existence without
+ * parsing or Zod-validating the playthrough or invalidating the shelf cache,
+ * and atomically persists `{ draft, draftUpdatedAt }` (ADR-0002).
+ */
+export async function writePlaythroughDraftAsync(
+  dir: string,
+  id: string,
+  content: string,
+): Promise<string | null> {
+  return withPlaythroughLock(dir, id, async () => {
+    const folderFilePath = playthroughPath(dir, id);
+    const legacyPath = legacyFlatPlaythroughPath(dir, id);
+    if (!existsSync(folderFilePath) && !existsSync(legacyPath)) {
+      return null;
+    }
+    const folder = playthroughFolderPath(dir, id);
+    await mkdir(folder, { recursive: true });
+    const draftUpdatedAt = new Date().toISOString();
+    await atomicWriteJsonAsync(playthroughDraftPath(dir, id), {
+      draft: content,
+      draftUpdatedAt,
+    });
+    return draftUpdatedAt;
+  });
 }
 
 async function readPlaythroughUnlockedAsync(
@@ -237,7 +402,10 @@ async function readPlaythroughUnlockedAsync(
   }
   const data = migrated.data;
   const repaired = repairMemoryEventTurns(data);
-  const needsPersist = repaired || isLegacyFlat;
+  const strippedSnaps = stripSnapshotEmbeddings(data);
+  const sidecar = await readDraftSidecarAsync(dir, id);
+  mergeDraftSidecarIntoPlaythrough(data, sidecar);
+  const needsPersist = repaired || strippedSnaps || isLegacyFlat;
   if (needsPersist && persistRepairs) {
     await writePlaythroughUnlockedAsync(dir, data);
   } else if (!needsPersist) {
@@ -280,7 +448,10 @@ export function getPlaythroughRecord(
   }
   const data = migrated.data;
   const repaired = repairMemoryEventTurns(data);
-  if (repaired || isLegacyFlat) {
+  const strippedSnaps = stripSnapshotEmbeddings(data);
+  const sidecar = readDraftSidecar(dir, id);
+  mergeDraftSidecarIntoPlaythrough(data, sidecar);
+  if (repaired || strippedSnaps || isLegacyFlat) {
     updatePlaythroughRecord(dir, data);
     if (isLegacyFlat && existsSync(legacyPath)) {
       try {
@@ -770,6 +941,8 @@ export function branchPlaythroughRecord(
   const now = new Date().toISOString();
   clone.createdAt = now;
   clone.updatedAt = now;
+  delete clone.draft;
+  delete clone.draftUpdatedAt;
 
   updatePlaythroughRecord(dir, clone);
   copyPlaythroughImages(dir, original.id, clone);
@@ -902,7 +1075,9 @@ function readAllPlaythroughRecords(dir: string): PlaythroughRecordList {
     }
     let jsonFiles: string[] = [];
     try {
-      jsonFiles = readdirSync(folderDir).filter((f) => f.endsWith(".json"));
+      jsonFiles = readdirSync(folderDir).filter(
+        (f) => f.endsWith(".json") && f !== PLAYTHROUGH_DRAFT_FILENAME,
+      );
     } catch {
       continue;
     }

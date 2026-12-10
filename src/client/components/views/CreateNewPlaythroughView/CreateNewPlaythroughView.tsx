@@ -7,7 +7,7 @@ import type {
 import type { Persona, ResolvedSetupPreferences } from "../../../api";
 import {
   SETUP_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
+  getViewPreferences,
   resolveSetupPreferences,
   updateViewPreferences,
 } from "../../../api";
@@ -209,9 +209,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
   };
 
   const [activeTab, setActiveTab] = useState<SetupStepTab>("persona");
-  const [castSearch, setCastSearchState] = useState(
-    SETUP_PREFERENCE_DEFAULTS.castSearch,
-  );
+  const [castSearch, setCastSearch] = useState("");
   const [sortBy, setSortByState] = useState<CharacterSortOption>(
     SETUP_PREFERENCE_DEFAULTS.castSortBy,
   );
@@ -232,11 +230,6 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     void updateViewPreferences({ setup: patch }).catch(() => {
       /* The next read reconciles; a failed write must not break the control. */
     });
-  };
-
-  const setCastSearch = (val: string) => {
-    setCastSearchState(val);
-    writeSetupPreference({ castSearch: val });
   };
 
   const setSortBy = (option: CharacterSortOption) => {
@@ -274,7 +267,6 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
   };
 
   const applySetupPreferences = (prefs: ResolvedSetupPreferences) => {
-    setCastSearchState(prefs.castSearch);
     setSortByState(prefs.castSortBy);
     setSortDirectionState(prefs.castSortDir);
     setViewModeState(prefs.castViewMode);
@@ -284,7 +276,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled || setupTouchedRef.current) return;
       applySetupPreferences(resolveSetupPreferences(preferences));
     })().catch(() => {

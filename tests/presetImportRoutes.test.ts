@@ -4,6 +4,7 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { presetRoutes } from "../src/server/routes/presets";
+import { settingsRoutes } from "../src/server/routes/settings";
 import { DEFAULT_CHARACTER_FORMAT } from "../src/engine/characterFormat";
 import { DEFAULT_IMAGE_GENERATION_SETTINGS } from "../src/engine/imageDefaults";
 
@@ -55,6 +56,7 @@ describe("preset import & global regex routes (isolated temp dirs)", () => {
 
     const app = Fastify();
     await app.register(presetRoutes, { settingsDir });
+    await app.register(settingsRoutes, { settingsDir });
 
     const importRes = await app.inject({
       method: "POST",

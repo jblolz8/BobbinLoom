@@ -59,20 +59,6 @@ vi.mock("../../src/client/api/providers", async (importOriginal) => {
   };
 });
 
-vi.mock("../../src/client/api/settingsAdoption", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("../../src/client/api/settingsAdoption")
-    >();
-  return {
-    ...actual,
-    adoptLocalPreferences: vi.fn(async () => ({
-      preferences: {},
-      changed: false,
-    })),
-  };
-});
-
 vi.mock("../../src/client/api/settings", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../src/client/api/settings")>();
@@ -89,7 +75,7 @@ vi.mock("../../src/client/api/settings", async (importOriginal) => {
 import { listCharacters } from "../../src/client/api/characters";
 import { listLorebooks } from "../../src/client/api/lorebooks";
 import { listProviderConnections } from "../../src/client/api/providers";
-import { adoptLocalPreferences } from "../../src/client/api/settingsAdoption";
+import { getViewPreferences } from "../../src/client/api/settings";
 import {
   ChatPanel,
   type ChatPanelProps,
@@ -201,10 +187,7 @@ beforeEach(() => {
     connections: [],
     warnings: [],
   });
-  vi.mocked(adoptLocalPreferences).mockResolvedValue({
-    preferences: {},
-    changed: false,
-  });
+  vi.mocked(getViewPreferences).mockResolvedValue({});
 });
 
 afterEach(() => {

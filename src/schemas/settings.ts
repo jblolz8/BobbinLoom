@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AI_TASK_KEYS } from "./settingsDefaults";
 import { TEXT_PROVIDER_SOURCE_IDS } from "./textProviderSources";
 import {
   DEFAULT_IMAGE_PROMPT_INSTRUCTION,
@@ -131,19 +132,26 @@ export const ProviderConnectionSchema = z.object({
 });
 export type ProviderConnection = z.infer<typeof ProviderConnectionSchema>;
 
+export const AiTaskKeySchema = z.enum(AI_TASK_KEYS);
+
+export const TaskProvidersSchema = z.object({
+  generation: z.string().nullable().optional(),
+  chapter: z.string().nullable().optional(),
+  character: z.string().nullable().optional(),
+  tag: z.string().nullable().optional(),
+  brainstorm: z.string().nullable().optional(),
+  characterConvert: z.string().nullable().optional(),
+});
+
 export const ProviderRegistryFileSchema = z.object({
   schemaVersion: z.number().int().min(1).default(2),
   activeTextProviderId: z.string().default(""),
   activeImageProviderId: z.string().default(""),
-  /** The text connection that CREATES new playthroughs — the scenario seed and the
-   *  opening turn. Absent or null follows whichever text connection is active, the
-   *  same rule a connection's `promptProviderId` uses. Optional, so a registry
-   *  written before this preference parses untouched. */
+  /** Unified per-task text-provider override map (ADR-0003). `null`/absent follows
+   *  `activeTextProviderId`. Legacy top-level `*TextProviderId` fields below remain
+   *  optional for transparent read-time migration of existing `providers.json` files. */
+  taskProviders: TaskProvidersSchema.optional(),
   generationTextProviderId: z.string().nullable().optional(),
-  /** The text connection that CLOSES chapters — the summary call and the chapter-opening turn.
-   *  Optional and nullable for the same reason as the generation preference above: absent or
-   *  null follows whichever text connection is active, and a registry written before this
-   *  preference exists parses untouched. */
   chapterTextProviderId: z.string().nullable().optional(),
   characterTextProviderId: z.string().nullable().optional(),
   tagTextProviderId: z.string().nullable().optional(),
@@ -423,7 +431,6 @@ export const ViewPreferencesSchema = z.object({
       sidebarViewMode: z.enum(["grouped", "flat"]).optional(),
       /** Category ids whose sidebar groups are collapsed. An array, not a Set: this is JSON. */
       collapsedCategories: z.array(z.string()).optional(),
-      search: z.string().optional(),
       /** The home shelf's cards — a different list from the library's, so its leaves are prefixed
        *  rather than sharing names that would collide with the library's own. */
       playthroughViewMode: z.enum(["grid", "list"]).optional(),
@@ -439,7 +446,6 @@ export const ViewPreferencesSchema = z.object({
       characterShowFullComments: z.boolean().optional(),
       characterShowAllTags: z.boolean().optional(),
       characterConvertImmediately: z.boolean().optional(),
-      characterConvertProviderId: z.string().optional(),
       /** The persona library's layout and sort order. */
       personaViewMode: z.enum(["portrait", "list", "grid"]).optional(),
       personaSortBy: z.enum(["default", "name"]).optional(),
@@ -461,7 +467,6 @@ export const ViewPreferencesSchema = z.object({
   /** The setup wizard's cast picker. */
   setup: z
     .object({
-      castSearch: z.string().optional(),
       castSortBy: z.enum(["name", "createdAt", "updatedAt"]).optional(),
       castSortDir: z.enum(["asc", "desc"]).optional(),
       castViewMode: z.enum(["portrait", "list", "grid"]).optional(),
@@ -500,26 +505,7 @@ export const ViewPreferencesSchema = z.object({
       alwaysAskExportFormat: z.boolean().optional(),
     })
     .optional(),
-  /** The Settings dialog's own memory: which tab was open, and which provider kind it was showing. */
-  ui: z
-    .object({
-      settingsTab: z
-        .enum([
-          "provider",
-          "prompts",
-          "regex",
-          "tags",
-          "chat",
-          "interface",
-          "appearance",
-          "storage",
-        ])
-        .optional(),
-      settingsProviderKind: z.enum(["text", "image", "overrides"]).optional(),
-    })
-    .optional(),
-  /** Chapter id → the stale-summary note's dismissal. UI ephemera that happens to grow; it moves
-   *  only so nothing preference-shaped is left on the device. */
+  /** Chapter id → the stale-summary note's dismissal. */
   staleNoteDismissals: z.record(z.string(), z.string()).optional(),
 });
 export type ViewPreferences = z.infer<typeof ViewPreferencesSchema>;

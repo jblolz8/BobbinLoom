@@ -8,11 +8,11 @@ import type {
 import {
   LIBRARY_PREFERENCE_DEFAULTS,
   STORAGE_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
   deletePersona,
   downloadPersonaExport,
   getPersona,
   getPromptConfig,
+  getViewPreferences,
   importPersonaData,
   listPersonas,
   resolveLibraryPreferences,
@@ -214,8 +214,8 @@ function PersonaLibraryInner({
       .catch(() => {
         /* falls back to DEFAULT_CHARACTER_FORMAT inside GuidedTextArea */
       });
-    adoptLocalPreferences()
-      .then(({ preferences }) => {
+    getViewPreferences()
+      .then((preferences) => {
         if (cancelled) return;
         const resolvedStorage = resolveStoragePreferences(preferences);
         setExportFormat(resolvedStorage.exportFormat);

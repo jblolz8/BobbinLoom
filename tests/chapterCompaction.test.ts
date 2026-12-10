@@ -66,9 +66,6 @@ function makeProvider(
       compactCalls.push(input);
       return { summary: `compacted(${input.chapterTranscriptions.length})` };
     },
-    async embedTexts() {
-      return [];
-    },
     async generateCharacterSheet() {
       throw new Error("not used");
     },

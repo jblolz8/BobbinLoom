@@ -59,9 +59,6 @@ function makeStubProvider(overrides: Partial<TurnProvider> = {}): TurnProvider {
     async compactStorySoFar(): Promise<{ summary: string }> {
       throw new Error("not used in phase55 cast tests");
     },
-    async embedTexts(): Promise<number[][]> {
-      return [];
-    },
     async generateCharacterSheet(): Promise<string> {
       return "[Species]: Human\n\n[Personality]\n- Watchful and steady.";
     },

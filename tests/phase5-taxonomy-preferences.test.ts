@@ -22,15 +22,11 @@ import {
 } from "../src/engine/playthroughTagTaxonomy";
 import {
   LIBRARY_PREFERENCE_DEFAULTS,
+  VIEW_PREFERENCE_DEFAULTS,
   resolveLibraryPreferences,
 } from "../src/client/api/settings";
-import {
-  adoptLocalPreferences,
-  planAdoption,
-  resetAdoptionCache,
-} from "../src/client/api/settingsAdoption";
 import { ViewPreferencesSchema } from "../src/schemas";
-import { presetRoutes } from "../src/server/routes/presets";
+import { settingsRoutes } from "../src/server/routes/settings";
 
 const tempDirs: string[] = [];
 const fastifyApps: Array<ReturnType<typeof Fastify>> = [];
@@ -86,7 +82,6 @@ function createWindowStorageStub() {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  resetAdoptionCache();
   while (fastifyApps.length > 0) {
     const app = fastifyApps.pop()!;
     await app.close();
@@ -593,69 +588,7 @@ describe("phase 5: taxonomy & view preferences", () => {
     }
   });
 
-  it("validates planAdoption output against ViewPreferencesSchema, rejects invalid persona localStorage values, and enforces server-wins truth", () => {
-    // All 10 library keys adopt cleanly and satisfy ViewPreferencesSchema
-    const all10LibraryStorage: Record<string, string> = {
-      bobbinloom_library_view_mode: "grid",
-      bobbinloom_library_sort_by: "updatedAt",
-      bobbinloom_library_sort_dir: "desc",
-      bobbinloom_library_sidebar_view_mode: "flat",
-      bobbinloom_library_collapsed_categories: JSON.stringify([
-        "theme",
-        "meta",
-      ]),
-      bobbinloom_library_search: "dragon",
-      bobbinloom_playthrough_view_mode: "list",
-      bobbinloom_playthrough_sort_by: "turn",
-      bobbinloom_playthrough_sort_dir: "asc",
-      persona_library_view_mode: "portrait",
-    };
-
-    const planAll = planAdoption(
-      {},
-      (key) => all10LibraryStorage[key] ?? null,
-    );
-    expect(planAll.removeKeys).toHaveLength(10);
-    expect(new Set(planAll.removeKeys)).toEqual(
-      new Set(Object.keys(all10LibraryStorage)),
-    );
-    expect(ViewPreferencesSchema.safeParse(planAll.write).success).toBe(true);
-
-    // Invalid persona_library_view_mode values are ignored and not scheduled for removal
-    for (const badValue of ["", "compact", "GRID", " grid", "portrait\0"]) {
-      const badPlan = planAdoption({}, (key) =>
-        key === "persona_library_view_mode" ? badValue : null,
-      );
-      expect(badPlan).toEqual({ write: {}, removeKeys: [] });
-    }
-
-    // Default-matched server still wins and schedules stale local key removal
-    const serverWinsDefault = planAdoption(
-      { library: { personaViewMode: "list" } },
-      (key) => (key === "persona_library_view_mode" ? "portrait" : null),
-    );
-    expect(serverWinsDefault).toEqual({
-      write: {},
-      removeKeys: ["persona_library_view_mode"],
-    });
-
-    // Partial server adopts only missing leaves and schedules all present migrated keys for removal
-    const partialStorage: Record<string, string> = {
-      bobbinloom_library_view_mode: "list",
-      persona_library_view_mode: "portrait",
-    };
-    const partialPlan = planAdoption(
-      { library: { viewMode: "grid" } },
-      (key) => partialStorage[key] ?? null,
-    );
-    expect(partialPlan.write).toEqual({
-      library: { personaViewMode: "portrait" },
-    });
-    expect(new Set(partialPlan.removeKeys)).toEqual(
-      new Set(["bobbinloom_library_view_mode", "persona_library_view_mode"]),
-    );
-
-    // Partial resolveLibraryPreferences preserves chosen leaf while filling defaults
+  it("resolves partial library preferences while preserving defaults", () => {
     const resolved = resolveLibraryPreferences({
       library: { personaSortBy: "name" },
     });
@@ -668,11 +601,11 @@ describe("phase 5: taxonomy & view preferences", () => {
     expect(resolved.personaSortDir).toBe("asc");
   });
 
-  it("presetRoutes merges persona preferences alongside sibling library/chat leaves and rejects invalid personaSortBy with 400", async () => {
+  it("settingsRoutes merges persona preferences alongside sibling library/chat leaves and rejects invalid personaSortBy with 400", async () => {
     const settingsDir = makeTempDir();
     const app = Fastify();
     fastifyApps.push(app);
-    await app.register(presetRoutes, { settingsDir });
+    await app.register(settingsRoutes, { settingsDir });
     await app.ready();
 
     const initialGet = await app.inject({
@@ -680,7 +613,7 @@ describe("phase 5: taxonomy & view preferences", () => {
       url: "/api/settings/preferences",
     });
     expect(initialGet.statusCode).toBe(200);
-    expect(initialGet.json()).toEqual({ preferences: {} });
+    expect(initialGet.json()).toEqual({ preferences: VIEW_PREFERENCE_DEFAULTS });
 
     const firstPut = await app.inject({
       method: "PUT",
@@ -708,7 +641,9 @@ describe("phase 5: taxonomy & view preferences", () => {
     expect(secondPut.statusCode).toBe(200);
 
     const expectedMerged = {
+      ...VIEW_PREFERENCE_DEFAULTS,
       library: {
+        ...VIEW_PREFERENCE_DEFAULTS.library,
         viewMode: "grid",
         playthroughSortBy: "turn",
         personaViewMode: "portrait",
@@ -716,6 +651,7 @@ describe("phase 5: taxonomy & view preferences", () => {
         personaSortDir: "desc",
       },
       chat: {
+        ...VIEW_PREFERENCE_DEFAULTS.chat,
         showDebug: false,
       },
     };
@@ -743,152 +679,5 @@ describe("phase 5: taxonomy & view preferences", () => {
     });
     expect(afterInvalidGet.statusCode).toBe(200);
     expect(afterInvalidGet.json()).toEqual({ preferences: expectedMerged });
-  });
-
-  it("adoptLocalPreferences end-to-end lifecycle with presetRoutes handles failed PUT rollback, concurrent dedup, partial merges, stale key drop, and steady state", async () => {
-    const settingsDir = makeTempDir();
-    const app = Fastify();
-    fastifyApps.push(app);
-    await app.register(presetRoutes, { settingsDir });
-    await app.ready();
-
-    const { storageMap } = createWindowStorageStub();
-
-    let getCount = 0;
-    let putCount = 0;
-    let failNextPut = false;
-
-    vi.stubGlobal(
-      "fetch",
-      async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-              ? input.toString()
-              : input.url;
-        const method = (init?.method ?? "GET").toUpperCase();
-
-        if (url === "/api/settings/preferences") {
-          if (method === "GET") getCount += 1;
-          if (method === "PUT") {
-            putCount += 1;
-            if (failNextPut) {
-              failNextPut = false;
-              return new Response(
-                JSON.stringify({ error: "Simulated 500 failure" }),
-                {
-                  status: 500,
-                  headers: { "content-type": "application/json" },
-                },
-              );
-            }
-          }
-        }
-
-        const res = await app.inject({
-          method: method as "GET" | "PUT" | "POST" | "DELETE",
-          url,
-          headers: init?.headers as Record<string, string> | undefined,
-          payload: typeof init?.body === "string" ? init.body : undefined,
-        });
-        return new Response(res.body, {
-          status: res.statusCode,
-          headers: { "content-type": "application/json" },
-        });
-      },
-    );
-
-    // Step 1: Failed PUT rollback preserves all localStorage keys and clears inFlight
-    storageMap.set("persona_library_view_mode", "grid");
-    storageMap.set("bobbinloom_library_view_mode", "list");
-    storageMap.set("bobbinloom_library_sort_by", "bogus");
-    failNextPut = true;
-
-    await expect(adoptLocalPreferences()).rejects.toThrow(
-      /Simulated 500 failure/,
-    );
-    expect(getCount).toBe(1);
-    expect(putCount).toBe(1);
-    expect(storageMap.get("persona_library_view_mode")).toBe("grid");
-    expect(storageMap.get("bobbinloom_library_view_mode")).toBe("list");
-    expect(storageMap.get("bobbinloom_library_sort_by")).toBe("bogus");
-
-    // Step 2: Concurrent dedup & recovery (single GET + single PUT, invalid key left untouched)
-    getCount = 0;
-    putCount = 0;
-    const [outcomeA, outcomeB] = await Promise.all([
-      adoptLocalPreferences(),
-      adoptLocalPreferences(),
-    ]);
-    expect(getCount).toBe(1);
-    expect(putCount).toBe(1);
-    expect(outcomeA).toEqual(outcomeB);
-    expect(outcomeA.changed).toBe(true);
-    expect(outcomeA.preferences).toEqual({
-      library: {
-        personaViewMode: "grid",
-        viewMode: "list",
-      },
-    });
-    expect(storageMap.has("persona_library_view_mode")).toBe(false);
-    expect(storageMap.has("bobbinloom_library_view_mode")).toBe(false);
-    expect(storageMap.get("bobbinloom_library_sort_by")).toBe("bogus");
-
-    const serverAfterStep2 = await app.inject({
-      method: "GET",
-      url: "/api/settings/preferences",
-    });
-    expect(serverAfterStep2.json()).toEqual({
-      preferences: {
-        library: {
-          personaViewMode: "grid",
-          viewMode: "list",
-        },
-      },
-    });
-
-    // Step 3: Sequential partial merge preserves existing leaves
-    const step3Res = await fetch("/api/settings/preferences", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ library: { personaSortBy: "name" } }),
-    });
-    expect(step3Res.status).toBe(200);
-    expect(await step3Res.json()).toEqual({
-      preferences: {
-        library: {
-          personaViewMode: "grid",
-          viewMode: "list",
-          personaSortBy: "name",
-        },
-      },
-    });
-
-    // Step 4: Second-device stale key drop issues 0 PUT calls and honors server value
-    storageMap.set("persona_library_view_mode", "portrait");
-    getCount = 0;
-    putCount = 0;
-    const staleOutcome = await adoptLocalPreferences();
-    expect(staleOutcome.changed).toBe(true);
-    expect(staleOutcome.preferences.library?.personaViewMode).toBe("grid");
-    expect(storageMap.has("persona_library_view_mode")).toBe(false);
-    expect(getCount).toBe(1);
-    expect(putCount).toBe(0);
-
-    // Step 5: Steady state issues 0 PUT calls and reports changed: false
-    getCount = 0;
-    putCount = 0;
-    const steadyOutcome = await adoptLocalPreferences();
-    expect(steadyOutcome.changed).toBe(false);
-    expect(steadyOutcome.preferences).toEqual({
-      library: {
-        personaViewMode: "grid",
-        viewMode: "list",
-        personaSortBy: "name",
-      },
-    });
-    expect(getCount).toBe(1);
-    expect(putCount).toBe(0);
   });
 });

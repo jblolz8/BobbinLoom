@@ -14,10 +14,6 @@ import {
   updateViewPreferences,
 } from "../src/client/api/settings";
 import {
-  type AdoptionOutcome,
-  resetAdoptionCache,
-} from "../src/client/api/settingsAdoption";
-import {
   type DraftStorageLike,
   draftStorageKey,
   extractRawError,
@@ -205,13 +201,12 @@ function generateSeededAdversarialSearch(rng: () => number): string {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  resetAdoptionCache();
   resetPreferencesStore();
 });
 
 describe("phase6c preferencesStore, playthroughSession drafts/errors, and urlSync", () => {
   it("preferencesStore_HydrationDedupeTouchedKeysTaxonomyFenceAndSelectiveRevisions", async () => {
-    const adoptLocalPreferences = vi.fn<() => Promise<AdoptionOutcome>>();
+    const getViewPreferences = vi.fn<() => Promise<ViewPreferences>>();
     const updateViewPreferencesMock = vi
       .fn<(patch: ViewPreferences) => Promise<ViewPreferences>>()
       .mockResolvedValue({});
@@ -220,39 +215,36 @@ describe("phase6c preferencesStore, playthroughSession drafts/errors, and urlSyn
     const applyMessageFontSize = vi.fn<(size: MessageFontSize) => void>();
 
     const store = createPreferencesStore({
-      adoptLocalPreferences,
+      getViewPreferences,
       updateViewPreferences: updateViewPreferencesMock,
       getTagTaxonomy,
       applyMessageFontSize,
     });
 
-    // Failed adoptLocalPreferences keeps hydrated=false and permits retry
-    adoptLocalPreferences.mockRejectedValueOnce(new Error("offline"));
+    // Failed getViewPreferences keeps hydrated=false and permits retry
+    getViewPreferences.mockRejectedValueOnce(new Error("offline"));
     await store.getState().hydratePreferences();
     expect(store.getState().hydrated).toBe(false);
-    expect(adoptLocalPreferences).toHaveBeenCalledTimes(1);
+    expect(getViewPreferences).toHaveBeenCalledTimes(1);
 
     // Concurrent retry dedupes and preserves mid-flight touched chat keys
-    const hydrateDeferred = createDeferred<AdoptionOutcome>();
-    adoptLocalPreferences.mockReturnValueOnce(hydrateDeferred.promise);
+    const hydrateDeferred = createDeferred<ViewPreferences>();
+    getViewPreferences.mockReturnValueOnce(hydrateDeferred.promise);
     const h1 = store.getState().hydratePreferences();
     const h2 = store.getState().hydratePreferences();
     expect(h1).toBe(h2);
-    expect(adoptLocalPreferences).toHaveBeenCalledTimes(2);
+    expect(getViewPreferences).toHaveBeenCalledTimes(2);
 
     store.getState().setChatPreference("choicesEnabled", false);
     store.getState().setChatPreference("messageFontSize", "lg");
     expect(applyMessageFontSize).toHaveBeenCalledWith("lg");
 
     hydrateDeferred.resolve({
-      preferences: {
-        chat: {
-          choicesEnabled: true,
-          showDebug: false,
-          messageFontSize: "sm",
-        },
+      chat: {
+        choicesEnabled: true,
+        showDebug: false,
+        messageFontSize: "sm",
       },
-      changed: false,
     });
     await h1;
 
@@ -360,15 +352,12 @@ describe("phase6c preferencesStore, playthroughSession drafts/errors, and urlSyn
     expect(store.getState().chat).toEqual(CHAT_PREFERENCE_DEFAULTS);
 
     applyMessageFontSize.mockClear();
-    adoptLocalPreferences.mockResolvedValueOnce({
-      preferences: {
-        chat: {
-          choicesEnabled: true,
-          showDebug: false,
-          messageFontSize: "sm",
-        },
+    getViewPreferences.mockResolvedValueOnce({
+      chat: {
+        choicesEnabled: true,
+        showDebug: false,
+        messageFontSize: "sm",
       },
-      changed: false,
     });
     await store.getState().hydratePreferences();
 
@@ -381,11 +370,11 @@ describe("phase6c preferencesStore, playthroughSession drafts/errors, and urlSyn
 
   it("BUG-074: preferencesStore_MidFlightResetForTests_FencesStaleTaxonomyAndHydrate", async () => {
     const taxDeferred = createDeferred<{ tagTaxonomy: TagTaxonomyConfig }>();
-    const hydrateDeferred = createDeferred<AdoptionOutcome>();
+    const hydrateDeferred = createDeferred<ViewPreferences>();
 
     const store = createPreferencesStore({
       getTagTaxonomy: vi.fn(() => taxDeferred.promise),
-      adoptLocalPreferences: vi.fn(() => hydrateDeferred.promise),
+      getViewPreferences: vi.fn(() => hydrateDeferred.promise),
       updateViewPreferences: vi.fn(async () => ({})),
       applyMessageFontSize: vi.fn(),
     });
@@ -409,10 +398,7 @@ describe("phase6c preferencesStore, playthroughSession drafts/errors, and urlSyn
         tagOverrides: { staleTag: "stale" },
       },
     });
-    hydrateDeferred.resolve({
-      preferences: { chat: { showDebug: false } },
-      changed: false,
-    });
+    hydrateDeferred.resolve({ chat: { showDebug: false } });
 
     await Promise.allSettled([pendingTaxonomy, pendingHydrate]);
     await flushMicrotasks();

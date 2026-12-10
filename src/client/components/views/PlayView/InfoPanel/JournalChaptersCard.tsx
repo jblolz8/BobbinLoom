@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chapter, Playthrough } from "../../../../../schemas";
 import {
-  adoptLocalPreferences,
   closeChapter,
   getPlaythrough,
+  getViewPreferences,
   recompactMetaSummary,
   updateChapter,
   updateMetaSummary,
@@ -97,7 +97,7 @@ export function JournalChaptersCard({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled) return;
       setStaleDismissals((current) => ({
         ...(preferences.staleNoteDismissals ?? {}),

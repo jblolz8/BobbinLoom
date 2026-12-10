@@ -24,7 +24,7 @@ import {
 } from "../../api";
 import {
   PROVIDER_PREFERENCE_DEFAULTS,
-  adoptLocalPreferences,
+  getViewPreferences,
   resolveProviderPreferences,
   updateViewPreferences,
 } from "../../api";
@@ -285,7 +285,7 @@ export function ProviderConnectionsPanel({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const { preferences } = await adoptLocalPreferences();
+      const preferences = await getViewPreferences();
       if (cancelled || providersTouchedRef.current) return;
       const resolved = resolveProviderPreferences(preferences);
       setSortBy(resolved[SORT_LEAVES[kind].by]);

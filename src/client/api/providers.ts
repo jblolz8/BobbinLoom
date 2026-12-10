@@ -11,6 +11,10 @@ import type {
   TextJsonMode,
   TextProviderSource,
 } from "../../schemas";
+import type {
+  AiTaskKey,
+  TaskProviderOverrides,
+} from "../../schemas/settingsDefaults";
 import type { StPresetImportReport } from "../../engine/stPresetImport";
 // Type-only, so it is erased at build time and the client bundle never reaches
 // `src/server` at runtime. The capability shape is PRODUCED there; hand-copying
@@ -111,6 +115,8 @@ export type ProviderConnectionPayload = {
 export type ProviderRegistry = {
   activeTextProviderId: string;
   activeImageProviderId: string;
+  /** Unified per-task text-provider override map (ADR-0003). `null`/absent follows active. */
+  taskProviders?: Partial<Record<AiTaskKey, string | null>>;
   /** The connection new playthroughs are generated with; null = follow the active one. */
   generationTextProviderId?: string | null;
   chapterTextProviderId?: string | null;
@@ -292,49 +298,43 @@ export async function setActiveProviderConnection(
   notifyProvidersUpdated();
   return res;
 }
-/** Remember the text connection new playthroughs are generated with. `null` = follow
- *  whichever connection is active. */
-/** Which text connection closes chapters. `null` follows the active connection. */
+/** Unified per-task text-provider override writer (ADR-0003). */
+export async function setTaskProviderOverrides(
+  patch: TaskProviderOverrides,
+): Promise<ProviderRegistry> {
+  const res = await request<ProviderRegistry>(
+    "/api/settings/providers/task-overrides",
+    {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    },
+  );
+  notifyProvidersUpdated();
+  return res;
+}
+
 export function setChapterTextProvider(
   providerId: string | null,
 ): Promise<ProviderRegistry> {
-  return request<ProviderRegistry>("/api/settings/providers/chapter-provider", {
-    method: "PUT",
-    body: JSON.stringify({ providerId }),
-  });
+  return setTaskProviderOverrides({ chapter: providerId });
 }
 
 export function setGenerationTextProvider(
   providerId: string | null,
 ): Promise<ProviderRegistry> {
-  return request<ProviderRegistry>(
-    "/api/settings/providers/generation-provider",
-    {
-      method: "PUT",
-      body: JSON.stringify({ providerId }),
-    },
-  );
+  return setTaskProviderOverrides({ generation: providerId });
 }
 
 export function setCharacterTextProvider(
   providerId: string | null,
 ): Promise<ProviderRegistry> {
-  return request<ProviderRegistry>(
-    "/api/settings/providers/character-provider",
-    {
-      method: "PUT",
-      body: JSON.stringify({ providerId }),
-    },
-  );
+  return setTaskProviderOverrides({ character: providerId });
 }
 
 export function setTagTextProvider(
   providerId: string | null,
 ): Promise<ProviderRegistry> {
-  return request<ProviderRegistry>("/api/settings/providers/tag-provider", {
-    method: "PUT",
-    body: JSON.stringify({ providerId }),
-  });
+  return setTaskProviderOverrides({ tag: providerId });
 }
 
 export async function setEmbeddingTextProvider(

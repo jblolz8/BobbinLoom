@@ -37,12 +37,12 @@ describe("view preferences storage", () => {
   it("merges a later patch into the group instead of replacing it", () => {
     const dir = tempDir();
     saveViewPreferences(dir, { library: { viewMode: "grid", sortBy: "name" } });
-    saveViewPreferences(dir, { library: { search: "elf" } });
+    saveViewPreferences(dir, { library: { sidebarViewMode: "flat" } });
 
     expect(loadAppSettings(dir).viewPreferences?.library).toEqual({
       viewMode: "grid",
       sortBy: "name",
-      search: "elf",
+      sidebarViewMode: "flat",
     });
   });
 
