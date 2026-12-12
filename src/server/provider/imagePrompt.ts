@@ -337,14 +337,24 @@ export async function generateImagePrompt(
       `Image prompt provider error ${res.status}: ${text.slice(0, 300)}`,
     );
 
-  let envelope: CompletionEnvelope;
+  let rawEnvelope: unknown;
   try {
-    envelope = JSON.parse(text) as CompletionEnvelope;
+    rawEnvelope = JSON.parse(text);
   } catch {
     throw new Error(
       "The text provider returned a non-JSON response while writing the image prompt.",
     );
   }
+  if (
+    !rawEnvelope ||
+    typeof rawEnvelope !== "object" ||
+    Array.isArray(rawEnvelope)
+  ) {
+    throw new Error(
+      "The text provider returned an invalid non-object JSON response while writing the image prompt.",
+    );
+  }
+  const envelope = rawEnvelope as CompletionEnvelope;
 
   const choice = envelope.choices?.[0];
   const message = choice?.message;
@@ -387,24 +397,24 @@ export async function generateImagePrompt(
   // prompt. Use it verbatim; the negative side falls back to the preset prefix.
   if (!rawPrompt.trim()) {
     rawPrompt = content.trim();
-    // A refusal is taken verbatim too — flag it, never block it. The modal is
-    // where the user fixes (or discards) it.
+  }
+
+  // Refusal and shape checks on whatever ended up as the prompt — whether the
+  // model answered in plain prose OR wrapped a refusal inside JSON
+  // (`{"prompt": "I can't help with that."}`). Skipped when a JSON blob is
+  // already standing in for a missing `prompt` field so we never emit two
+  // warnings for one cause.
+  const missingPromptField = Boolean(obj && typeof obj.prompt !== "string");
+  if (!missingPromptField) {
     const refusal = matchedRefusal(rawPrompt);
     if (refusal) {
       warnings.push(
         `The text model looks like it refused — it opened with "${refusal}" instead of describing an image, and that text is now the prompt. Review it before generating, or try another text connection.`,
       );
+    } else {
+      const shape = promptShapeWarning(rawPrompt);
+      if (shape) warnings.push(shape);
     }
-  }
-
-  // Shape check on whatever ended up as the prompt. Skipped in the two cases that
-  // already have their own, more specific warning: a refusal IS prose, and a JSON
-  // blob standing in for a missing `prompt` field is already named as such — two
-  // warnings for one cause is noise in the review modal.
-  const missingPromptField = Boolean(obj && typeof obj.prompt !== "string");
-  if (!matchedRefusal(rawPrompt) && !missingPromptField) {
-    const shape = promptShapeWarning(rawPrompt);
-    if (shape) warnings.push(shape);
   }
 
   const composedPrompt = compose(

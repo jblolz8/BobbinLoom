@@ -46,7 +46,7 @@ import {
 } from "../characterCards/convertCard";
 import { resolveCharacterFormat } from "../../engine/characterFormat";
 import { PNG_SIG } from "../characterCards/pngText";
-import { transcodeToWebp } from "../imageTranscode";
+import { decodeBase64UploadToWebp } from "../imagePipeline";
 import { saveToLibraryAction } from "../stateActions";
 import { addCharacterFromLibraryAction } from "../midStoryActions";
 import {
@@ -94,6 +94,7 @@ const EditCharacterBody = z.object({
 
 export type CharacterRoutesOptions = {
   dataDir?: string;
+  imagesDir?: string;
   charactersDir?: string;
   settingsDir?: string;
   providerManager?: Pick<ProviderManager, "getProvider" | "getTagProvider"> &
@@ -109,6 +110,7 @@ export const characterRoutes: FastifyPluginAsync<
   CharacterRoutesOptions
 > = async (app, options = {}) => {
   const dataDir = options.dataDir ?? defaultDataDir;
+  const imagesDir = options.imagesDir;
   const charactersDir = options.charactersDir;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const providerManager = options.providerManager ?? defaultProviderManager;
@@ -253,7 +255,7 @@ export const characterRoutes: FastifyPluginAsync<
         // First check if this is a BobbinLoom character package (`spec: "bobbinloom_chara"`)
         const blPkg = tryExtractBobbinLoomCharacterPackage(bytes);
         if (blPkg) {
-          const imported = await importCharacterPackage(bytes, charactersDir);
+          const imported = await importCharacterPackage(blPkg, charactersDir);
           return reply.code(201).send(imported);
         }
 
@@ -339,14 +341,21 @@ export const characterRoutes: FastifyPluginAsync<
         "character avatar upload",
       );
       if (!body) return;
-      const bytes = Buffer.from(body.dataBase64, "base64");
-      const rawExt = body.fileName?.split(".").pop() || "png";
-      const transcoded = await transcodeToWebp(bytes, rawExt);
+      if (!getCharacterTemplate(params.id, charactersDir)) {
+        return reply.code(404).send({ error: "Character not found" });
+      }
+      const decoded = await decodeBase64UploadToWebp(
+        body.dataBase64,
+        body.fileName,
+      );
+      if (!decoded.ok) {
+        return reply.code(decoded.status).send({ error: decoded.error });
+      }
       const updated = saveCharacterAvatar(
         params.id,
         body.type,
-        transcoded.bytes,
-        transcoded.ext,
+        decoded.transcoded.bytes,
+        decoded.transcoded.ext,
         charactersDir,
       );
       if (!updated)
@@ -705,7 +714,10 @@ export const characterRoutes: FastifyPluginAsync<
           params.characterId,
           body.mode ?? "update",
           charactersDir,
-          { overwritePortrait: body.overwritePortrait },
+          {
+            overwritePortrait: body.overwritePortrait,
+            ...(imagesDir ? { imagesDir } : {}),
+          },
         ),
       );
       if (!result.ok)

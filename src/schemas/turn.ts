@@ -10,7 +10,7 @@ export type ParsedUserInput = z.infer<typeof ParsedUserInputSchema>;
 
 export const InventoryPatchSchema = z.object({
   itemId: z.string(),
-  quantity: z.number(),
+  quantity: z.number().int().min(1),
   equippedBy: z.string().optional(),
 });
 

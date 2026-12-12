@@ -80,6 +80,7 @@ export {
   VERBATIM_CHAPTER_LIMIT,
   COMPACT_TRIGGER_COUNT,
   IMPORTANCE_FLOOR,
+  compareChaptersChronologically,
   reconcileChaptersAfterTruncation,
   findPreviousChapterForOpening,
   metaSummaryIsStale,

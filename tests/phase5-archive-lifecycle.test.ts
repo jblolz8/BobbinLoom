@@ -694,16 +694,17 @@ describe("phase 5 playthrough archive lifecycle, lineage & stress", () => {
     expect(exp1!.imageCount).toBe(7);
 
     // Import #1 into same dataDir -> 6 records total.
-    // Root holds all 7 image refs; b1 & b2 branched at msg_1 (restoring snapshot characters
-    // f5/f6 over live f3/f4) so each branch holds 5 refs -> 7 + 5 + 5 = 17 per-folder image files.
-    const branchSiteIndices = [0, 1, 4, 5, 6] as const;
+    // Root holds all 7 image refs; b1 & b2 branched at the latest assistant message msg_1
+    // (dropping 0 assistant turns), preserving live state (f3/f4) alongside snapshots["msg_1"]
+    // (f5/f6) per BUG-134, so each branch holds all 7 refs -> 7 + 7 + 7 = 21 per-folder image files.
+    const branchSiteIndices = [0, 1, 2, 3, 4, 5, 6] as const;
     const imp1 = importPlaythroughArchive(exp1!.zip, {
       dataDir: env.dataDir,
       imagesDir: env.imagesDir,
       fileName: exp1!.fileName,
     });
     expect(imp1.importedCount).toBe(3);
-    expect(imp1.imageCount).toBe(17);
+    expect(imp1.imageCount).toBe(21);
     expect(imp1.warnings).toEqual([]);
 
     const allSix = listPlaythroughRecords(env.dataDir, {
@@ -726,7 +727,7 @@ describe("phase 5 playthrough archive lifecycle, lineage & stress", () => {
     const b2AfterMiddleDelete = getPlaythroughRecord(env.dataDir, b2Imp.id)!;
     expect(b2AfterMiddleDelete.parentBranchId).toBe(rImp.branchId);
 
-    // All hardlinked images still exist & match bytes in R_imp (7 files) and B2_imp (5 files)
+    // All hardlinked images still exist & match bytes in R_imp (7 files) and B2_imp (7 files)
     const rImpDir = playthroughImagesDir(env.dataDir, rImp.id);
     siteFiles.forEach((file, idx) => {
       const p = join(rImpDir, file);

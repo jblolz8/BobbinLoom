@@ -1,3 +1,4 @@
+import { authHeaders } from "../httpAuth";
 import type { ResolvedProviderConfig } from "../providerConfig";
 
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -5,6 +6,7 @@ const OPTIONAL_CAPABILITY_KEYS = [
   "response_format",
   "min_p",
   "top_k",
+  "top_a",
   "repetition_penalty",
 ] as const;
 
@@ -118,7 +120,7 @@ async function openRequestWithTimeout(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.apiKey}`,
+        ...authHeaders(config.apiKey),
         ...extraHeaders,
       },
       body: JSON.stringify(body),
@@ -141,6 +143,20 @@ async function openRequestWithTimeout(
   }
 }
 
+async function readHandleText(
+  handle: StreamResponseHandle,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  try {
+    return await handle.response.text();
+  } catch (error) {
+    if (handle.didTimeout() && !signal?.aborted) {
+      throw new TimeoutError(handle.timeoutMs);
+    }
+    throw error;
+  }
+}
+
 export async function requestOnce(
   config: ResolvedProviderConfig,
   fetchImpl: typeof fetch,
@@ -155,8 +171,19 @@ export async function requestOnce(
     path,
     signal,
   );
-  handle.cleanup();
-  return handle.response;
+  try {
+    const text = await readHandleText(handle, signal);
+    return new Response(text, {
+      status: handle.response.status,
+      statusText: handle.response.statusText,
+      headers: {
+        "Content-Type":
+          handle.response.headers.get("Content-Type") ?? "application/json",
+      },
+    });
+  } finally {
+    handle.cleanup();
+  }
 }
 
 export async function requestWithRetry(
@@ -166,26 +193,17 @@ export async function requestWithRetry(
   path: string = "/chat/completions",
   validate?: (text: string) => string | null,
   signal?: AbortSignal,
+  options?: {
+    stripOptionalKeys?: boolean;
+    onOptionalKeysStripped?: () => void;
+  },
 ): Promise<Response> {
   const maxRetries = config.maxRetries ?? 1;
+  const stripOptionalKeys =
+    options?.stripOptionalKeys ?? path === "/chat/completions";
   let attempt = 0;
   let lastError: unknown = null;
   let jsonFallbackTried = false;
-
-  const inspect = async (
-    response: Response,
-  ): Promise<{ response: Response; acceptable: boolean }> => {
-    if (!validate) return { response, acceptable: true };
-    const text = await response.text();
-    const problem = validate(text);
-    const reWrapped = new Response(text, {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-    if (problem === null) return { response: reWrapped, acceptable: true };
-    lastError = new Error(problem);
-    return { response: reWrapped, acceptable: false };
-  };
 
   while (attempt <= maxRetries) {
     if (signal?.aborted) {
@@ -193,38 +211,67 @@ export async function requestWithRetry(
       break;
     }
     try {
-      const response = await requestOnce(config, fetchImpl, body, path, signal);
-      if (response.ok) {
-        const inspected = await inspect(response);
-        if (inspected.acceptable) return inspected.response;
-        if (attempt === maxRetries) return inspected.response;
-        attempt += 1;
-        continue;
-      }
+      const handle = await openRequestWithTimeout(
+        config,
+        fetchImpl,
+        body,
+        path,
+        signal,
+      );
+      try {
+        const { response } = handle;
+        if (response.ok) {
+          const text = await readHandleText(handle, signal);
+          const reWrapped = new Response(text, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: {
+              "Content-Type":
+                response.headers.get("Content-Type") ?? "application/json",
+            },
+          });
+          if (!validate) return reWrapped;
+          const problem = validate(text);
+          if (problem === null) return reWrapped;
+          lastError = new Error(problem);
+          if (attempt === maxRetries) return reWrapped;
+          attempt += 1;
+          continue;
+        }
 
-      if (
-        !jsonFallbackTried &&
-        hasAnyKey(body, OPTIONAL_CAPABILITY_KEYS) &&
-        (response.status === 400 ||
-          response.status === 422 ||
-          response.status === 404)
-      ) {
-        jsonFallbackTried = true;
-        body = stripBodyKeys(body, OPTIONAL_CAPABILITY_KEYS);
-        continue;
-      }
+        if (
+          !jsonFallbackTried &&
+          stripOptionalKeys &&
+          hasAnyKey(body, OPTIONAL_CAPABILITY_KEYS) &&
+          (response.status === 400 ||
+            response.status === 422 ||
+            response.status === 404)
+        ) {
+          jsonFallbackTried = true;
+          options?.onOptionalKeysStripped?.();
+          await response.body?.cancel().catch(() => {});
+          body = stripBodyKeys(body, OPTIONAL_CAPABILITY_KEYS);
+          continue;
+        }
 
-      if (!RETRYABLE_STATUSES.has(response.status)) {
-        const text = await response.text();
-        throw new NonRetryableHttpError(
-          response.status,
-          `Provider request failed: ${response.status} ${text}`,
-        );
-      }
+        if (!RETRYABLE_STATUSES.has(response.status)) {
+          const text = await readHandleText(handle, signal);
+          throw new NonRetryableHttpError(
+            response.status,
+            `Provider request failed: ${response.status} ${text}`,
+          );
+        }
 
-      if (attempt === maxRetries) {
-        const text = await response.text();
-        throw new Error(`Provider request failed: ${response.status} ${text}`);
+        if (attempt === maxRetries) {
+          const text = await readHandleText(handle, signal);
+          throw new Error(
+            `Provider request failed: ${response.status} ${text}`,
+          );
+        }
+
+        await response.body?.cancel().catch(() => {});
+      } finally {
+        handle.cleanup();
       }
     } catch (error) {
       lastError = error;
@@ -279,62 +326,77 @@ export async function requestStreamWithRetry(
         signal,
         { Accept: "text/event-stream, application/json" },
       );
-      const { response } = handle;
-      if (response.ok) {
-        return handle;
-      }
-
-      handle.cleanup();
-
-      const isCapabilityRejection =
-        response.status === 400 ||
-        response.status === 404 ||
-        response.status === 422 ||
-        response.status === 501;
-
-      if (isCapabilityRejection) {
-        if (
-          !streamOptionsStripped &&
-          "stream_options" in body &&
-          response.status !== 501
-        ) {
-          streamOptionsStripped = true;
-          await response.body?.cancel().catch(() => {});
-          body = stripBodyKeys(body, ["stream_options"]);
-          continue;
+      let keepHandle = false;
+      try {
+        const { response } = handle;
+        if (response.ok) {
+          keepHandle = true;
+          return handle;
         }
 
-        if (
-          !optionalCapsStripped &&
-          hasAnyKey(body, OPTIONAL_CAPABILITY_KEYS) &&
-          response.status !== 501
-        ) {
-          optionalCapsStripped = true;
-          await response.body?.cancel().catch(() => {});
-          body = stripBodyKeys(body, OPTIONAL_CAPABILITY_KEYS);
-          continue;
+        const isCapabilityRejection =
+          response.status === 400 ||
+          response.status === 404 ||
+          response.status === 422 ||
+          response.status === 501;
+
+        if (isCapabilityRejection) {
+          if (
+            !streamOptionsStripped &&
+            "stream_options" in body &&
+            response.status !== 501
+          ) {
+            streamOptionsStripped = true;
+            await response.body?.cancel().catch(() => {});
+            body = stripBodyKeys(body, ["stream_options"]);
+            continue;
+          }
+
+          if (
+            !optionalCapsStripped &&
+            hasAnyKey(body, OPTIONAL_CAPABILITY_KEYS) &&
+            response.status !== 501
+          ) {
+            optionalCapsStripped = true;
+            await response.body?.cancel().catch(() => {});
+            body = stripBodyKeys(body, OPTIONAL_CAPABILITY_KEYS);
+            continue;
+          }
+
+          let text = "";
+          try {
+            text = await readHandleText(handle, signal);
+          } catch (readErr) {
+            if (readErr instanceof TimeoutError || signal?.aborted) {
+              throw readErr;
+            }
+          }
+          throw new StreamUnsupportedError(
+            response.status,
+            `Streaming rejected by provider: ${response.status} ${text}`,
+          );
         }
 
-        const text = await response.text().catch(() => "");
-        throw new StreamUnsupportedError(
-          response.status,
-          `Streaming rejected by provider: ${response.status} ${text}`,
-        );
-      }
+        if (!RETRYABLE_STATUSES.has(response.status)) {
+          const text = await readHandleText(handle, signal);
+          throw new NonRetryableHttpError(
+            response.status,
+            `Provider request failed: ${response.status} ${text}`,
+          );
+        }
 
-      if (!RETRYABLE_STATUSES.has(response.status)) {
-        const text = await response.text();
-        throw new NonRetryableHttpError(
-          response.status,
-          `Provider request failed: ${response.status} ${text}`,
-        );
+        if (attempt === maxRetries) {
+          const text = await readHandleText(handle, signal);
+          throw new Error(
+            `Provider request failed: ${response.status} ${text}`,
+          );
+        }
+        await response.body?.cancel().catch(() => {});
+      } finally {
+        if (!keepHandle) {
+          handle.cleanup();
+        }
       }
-
-      if (attempt === maxRetries) {
-        const text = await response.text();
-        throw new Error(`Provider request failed: ${response.status} ${text}`);
-      }
-      await response.body?.cancel().catch(() => {});
     } catch (error) {
       lastError = error;
       if (

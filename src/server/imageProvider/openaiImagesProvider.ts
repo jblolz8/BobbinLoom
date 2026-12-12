@@ -10,6 +10,7 @@ import {
   clampChars,
   dataUrlPayload,
   modelFromRawBody,
+  parseImageJsonResponse,
   sniffMime,
 } from "./shared";
 
@@ -54,6 +55,7 @@ export class OpenAIImagesProvider implements ImageProvider {
       "/images/generations",
       undefined,
       req.signal,
+      { stripOptionalKeys: false },
     );
     const text = await res.text();
     if (!res.ok)
@@ -61,21 +63,32 @@ export class OpenAIImagesProvider implements ImageProvider {
         `Image provider error ${res.status}: ${text.slice(0, 300)}`,
       );
 
-    const first = (
-      JSON.parse(text) as { data?: Array<{ b64_json?: string; url?: string }> }
-    ).data?.[0];
+    const rawParsed = parseImageJsonResponse(text);
+    const data =
+      rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed)
+        ? (rawParsed as { data?: unknown }).data
+        : undefined;
+    const firstEntry = Array.isArray(data) ? data[0] : undefined;
+    const first =
+      firstEntry && typeof firstEntry === "object" && !Array.isArray(firstEntry)
+        ? (firstEntry as { b64_json?: unknown; url?: unknown })
+        : undefined;
     // `url` in this dialect is a data URL; a plain http URL is treated as no
     // image data (we do not chase remote URLs).
-    const b64 = first?.b64_json ?? dataUrlPayload(first?.url);
+    const rawB64 =
+      typeof first?.b64_json === "string" ? first.b64_json : undefined;
+    const rawUrl = typeof first?.url === "string" ? first.url : undefined;
+    const b64 = rawB64 ?? dataUrlPayload(rawUrl);
     if (!b64) throw new Error("Image provider returned no image data");
     const bytes = Buffer.from(b64, "base64");
+    if (!bytes.length) throw new Error("Image provider returned no image data");
 
     return {
       images: [{ bytes, mime: sniffMime(bytes) }],
       // A re-sent body names its own model; the connection's is the fallback.
       model: modelFromRawBody(req.rawBody) ?? this.config.model,
       providerId: this.config.providerId,
-      durationMs: Date.now() - start,
+      durationMs: Math.max(0, Date.now() - start),
       rawRequest: JSON.stringify(body),
       rawOutput: text,
     };

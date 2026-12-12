@@ -34,6 +34,13 @@ export type CoverResolverOptions = {
   /** Injectable seam for the character library, where cast portraits live. Defaults to the
    *  real library directory. */
   charactersDir?: string;
+  /** Optional per-request cache mapping character template IDs to their resolved library
+   *  portrait metadata (`null` = verified absent in library). Shared across batch listings
+   *  so `charactersDir` is not redundantly re-scanned for the same templates. */
+  libraryPortraitCache?: Map<
+    string,
+    { id: string; avatarUpdatedAt?: number } | null
+  >;
 };
 
 export function resolvePlaythroughCover(
@@ -78,21 +85,20 @@ export function resolvePlaythroughCover(
   const present = p.characters.filter((character) =>
     activeSet.has(character.id),
   );
-  const libraryPortraits = new Map(
-    resolveCharacterPortraits(
-      present
-        .map((character) => character.templateId)
-        .filter((id): id is string => Boolean(id)),
-      options.charactersDir,
-    ).map((entry) => [entry.id, entry]),
-  );
 
-  const resolvedCast: Array<{
-    id: string;
-    name: string;
-    avatarUpdatedAt?: number;
-    avatarFile?: string;
-  }> = [];
+  // Check playthrough-local `avatarFile` entries first so we never pay for a
+  // synchronous character-library disk scan when every present character already
+  // resolves locally (or has no `templateId`).
+  type CastSlot =
+    | {
+        kind: "local";
+        entry: { id: string; name: string; avatarFile: string };
+      }
+    | { kind: "library"; name: string; templateId: string };
+
+  const slots: CastSlot[] = [];
+  const neededTemplateIds: string[] = [];
+  const seenTemplateIds = new Set<string>();
 
   for (const character of present) {
     if (
@@ -104,24 +110,82 @@ export function resolvePlaythroughCover(
         p.id,
       )
     ) {
-      resolvedCast.push({
-        id: character.templateId ?? character.id,
-        name: character.name,
-        avatarFile: character.avatarFile,
+      slots.push({
+        kind: "local",
+        entry: {
+          id: character.templateId ?? character.id,
+          name: character.name,
+          avatarFile: character.avatarFile,
+        },
       });
       continue;
     }
     if (character.templateId) {
-      const libPortrait = libraryPortraits.get(character.templateId);
-      if (libPortrait) {
-        resolvedCast.push({
-          id: libPortrait.id,
-          name: character.name,
-          ...(libPortrait.avatarUpdatedAt === undefined
-            ? {}
-            : { avatarUpdatedAt: libPortrait.avatarUpdatedAt }),
-        });
+      slots.push({
+        kind: "library",
+        name: character.name,
+        templateId: character.templateId,
+      });
+      if (!seenTemplateIds.has(character.templateId)) {
+        seenTemplateIds.add(character.templateId);
+        neededTemplateIds.push(character.templateId);
       }
+    }
+  }
+
+  const libraryPortraits = new Map<
+    string,
+    { id: string; avatarUpdatedAt?: number }
+  >();
+  if (neededTemplateIds.length > 0) {
+    const cache = options.libraryPortraitCache;
+    if (cache) {
+      const uncachedIds = neededTemplateIds.filter((id) => !cache.has(id));
+      if (uncachedIds.length > 0) {
+        const fetched = new Map(
+          resolveCharacterPortraits(uncachedIds, options.charactersDir).map(
+            (entry) => [entry.id, entry],
+          ),
+        );
+        for (const id of uncachedIds) {
+          cache.set(id, fetched.get(id) ?? null);
+        }
+      }
+      for (const id of neededTemplateIds) {
+        const hit = cache.get(id);
+        if (hit) libraryPortraits.set(id, hit);
+      }
+    } else {
+      for (const entry of resolveCharacterPortraits(
+        neededTemplateIds,
+        options.charactersDir,
+      )) {
+        libraryPortraits.set(entry.id, entry);
+      }
+    }
+  }
+
+  const resolvedCast: Array<{
+    id: string;
+    name: string;
+    avatarUpdatedAt?: number;
+    avatarFile?: string;
+  }> = [];
+
+  for (const slot of slots) {
+    if (slot.kind === "local") {
+      resolvedCast.push(slot.entry);
+      continue;
+    }
+    const libPortrait = libraryPortraits.get(slot.templateId);
+    if (libPortrait) {
+      resolvedCast.push({
+        id: libPortrait.id,
+        name: slot.name,
+        ...(libPortrait.avatarUpdatedAt === undefined
+          ? {}
+          : { avatarUpdatedAt: libPortrait.avatarUpdatedAt }),
+      });
     }
   }
 

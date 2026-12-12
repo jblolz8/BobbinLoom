@@ -71,6 +71,7 @@ export async function buildApp(
   });
   await app.register(characterRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
     ...(options.providerManager
@@ -103,6 +104,8 @@ export async function buildApp(
   });
   await app.register(turnRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+    ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
     ...(options.providerManager ? { manager: options.providerManager } : {}),
   });

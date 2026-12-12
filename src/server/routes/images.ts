@@ -14,6 +14,7 @@ import {
   executeImagePromptPreview,
   mutatePlaythroughWithPinnedImages,
   parseRawRequestBody,
+  pruneOrphanedPlaythroughCover,
   resolveImageSettings,
   syncHeadSnapshotCharacterPortraits,
   validateRawRequestOption,
@@ -38,6 +39,7 @@ import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
   settingsDir as defaultSettingsDir,
+  parseRouteBody,
   providerManager,
 } from "./helpers";
 
@@ -138,7 +140,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
     "/api/playthroughs/:id/messages/:messageId/image/prompt",
     async (request, reply) => {
       const params = MessageParams.parse(request.params);
-      const body = GenerateImageBody.parse(request.body ?? {});
+      const body = parseRouteBody(GenerateImageBody, request.body ?? {}, reply);
+      if (!body) return;
       const playthrough = getPlaythroughRecord(dataDir, params.id);
       if (!playthrough)
         return reply.code(404).send({ error: "Playthrough not found" });
@@ -342,18 +345,9 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             if (remaining.length) message.images = remaining;
             else delete message.images;
             // A cover is a SECOND kind of reference to these bytes. When this is the image the card
-            // wears and nothing else in the playthrough (another message or the gallery pool) still
-            // holds it, the pointer goes in the same write that drops the ref.
-            const stillReferenced =
-              (playthrough.galleryImages ?? []).some(
-                (g) => g.file === params.file,
-              ) ||
-              playthrough.messages.some((m) =>
-                (m.images ?? []).some((img) => img.file === params.file),
-              );
-            if (!stillReferenced && playthrough.cover?.file === params.file) {
-              delete playthrough.cover;
-            }
+            // wears and nothing else in the playthrough (another message, gallery, portrait, or
+            // snapshot) still holds it, the pointer goes in the same write that drops the ref.
+            pruneOrphanedPlaythroughCover(playthrough, params.file);
           }
           return {
             ...(changed ? { state: playthrough } : {}),
@@ -484,8 +478,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           }
         }
 
-        if (playthrough.cover?.file === params.file) {
-          delete playthrough.cover;
+        if (pruneOrphanedPlaythroughCover(playthrough, params.file)) {
           changed = true;
         }
 
@@ -581,7 +574,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         dataDir,
         playthroughId: params.id,
         mirrorImagesDir: options.imagesDir,
-        mutate: (fresh, saveAndPin) => {
+        mutate: (fresh, saveAndPin, ensureAndPinExisting) => {
           if (!fresh) {
             return {
               result: {
@@ -620,6 +613,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             fresh.galleryImages = [...existingGallery, entry];
           } else {
             targetFile = existingFileRef!;
+            if (!ensureAndPinExisting(targetFile, imagesDir)) {
+              return {
+                result: {
+                  ok: false as const,
+                  status: 400,
+                  error: "Unknown image file",
+                },
+              };
+            }
             if (!resolvedLabel) {
               const fromGallery = (fresh.galleryImages ?? []).find(
                 (g) => g.file === targetFile,
@@ -683,7 +685,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
     "/api/playthroughs/:id/messages/:messageId/image",
     async (request, reply) => {
       const params = MessageParams.parse(request.params);
-      const body = GenerateImageBody.parse(request.body ?? {});
+      const body = parseRouteBody(GenerateImageBody, request.body ?? {}, reply);
+      if (!body) return;
       const playthrough = getPlaythroughRecord(dataDir, params.id);
       if (!playthrough)
         return reply.code(404).send({ error: "Playthrough not found" });
@@ -697,13 +700,6 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           .code(400)
           .send({ error: "Images attach to assistant messages only" });
 
-      const imageConn = manager.imageConnection(body.imageProviderId);
-      if (!imageConn)
-        return reply.code(400).send({
-          error:
-            "No image provider configured — add one in Settings → Provider → Images.",
-        });
-
       const rawCheck = validateRawRequestOption(body, (id) =>
         Boolean(manager.imageConnectionById(id)),
       );
@@ -711,8 +707,18 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         return reply.code(rawCheck.status).send({ error: rawCheck.error });
       }
 
+      const imageConn = manager.imageConnection(body.imageProviderId);
+      if (!imageConn)
+        return reply.code(400).send({
+          error:
+            "No image provider configured — add one in Settings → Provider → Images.",
+        });
+
+      const hasBothOverrides =
+        typeof body.promptOverride === "string" &&
+        typeof body.negativeOverride === "string";
       const promptConfig = manager.resolveImagePromptConfig(imageConn);
-      if (!rawCheck.hasRaw && !promptConfig)
+      if (!rawCheck.hasRaw && !hasBothOverrides && !promptConfig)
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
         });
@@ -817,6 +823,10 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           if (next.length) freshMessage.images = next;
           else delete freshMessage.images;
 
+          if (body.replaceFile) {
+            pruneOrphanedPlaythroughCover(fresh, body.replaceFile);
+          }
+
           return {
             state: fresh,
             result: { ok: true as const, playthrough: fresh, refs },
@@ -858,7 +868,12 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
     "/api/playthroughs/:id/characters/:characterId/portrait/prompt",
     async (request, reply) => {
       const params = CharacterParams.parse(request.params);
-      const body = GeneratePortraitBody.parse(request.body ?? {});
+      const body = parseRouteBody(
+        GeneratePortraitBody,
+        request.body ?? {},
+        reply,
+      );
+      if (!body) return;
       const playthrough = getPlaythroughRecord(dataDir, params.id);
       if (!playthrough) {
         return reply.code(404).send({ error: "Playthrough not found" });
@@ -939,7 +954,12 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
     "/api/playthroughs/:id/characters/:characterId/portrait/generate",
     async (request, reply) => {
       const params = CharacterParams.parse(request.params);
-      const body = GeneratePortraitBody.parse(request.body ?? {});
+      const body = parseRouteBody(
+        GeneratePortraitBody,
+        request.body ?? {},
+        reply,
+      );
+      if (!body) return;
       const playthrough = getPlaythroughRecord(dataDir, params.id);
       if (!playthrough) {
         return reply.code(404).send({ error: "Playthrough not found" });
@@ -964,6 +984,13 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         });
       }
 
+      const rawCheck = validateRawRequestOption(body, (id) =>
+        Boolean(manager.imageConnectionById(id)),
+      );
+      if (!rawCheck.ok) {
+        return reply.code(rawCheck.status).send({ error: rawCheck.error });
+      }
+
       const imageConn = manager.imageConnection(body.imageProviderId);
       if (!imageConn) {
         return reply.code(400).send({
@@ -972,15 +999,11 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         });
       }
 
-      const rawCheck = validateRawRequestOption(body, (id) =>
-        Boolean(manager.imageConnectionById(id)),
-      );
-      if (!rawCheck.ok) {
-        return reply.code(rawCheck.status).send({ error: rawCheck.error });
-      }
-
+      const hasBothOverrides =
+        typeof body.promptOverride === "string" &&
+        typeof body.negativeOverride === "string";
       const promptConfig = manager.resolveImagePromptConfig(imageConn);
-      if (!rawCheck.hasRaw && !promptConfig) {
+      if (!rawCheck.hasRaw && !hasBothOverrides && !promptConfig) {
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
         });
@@ -1058,6 +1081,31 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
               },
             };
           }
+          const stillDetailed =
+            Boolean(targetCharacter.templateId) &&
+            fresh.characterTemplates.some(
+              (t) => t.id === targetCharacter.templateId,
+            );
+          if (!stillDetailed) {
+            return {
+              result: {
+                ok: false as const,
+                status: 400,
+                error:
+                  "Portrait generation is available for detailed characters with a full character sheet only.",
+              },
+            };
+          }
+          if (fresh.turn < originTurn) {
+            return {
+              result: {
+                ok: false as const,
+                status: 409,
+                error:
+                  "Playthrough timeline changed while portrait was generating.",
+              },
+            };
+          }
           const closedChapterForOrigin = (fresh.chapters ?? []).find(
             (ch) =>
               originTurn >= ch.turnRange.start &&
@@ -1114,6 +1162,9 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             targetCharacter.avatars,
             originTurn,
           );
+          if (body.replaceFile) {
+            pruneOrphanedPlaythroughCover(fresh, body.replaceFile);
+          }
           return {
             state: fresh,
             result: {
@@ -1233,7 +1284,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         dataDir,
         playthroughId: params.id,
         mirrorImagesDir: options.imagesDir,
-        mutate: (fresh, saveAndPin) => {
+        mutate: (fresh, saveAndPin, ensureAndPinExisting) => {
           if (!fresh) {
             return {
               result: {
@@ -1290,6 +1341,15 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             character.avatarFile = file;
           } else {
             const targetFile = existingFileRef!;
+            if (!ensureAndPinExisting(targetFile, imagesDir)) {
+              return {
+                result: {
+                  ok: false as const,
+                  status: 400,
+                  error: "Unknown image file",
+                },
+              };
+            }
             const existingList = character.avatars ?? [];
             const found = existingList.find((p) => p.file === targetFile);
             if (found) {
@@ -1313,6 +1373,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             character.id,
             character.avatarFile,
             character.avatars,
+            fresh.turn,
           );
           return {
             state: fresh,
@@ -1412,23 +1473,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             }
           }
 
-          if (playthrough.cover?.file === params.file) {
-            const stillReferenced =
-              (playthrough.galleryImages ?? []).some(
-                (g) => g.file === params.file,
-              ) ||
-              playthrough.messages.some((m) =>
-                (m.images ?? []).some((img) => img.file === params.file),
-              ) ||
-              playthrough.characters.some(
-                (c) =>
-                  c.avatarFile === params.file ||
-                  (c.avatars ?? []).some((a) => a.file === params.file),
-              );
-            if (!stillReferenced) {
-              delete playthrough.cover;
-              changed = true;
-            }
+          if (pruneOrphanedPlaythroughCover(playthrough, params.file)) {
+            changed = true;
           }
 
           return {

@@ -8,8 +8,14 @@ import {
   TextJsonModeSchema,
   TextProviderSourceSchema,
 } from "../../schemas";
+import { isValidHttpBaseUrl } from "../providerConfig";
 import type { ProviderManager } from "../providerManager";
-import { providerManager } from "./helpers";
+import { ProviderRegistryError } from "../providerRegistry";
+import { parseRouteBody, providerManager } from "./helpers";
+
+const HttpBaseUrlSchema = z.string().min(1).refine(isValidHttpBaseUrl, {
+  message: "baseUrl must be a valid http:// or https:// URL",
+});
 
 /** Injectable manager (defaulted) so the routes can be exercised against a temp
  *  data directory with a stub fetch — no test may touch the real store. */
@@ -21,7 +27,7 @@ const ProviderConnectionBody = z
   .object({
     id: z.string().optional(),
     label: z.string().min(1),
-    baseUrl: z.string().min(1),
+    baseUrl: HttpBaseUrlSchema,
     apiKey: z.string().nullable().optional(),
     /** NOT `.min(1)`: an IMAGE connection may legitimately have NO model. On the
      *  a1111 dialect an empty model means "whatever checkpoint the WebUI already
@@ -92,15 +98,19 @@ const ProviderConnectionBody = z
 
 const ProviderIdParam = z.object({ id: z.string() });
 
-const TestConnectionBody = z.object({
-  id: z.string().optional(),
-  baseUrl: z.string().min(1).optional(),
-  apiKey: z.string().optional(),
-  /** Same dialect rule as the models probe: a saved `id` wins, a draft states
-   *  its own style so an unsaved a1111 connection is not tested against
-   *  `/v1/models`. */
-  apiStyle: ImageApiStyleSchema.optional(),
-});
+const TestConnectionBody = z
+  .object({
+    id: z.string().optional(),
+    baseUrl: HttpBaseUrlSchema.optional(),
+    apiKey: z.string().optional(),
+    /** Same dialect rule as the models probe: a saved `id` wins, a draft states
+     *  its own style so an unsaved a1111 connection is not tested against
+     *  `/v1/models`. */
+    apiStyle: ImageApiStyleSchema.optional(),
+  })
+  .refine((v) => Boolean(v.id?.trim() || v.baseUrl), {
+    message: "Either id or baseUrl is required",
+  });
 
 /** Body of POST /api/settings/providers/image-styles. Every field is optional,
  *  because the styles endpoint is public and has a documented default host —
@@ -108,22 +118,26 @@ const TestConnectionBody = z.object({
  *  the STORED key). */
 const ImageStylesBody = z.object({
   id: z.string().optional(),
-  baseUrl: z.string().min(1).optional(),
+  baseUrl: HttpBaseUrlSchema.optional(),
   apiKey: z.string().optional(),
 });
 
-const ModelsBody = z.object({
-  id: z.string().optional(),
-  baseUrl: z.string().min(1).optional(),
-  apiKey: z.string().optional(),
-  /** Optional model-list flavor, forwarded upstream as `?type=` — image
-   *  endpoints (Venice) list image checkpoints under `type=image`. */
-  type: z.string().optional(),
-  /** The connection's dialect: an a1111 probe must reach `/sdapi/v1/sd-models`
-   *  instead of the OpenAI-compatible `/v1/models`. A saved `id` uses the
-   *  STORED style (authoritative); this covers the unsaved draft. */
-  apiStyle: ImageApiStyleSchema.optional(),
-});
+const ModelsBody = z
+  .object({
+    id: z.string().optional(),
+    baseUrl: HttpBaseUrlSchema.optional(),
+    apiKey: z.string().optional(),
+    /** Optional model-list flavor, forwarded upstream as `?type=` — image
+     *  endpoints (Venice) list image checkpoints under `type=image`. */
+    type: z.string().optional(),
+    /** The connection's dialect: an a1111 probe must reach `/sdapi/v1/sd-models`
+     *  instead of the OpenAI-compatible `/v1/models`. A saved `id` uses the
+     *  STORED style (authoritative); this covers the unsaved draft. */
+    apiStyle: ImageApiStyleSchema.optional(),
+  })
+  .refine((v) => Boolean(v.id?.trim() || v.baseUrl), {
+    message: "Either id or baseUrl is required",
+  });
 
 const GenerationProviderBody = z.object({
   providerId: z.string().nullable(),
@@ -133,23 +147,27 @@ const TestPromptBody = z.object({
   testPrompt: z.string().nullable(),
 });
 
-const TestResponseBody = z.object({
-  id: z.string().optional(),
-  baseUrl: z.string().optional(),
-  apiKey: z.string().nullable().optional(),
-  model: z.string().default(""),
-  textSource: TextProviderSourceSchema.nullable().optional(),
-  temperature: z.number().optional(),
-  maxTokens: z.number().optional(),
-  topP: z.number().min(0).max(1).nullable().optional(),
-  minP: z.number().min(0).max(1).nullable().optional(),
-  topA: z.number().min(0).max(1).nullable().optional(),
-  topK: z.number().int().min(1).nullable().optional(),
-  frequencyPenalty: z.number().min(-2).max(2).nullable().optional(),
-  presencePenalty: z.number().min(-2).max(2).nullable().optional(),
-  repetitionPenalty: z.number().min(0).max(3).nullable().optional(),
-  prompt: z.string().nullable().optional(),
-});
+const TestResponseBody = z
+  .object({
+    id: z.string().optional(),
+    baseUrl: HttpBaseUrlSchema.optional(),
+    apiKey: z.string().nullable().optional(),
+    model: z.string().default(""),
+    textSource: TextProviderSourceSchema.nullable().optional(),
+    temperature: z.number().optional(),
+    maxTokens: z.number().optional(),
+    topP: z.number().min(0).max(1).nullable().optional(),
+    minP: z.number().min(0).max(1).nullable().optional(),
+    topA: z.number().min(0).max(1).nullable().optional(),
+    topK: z.number().int().min(1).nullable().optional(),
+    frequencyPenalty: z.number().min(-2).max(2).nullable().optional(),
+    presencePenalty: z.number().min(-2).max(2).nullable().optional(),
+    repetitionPenalty: z.number().min(0).max(3).nullable().optional(),
+    prompt: z.string().nullable().optional(),
+  })
+  .refine((v) => Boolean(v.id?.trim() || v.baseUrl), {
+    message: "Either id or baseUrl is required",
+  });
 
 export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
   app,
@@ -157,12 +175,25 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
 ) => {
   const manager = options.manager ?? providerManager;
 
+  app.setErrorHandler((err, _request, reply) => {
+    if (err instanceof ProviderRegistryError) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
+    throw err;
+  });
+
   app.get("/api/settings/providers", async () => {
     return manager.listConnections();
   });
 
-  app.post("/api/settings/providers", async (request) => {
-    const body = ProviderConnectionBody.parse(request.body ?? {});
+  app.post("/api/settings/providers", async (request, reply) => {
+    const body = parseRouteBody(
+      ProviderConnectionBody,
+      request.body ?? {},
+      reply,
+      "provider connection",
+    );
+    if (!body) return;
     // `model` is optional ON THE BODY (an image connection may have none) but
     // required by the registry's input type, which stamps a string field. An
     // absent model is therefore normalised to "" here — the same value the
@@ -170,9 +201,15 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     return manager.createConnection({ ...body, model: body.model ?? "" });
   });
 
-  app.put("/api/settings/providers/:id", async (request) => {
+  app.put("/api/settings/providers/:id", async (request, reply) => {
     const { id } = ProviderIdParam.parse(request.params);
-    const body = ProviderConnectionBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      ProviderConnectionBody,
+      request.body ?? {},
+      reply,
+      "provider connection",
+    );
+    if (!body) return;
     return manager.updateConnection(id, { ...body, model: body.model ?? "" });
   });
 
@@ -186,21 +223,18 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     return manager.setActiveConnection(id);
   });
 
-  app.put(
-    "/api/settings/providers/task-overrides",
-    async (request, reply) => {
-      const parsedBody = TaskProvidersSchema.safeParse(request.body ?? {});
-      if (!parsedBody.success) {
-        const reason = parsedBody.error.issues
-          .map((i) => `${i.path.join(".") || "body"} ${i.message}`)
-          .join("; ");
-        return reply
-          .code(400)
-          .send({ error: `Invalid task provider overrides: ${reason}` });
-      }
-      return manager.setTaskProviderOverrides(parsedBody.data);
-    },
-  );
+  app.put("/api/settings/providers/task-overrides", async (request, reply) => {
+    const parsedBody = TaskProvidersSchema.safeParse(request.body ?? {});
+    if (!parsedBody.success) {
+      const reason = parsedBody.error.issues
+        .map((i) => `${i.path.join(".") || "body"} ${i.message}`)
+        .join("; ");
+      return reply
+        .code(400)
+        .send({ error: `Invalid task provider overrides: ${reason}` });
+    }
+    return manager.setTaskProviderOverrides(parsedBody.data);
+  });
 
   /** Which text connection CREATES new playthroughs (the scenario seed and the opening
    *  turn). A preference rather than a route, so `{ providerId: null }` means "follow the
@@ -246,17 +280,14 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     },
   );
 
-  app.put(
-    "/api/settings/providers/tag-provider",
-    async (request, reply) => {
-      const parsedBody = GenerationProviderBody.safeParse(request.body ?? {});
-      if (!parsedBody.success)
-        return reply
-          .code(400)
-          .send({ error: "providerId must be a string or null" });
-      return manager.setTagTextProvider(parsedBody.data.providerId);
-    },
-  );
+  app.put("/api/settings/providers/tag-provider", async (request, reply) => {
+    const parsedBody = GenerationProviderBody.safeParse(request.body ?? {});
+    if (!parsedBody.success)
+      return reply
+        .code(400)
+        .send({ error: "providerId must be a string or null" });
+    return manager.setTagTextProvider(parsedBody.data.providerId);
+  });
 
   const EmbeddingProviderBody = z.object({
     providerId: z.string().nullable(),
@@ -279,8 +310,14 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     },
   );
 
-  app.post("/api/settings/providers/test", async (request) => {
-    const body = TestConnectionBody.parse(request.body ?? {});
+  app.post("/api/settings/providers/test", async (request, reply) => {
+    const body = parseRouteBody(
+      TestConnectionBody,
+      request.body ?? {},
+      reply,
+      "test connection request",
+    );
+    if (!body) return;
     return manager.testConnection(body);
   });
 
@@ -293,21 +330,39 @@ export const providerRoutes: FastifyPluginAsync<ProviderRoutesOptions> = async (
     return manager.setTestPrompt(parsedBody.data.testPrompt);
   });
 
-  app.post("/api/settings/providers/test-response", async (request) => {
-    const body = TestResponseBody.parse(request.body ?? {});
+  app.post("/api/settings/providers/test-response", async (request, reply) => {
+    const body = parseRouteBody(
+      TestResponseBody,
+      request.body ?? {},
+      reply,
+      "test response request",
+    );
+    if (!body) return;
     return manager.testResponse(body);
   });
 
-  app.post("/api/settings/providers/models", async (request) => {
-    const body = ModelsBody.parse(request.body ?? {});
+  app.post("/api/settings/providers/models", async (request, reply) => {
+    const body = parseRouteBody(
+      ModelsBody,
+      request.body ?? {},
+      reply,
+      "models request",
+    );
+    if (!body) return;
     return manager.fetchModels(body);
   });
 
   // Venice's style list is PUBLIC (no key needed), so every field here is
   // optional — the probe falls back to the documented Venice host when the
   // caller sends no base URL. Same body shape as the models probe otherwise.
-  app.post("/api/settings/providers/image-styles", async (request) => {
-    const body = ImageStylesBody.parse(request.body ?? {});
+  app.post("/api/settings/providers/image-styles", async (request, reply) => {
+    const body = parseRouteBody(
+      ImageStylesBody,
+      request.body ?? {},
+      reply,
+      "image styles request",
+    );
+    if (!body) return;
     return manager.fetchImageStyles(body);
   });
 

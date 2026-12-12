@@ -8,6 +8,7 @@ import {
   normalizeCreator,
   normalizeTags,
 } from "../../engine/characterCards";
+import { sanitizeFilenameSlug } from "../../engine/promptEditorState";
 import {
   ClothingItemSchema,
   type CharacterTemplate,
@@ -34,7 +35,11 @@ import {
   saveCharacterTemplateRecord,
   updateCharacterTemplateRecord,
 } from "../store";
-import { PNG_SIG, extractCharaPayload } from "./pngText";
+import {
+  extractCharaPayload,
+  PNG_SIG,
+  parseCharaJsonPayload,
+} from "./pngText";
 
 const Ccv2SourcePayloadSchema = z.object({
   ccv2Content: z.string().optional(),
@@ -54,7 +59,7 @@ const CharacterAvatarsPayloadSchema = z.object({
 const ExportedCharacterEntrySchema = z.object({
   sourceId: z.string().optional(),
   parentSourceId: z.string().optional(),
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   title: z.string().optional(),
   content: z.string().optional().default(""),
   summary: z.string().optional().default(""),
@@ -96,27 +101,20 @@ export type ExportedCharacterPackage = {
   actualFormat: ExportFormat;
 };
 
-function slugifyFileName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "character"
-  );
-}
-
 export function buildCharacterExportFileName(
   cards: CharacterTemplate[],
   ext: ExportFormat,
 ): string {
   if (cards.length <= 1) {
     const baseSlug = cards[0]
-      ? slugifyFileName(displayTitle(cards[0]))
+      ? sanitizeFilenameSlug(displayTitle(cards[0]), "character")
       : "character";
     return `${baseSlug}.chara.${ext}`;
   }
 
-  const slugs = cards.map((c) => slugifyFileName(displayTitle(c)));
+  const slugs = cards.map((c) =>
+    sanitizeFilenameSlug(displayTitle(c), "character"),
+  );
   const kept: string[] = [];
   let currentLen = 0;
 
@@ -280,7 +278,7 @@ function buildExportEntry(
   const originalPngPath = getCharacterAvatarPath(record.id, "original", dir);
 
   const hasDedicatedProfile = Boolean(
-    profilePath && portraitPath && profilePath !== portraitPath,
+    profilePath && profilePath !== portraitPath,
   );
   const hasDedicatedCustomPortrait = Boolean(
     portraitPath && (!originalPngPath || portraitPath !== originalPngPath),
@@ -488,6 +486,11 @@ export async function exportCharacterPackage(
   };
 }
 
+export type ExtractedCharacterPackage = {
+  payload: CharacterCardPackagePayload;
+  outerPortraitBytes: Buffer | null;
+};
+
 /**
  * Inspects an uploaded file buffer (.webp, .png, or .json) to see if it is a
  * BobbinLoom character package (`spec: "bobbinloom_chara"`).
@@ -496,11 +499,10 @@ export async function exportCharacterPackage(
  *   or if a `bobbinloom_chara` payload fails validation.
  * - Returns `null` when the file is a standard CCv2/V3/V1 PNG or JSON card.
  */
-export function tryExtractBobbinLoomCharacterPackage(bytes: Buffer): {
-  payload: CharacterCardPackagePayload;
-  outerPortraitBytes: Buffer | null;
-} | null {
-  let rawJson: string | null = null;
+export function tryExtractBobbinLoomCharacterPackage(
+  bytes: Buffer,
+): ExtractedCharacterPackage | null {
+  let parsedObj: unknown;
   let outerPortraitBytes: Buffer | null = null;
 
   if (isWebpBuffer(bytes)) {
@@ -510,53 +512,41 @@ export function tryExtractBobbinLoomCharacterPackage(bytes: Buffer): {
         "WebP image has no embedded BobbinLoom character card data.",
       );
     }
-    rawJson = jsonPayload;
+    try {
+      parsedObj = JSON.parse(jsonPayload);
+    } catch {
+      throw new Error("Invalid BobbinLoom character card JSON payload.");
+    }
     outerPortraitBytes = cleanWebpBytes;
   } else if (bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIG)) {
     const payload = extractCharaPayload(bytes);
     if (!payload) return null;
-    const candidates = [
-      Buffer.from(payload, "base64").toString("utf8"),
-      payload,
-    ];
-    for (const candidate of candidates) {
-      try {
-        const parsed = JSON.parse(candidate) as { spec?: unknown };
-        if (parsed && typeof parsed === "object") {
-          if (parsed.spec === "bobbinloom_chara") {
-            rawJson = candidate;
-            outerPortraitBytes = bytes;
-          }
-          break;
-        }
-      } catch {
-        // try next candidate
-      }
+    const parsed = parseCharaJsonPayload(payload);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (parsed as { spec?: unknown }).spec === "bobbinloom_chara"
+    ) {
+      parsedObj = parsed;
+      outerPortraitBytes = bytes;
+    } else {
+      return null;
     }
-    if (!rawJson) return null;
   } else {
     try {
-      const text = bytes.toString("utf8");
-      const parsed = JSON.parse(text) as { spec?: unknown };
+      const parsed = JSON.parse(bytes.toString("utf8")) as { spec?: unknown };
       if (
         parsed &&
         typeof parsed === "object" &&
         parsed.spec === "bobbinloom_chara"
       ) {
-        rawJson = text;
+        parsedObj = parsed;
       } else {
         return null;
       }
     } catch {
       return null;
     }
-  }
-
-  let parsedObj: unknown;
-  try {
-    parsedObj = JSON.parse(rawJson);
-  } catch {
-    throw new Error("Invalid BobbinLoom character card JSON payload.");
   }
 
   // Support both `{ spec: "bobbinloom_chara", data: { ... } }` and flat legacy `CharacterTemplate` exports
@@ -587,14 +577,16 @@ export function tryExtractBobbinLoomCharacterPackage(bytes: Buffer): {
 }
 
 export async function importCharacterPackage(
-  bytes: Buffer,
+  bytesOrExtracted: Buffer | ExtractedCharacterPackage,
   dir: string = CHARACTERS_DIR,
 ): Promise<{
   record: CharacterTemplate;
   records: CharacterTemplate[];
   created: boolean;
 }> {
-  const extracted = tryExtractBobbinLoomCharacterPackage(bytes);
+  const extracted = Buffer.isBuffer(bytesOrExtracted)
+    ? tryExtractBobbinLoomCharacterPackage(bytesOrExtracted)
+    : bytesOrExtracted;
   if (!extracted) {
     throw new Error("File is not a valid BobbinLoom character card package.");
   }
@@ -660,39 +652,54 @@ export async function importCharacterPackage(
     const folder = characterFolderForId(saved.id, dir);
 
     // Restore original CCv2 file if bundled
-    if (
-      folder &&
-      ccv2?.originalCardBase64 &&
-      (ccv2.originalCardKind === "png" || ccv2.originalCardKind === "json")
-    ) {
+    const originalCardKind =
+      ccv2?.originalCardKind === "png" || ccv2?.originalCardKind === "json"
+        ? ccv2.originalCardKind
+        : null;
+    const decodedOriginalCardBytes =
+      originalCardKind && ccv2?.originalCardBase64
+        ? Buffer.from(ccv2.originalCardBase64, "base64")
+        : null;
+    const originalCardBytes =
+      decodedOriginalCardBytes && decodedOriginalCardBytes.length > 0
+        ? decodedOriginalCardBytes
+        : null;
+    if (folder && originalCardKind && originalCardBytes) {
       const slug = basename(folder);
       const originalFile =
-        ccv2.originalCardKind === "png" ? `${slug}.png` : `${slug}.card.json`;
-      writeFileSync(
-        join(folder, originalFile),
-        Buffer.from(ccv2.originalCardBase64, "base64"),
-      );
+        originalCardKind === "png" ? `${slug}.png` : `${slug}.card.json`;
+      writeFileSync(join(folder, originalFile), originalCardBytes);
       saved = saveCharacterTemplateRecord(
         {
           ...saved,
-          cardRef: { file: originalFile, kind: ccv2.originalCardKind },
+          cardRef: { file: originalFile, kind: originalCardKind },
         },
         dir,
       );
     }
 
     // Save portrait image (prefer embedded portraitBase64; fall back to outer container image only for single-card exports)
+    const decodedPortraitBytes = entry.avatars?.portraitBase64
+      ? Buffer.from(entry.avatars.portraitBase64, "base64")
+      : null;
+    const validDecodedPortrait =
+      decodedPortraitBytes && decodedPortraitBytes.length > 0
+        ? decodedPortraitBytes
+        : null;
     const portraitBytesToSave =
-      (entry.avatars?.portraitBase64
-        ? Buffer.from(entry.avatars.portraitBase64, "base64")
-        : null) ??
-      (i === 0 && entries.length === 1 ? outerPortraitBytes : null);
+      validDecodedPortrait ??
+      (i === 0 &&
+      entries.length === 1 &&
+      outerPortraitBytes &&
+      outerPortraitBytes.length > 0
+        ? outerPortraitBytes
+        : null);
 
     const shouldSaveCustomPortrait =
       Boolean(portraitBytesToSave) &&
       !(
-        ccv2?.originalCardKind === "png" &&
-        ccv2?.originalCardBase64 &&
+        originalCardKind === "png" &&
+        Boolean(originalCardBytes) &&
         ccv2?.hasCustomPortrait === false
       );
 
@@ -713,15 +720,17 @@ export async function importCharacterPackage(
 
     if (entry.avatars?.profileBase64) {
       const profileBytes = Buffer.from(entry.avatars.profileBase64, "base64");
-      const transcodedProfile = await transcodeToWebp(profileBytes, "webp");
-      saved =
-        saveCharacterAvatar(
-          saved.id,
-          "profile",
-          transcodedProfile.bytes,
-          transcodedProfile.ext,
-          dir,
-        ) ?? saved;
+      if (profileBytes.length > 0) {
+        const transcodedProfile = await transcodeToWebp(profileBytes, "webp");
+        saved =
+          saveCharacterAvatar(
+            saved.id,
+            "profile",
+            transcodedProfile.bytes,
+            transcodedProfile.ext,
+            dir,
+          ) ?? saved;
+      }
     }
 
     createdRecords.push(saved);

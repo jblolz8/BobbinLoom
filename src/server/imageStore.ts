@@ -17,6 +17,7 @@ import {
 import { listPlaythroughRecords } from "./stores/playthroughs";
 import {
   collectPlaythroughImageRefs,
+  linkOrCopyFile,
   playthroughImagesDir,
 } from "./stores/shared";
 
@@ -107,6 +108,25 @@ export function imageFilePath(
   }
 
   return null;
+}
+
+/** Ensures an existing content-addressed image file is materialized inside
+ *  `<dataDir>/<playthroughId>/images/<file>` via hardlink/copy so the target
+ *  playthrough owns its own link even if another playthrough later deletes the
+ *  source image or playthrough directory. */
+export function ensureImageInPlaythroughStore(
+  file: string,
+  imagesDir: string,
+  dataDir: string,
+  playthroughId: string,
+): boolean {
+  const sourcePath = imageFilePath(file, imagesDir, dataDir, playthroughId);
+  if (!sourcePath) return false;
+  const targetPath = join(playthroughImagesDir(dataDir, playthroughId), file);
+  if (sourcePath !== targetPath && !existsSync(targetPath)) {
+    linkOrCopyFile(sourcePath, targetPath);
+  }
+  return true;
 }
 
 export function mimeForFile(file: string): string {

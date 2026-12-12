@@ -10,6 +10,7 @@ export const MIME_BY_EXT: Record<string, string> = {
 /** Clamp to the endpoint's character cap. The compat endpoint 400s above 1500,
  *  and a 400 is worse than a truncated prompt. */
 export function clampChars(text: string, limit: number): string {
+  if (limit <= 0) return "";
   return text.length <= limit ? text : text.slice(0, limit).trimEnd();
 }
 
@@ -19,7 +20,10 @@ export function parseSize(
 ): { width: number; height: number } | null {
   if (!size || size === "auto") return null;
   const m = /^(\d{2,5})x(\d{2,5})$/.exec(size);
-  return m ? { width: Number(m[1]), height: Number(m[2]) } : null;
+  if (!m) return null;
+  const width = Number(m[1]);
+  const height = Number(m[2]);
+  return width > 0 && height > 0 ? { width, height } : null;
 }
 
 const PNG_SIGNATURE = Buffer.from([
@@ -33,6 +37,20 @@ export function sniffMime(bytes: Buffer): string {
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return "image/jpeg";
   if (bytes.subarray(0, 4).toString("ascii") === "RIFF") return "image/webp";
   return "image/png";
+}
+
+/** Parses an HTTP 200 image-provider response body as JSON, throwing a
+ *  diagnostic Error instead of a raw SyntaxError when a proxy or gateway
+ *  returns HTML or truncated text. */
+export function parseImageJsonResponse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const excerpt = text.replace(/\s+/g, " ").trim().slice(0, 200);
+    throw new Error(
+      `Image provider returned a non-JSON response: ${excerpt || "(empty body)"}`,
+    );
+  }
 }
 
 /** `data:image/png;base64,…` → payload. Plain http(s) URLs return null: we do
@@ -137,6 +155,7 @@ export async function detectForgeCouple(
     fetchImpl?: typeof fetch;
     headers?: Record<string, string>;
     now?: () => number;
+    signal?: AbortSignal;
   } = {},
 ): Promise<ForgeCoupleDetection> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -144,9 +163,17 @@ export async function detectForgeCouple(
   const base = baseUrl.replace(/\/+$/, "");
   const cached = forgeCoupleCache.get(base);
   if (cached && now() < cached.until) return cached.value;
+  if (options.signal?.aborted) return { detected: false };
 
-  const value = await probeForgeCouple(base, options.headers ?? {}, fetchImpl);
-  forgeCoupleCache.set(base, { until: now() + FORGE_COUPLE_TTL_MS, value });
+  const value = await probeForgeCouple(
+    base,
+    options.headers ?? {},
+    fetchImpl,
+    options.signal,
+  );
+  if (!options.signal?.aborted) {
+    forgeCoupleCache.set(base, { until: now() + FORGE_COUPLE_TTL_MS, value });
+  }
   return value;
 }
 
@@ -154,9 +181,18 @@ async function probeForgeCouple(
   base: string,
   headers: Record<string, string>,
   fetchImpl: typeof fetch,
+  externalSignal?: AbortSignal,
 ): Promise<ForgeCoupleDetection> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FORGE_COUPLE_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      return { detected: false };
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   try {
     const res = await fetchImpl(`${base}/sdapi/v1/script-info`, {
       method: "GET",
@@ -172,6 +208,7 @@ async function probeForgeCouple(
     return { detected: false };
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
   }
 }
 

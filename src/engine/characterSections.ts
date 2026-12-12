@@ -109,7 +109,7 @@ export function splitContentSections(content: string): {
   preamble: string;
   sections: ContentSection[];
 } {
-  const lines = content.split("\n");
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
   const sections: ContentSection[] = [];
   const preamble: string[] = [];
   let current: ContentSection | null = null;
@@ -157,7 +157,10 @@ export function joinContentSections(
   preamble = "",
 ): string {
   const parts: string[] = [];
-  if (preamble) parts.push(preamble);
+  if (preamble) {
+    parts.push(preamble);
+    if (sections.length > 0) parts.push("\n\n");
+  }
   sections.forEach((s, idx) => {
     if (idx > 0) {
       const prev = sections[idx - 1];
@@ -271,7 +274,17 @@ export function renameContentSection(
   const { preamble, sections } = splitContentSections(content);
   const fromKey = from.trim().toLowerCase();
   const toName = to.trim();
+  const toKey = toName.toLowerCase();
   if (!toName) return content;
+  if (!sections.some((s) => s.header.trim().toLowerCase() === fromKey)) {
+    return content;
+  }
+  if (
+    toKey !== fromKey &&
+    sections.some((s) => s.header.trim().toLowerCase() === toKey)
+  ) {
+    return content;
+  }
   return joinContentSections(
     sections.map((s) =>
       s.header.trim().toLowerCase() === fromKey ? { ...s, header: toName } : s,
@@ -283,14 +296,7 @@ export function renameContentSection(
 /** Seed a character instance memorySummary from the [Personality] section.
  *  Falls back to the existing neutral default when no bullet exists. */
 export function seedMemorySummary(name: string, content: string): string {
-  const { sections } = splitContentSections(content);
-  const personality = sections.find(
-    (s) => s.header.toLowerCase() === "personality",
-  );
-  const firstBullet = personality?.body
-    .split("\n")
-    .map((l) => l.trim().replace(/^-\s*/, ""))
-    .find((l) => l.length > 0 && !/^\(/.test(l));
+  const firstBullet = summaryFromContent(content);
   if (firstBullet) {
     return `${name} — ${firstBullet.slice(0, 100)}`;
   }
@@ -414,7 +420,7 @@ export function addSectionItem(
   section: string,
   item: string,
 ): SectionItemResult {
-  const trimmed = item.trim();
+  const trimmed = item.replace(/^\s*-\s+/, "").trim();
   if (!trimmed)
     return { content, applied: false, rejectedReason: "empty item" };
   const { body, present } = sectionBodyOf(content, section);
@@ -423,7 +429,7 @@ export function addSectionItem(
     return { content, applied: true };
   }
   const nextBody =
-    (present && body.trim() && body.trim() !== "(not established)"
+    (present && !isStubSection({ header: section, body })
       ? body.replace(/\s*$/, "\n")
       : "") + `- ${trimmed}`;
   return { content: rebuildSection(content, section, nextBody), applied: true };
@@ -475,8 +481,12 @@ export function replaceSectionItem(
   const idx = lines.findIndex((l) => normalizeBullet(l) === target);
   if (idx < 0)
     return { content, applied: false, rejectedReason: "no matching item" };
+  const cleanedTo = to.replace(/^\s*-\s+/, "").trim();
+  if (!cleanedTo) {
+    return { content, applied: false, rejectedReason: "empty item" };
+  }
   const next = [...lines];
-  next[idx] = `- ${to.trim()}`;
+  next[idx] = `- ${cleanedTo}`;
   return {
     content: rebuildSection(content, section, next.join("\n")),
     applied: true,

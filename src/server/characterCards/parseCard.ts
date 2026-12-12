@@ -1,4 +1,4 @@
-import { extractCharaPayload } from "./pngText";
+import { extractCharaPayload, PNG_SIG, parseCharaJsonPayload } from "./pngText";
 
 export interface ParsedCard {
   name: string;
@@ -12,11 +12,7 @@ export interface ParsedCard {
 }
 /** Parse a CCv2 card from raw bytes. Throws Error with a readable message on failure. */
 export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
-  const isPng =
-    bytes.length >= 8 &&
-    bytes
-      .subarray(0, 8)
-      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const isPng = bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIG);
   let raw: unknown;
   if (isPng) {
     const payload = extractCharaPayload(bytes);
@@ -26,18 +22,7 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
       );
     // Real CCv2 cards base64-encode the card JSON inside the `chara` chunk.
     // Try base64 first, then fall back to raw JSON for non-conforming cards.
-    const candidates = [
-      Buffer.from(payload, "base64").toString("utf8"),
-      payload,
-    ];
-    for (const candidate of candidates) {
-      try {
-        raw = JSON.parse(candidate);
-        break;
-      } catch {
-        // try next candidate
-      }
-    }
+    raw = parseCharaJsonPayload(payload);
     if (raw === undefined) throw new Error("Card data is not valid JSON.");
   } else {
     try {
@@ -45,6 +30,9 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
     } catch {
       throw new Error("Card data is not valid JSON.");
     }
+  }
+  if (typeof raw !== "object" || raw === null) {
+    throw new Error("Card JSON has no `data` object.");
   }
   const spec = (raw as { spec?: string }).spec;
   let data: Record<string, unknown>;
@@ -65,9 +53,6 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
     // V1 (TavernAI / pygmalion-era) card: flat object, no `spec`, no `data`
     // wrapper. The top-level object IS the field map (matches SillyTavern's
     // `jsonData.spec === undefined` → v1 import gate).
-    if (typeof raw !== "object" || raw === null) {
-      throw new Error("Card JSON has no `data` object.");
-    }
     data = raw as Record<string, unknown>;
   }
 

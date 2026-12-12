@@ -22,14 +22,16 @@ export function expandMacros(
   charName: string,
   playerName: string,
 ): string {
-  return text.replace(CHAR_RE, charName).replace(USER_RE, playerName);
+  return text
+    .replace(CHAR_RE, () => charName)
+    .replace(USER_RE, () => playerName);
 }
 
 /** `{{user}}` only; `{{char}}` is deliberately left literal. For shared or ownerless
  *  text — a lorebook entry belongs to no single character, and neither does a block
  *  covering several of them. Guessing an owner would substitute the wrong name. */
 export function expandUserMacro(text: string, playerName: string): string {
-  return text.replace(USER_RE, playerName);
+  return text.replace(USER_RE, () => playerName);
 }
 
 /**
@@ -410,7 +412,10 @@ export function evaluatePromptMacros(
     if (!entry.enabled) continue;
     if (entry.marker) {
       // Record Engine Marker surface emission when its compiled content is non-empty.
-      if (entry.id === "charDescription" && (ctx.charDescription ?? "").trim()) {
+      if (
+        entry.id === "charDescription" &&
+        (ctx.charDescription ?? "").trim()
+      ) {
         emittedSurfaces.add("charDescription");
       } else if (
         entry.id === "personaDescription" &&

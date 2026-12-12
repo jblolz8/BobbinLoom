@@ -1,12 +1,13 @@
 import type { ProviderConnection, RegionDirection } from "../../schemas";
 import { authHeaders } from "../httpAuth";
 import type { ResolvedProviderConfig } from "../providerConfig";
-import { linkExternalAbort } from "../provider/openaiClient";
+import { linkExternalAbort, TimeoutError } from "../provider/openaiClient";
 import { A1111_API_MISSING_HINT } from "../providerRegistry";
 import {
   clampChars,
   detectForgeCouple,
   modelFromRawBody,
+  parseImageJsonResponse,
   parseSize,
   sniffMime,
 } from "./shared";
@@ -106,6 +107,12 @@ function lenientNumber(value: unknown): number | undefined {
  *  A 404 gets the one cause that is worth naming: without `--api` the WebUI
  *  answers 404 on EVERY `/sdapi/v1/*` route, so "Not Found" alone leaves the
  *  user with nothing to check. */
+function makeAbortError(): Error {
+  return Object.assign(new Error("Image generation aborted"), {
+    name: "AbortError",
+  });
+}
+
 function a1111HttpError(status: number, text: string): Error {
   const excerpt = text.replace(/\s+/g, " ").trim().slice(0, 300);
   const hint = status === 404 ? ` — ${A1111_API_MISSING_HINT}` : "";
@@ -142,6 +149,7 @@ export class A1111Provider implements ImageProvider {
   async generateImage(
     req: ImageGenerationRequest,
   ): Promise<ImageGenerationResult> {
+    if (req.signal?.aborted) throw makeAbortError();
     const start = Date.now();
     // The re-send path skips region planning entirely: `regionPlan` exists to
     // decide whether to ADD the extension's `alwayson_scripts` entry, and a body
@@ -150,6 +158,7 @@ export class A1111Provider implements ImageProvider {
     // the body. (An extension uninstalled since the original render is then the
     // WebUI's own 422, reported verbatim.)
     const plan = req.rawBody ? null : await this.regionPlan(req);
+    if (req.signal?.aborted) throw makeAbortError();
     const body = req.rawBody ?? buildTxt2ImgBody(req, this.connection, plan);
 
     // Cancellation is a POST. `once` keeps it to exactly one interrupt per
@@ -163,16 +172,23 @@ export class A1111Provider implements ImageProvider {
     // progress sample for a finished job would move the caller's bar backwards.
     let settled = false;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    const pollAbortController = new AbortController();
 
     const pollProgress = async (): Promise<void> => {
-      const { signal, cancel } = timeoutSignal(A1111_PROGRESS_TIMEOUT_MS);
+      if (settled || pollAbortController.signal.aborted) return;
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(),
+        A1111_PROGRESS_TIMEOUT_MS,
+      );
+      const unlink = linkExternalAbort(pollAbortController.signal, controller);
       try {
         const res = await this.fetchImpl(
           `${this.config.baseUrl}/sdapi/v1/progress?skip_current_image=true`,
           {
             method: "GET",
             headers: authHeaders(this.config.apiKey, "a1111"),
-            signal,
+            signal: controller.signal,
           },
         );
         if (!res.ok || settled) return;
@@ -190,7 +206,8 @@ export class A1111Provider implements ImageProvider {
         // which is a reason to fail a generation that is otherwise fine. A
         // throwing callback is swallowed for the same reason.
       } finally {
-        cancel();
+        clearTimeout(timer);
+        unlink();
       }
     };
 
@@ -216,30 +233,41 @@ export class A1111Provider implements ImageProvider {
       const text = await res.text();
       if (!res.ok) throw a1111HttpError(res.status, text);
 
-      const parsed = JSON.parse(text) as { images?: string[]; info?: unknown };
-      const payloads = Array.isArray(parsed.images) ? parsed.images : [];
+      const rawParsed = parseImageJsonResponse(text);
+      const parsed =
+        rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed)
+          ? (rawParsed as { images?: unknown; info?: unknown })
+          : null;
+      const payloads = Array.isArray(parsed?.images) ? parsed.images : [];
       if (!payloads.length)
         throw new Error("Image provider returned no image data");
 
+      const images = payloads.map((b64) => {
+        if (typeof b64 !== "string")
+          throw new Error("Image provider returned no image data");
+        // The mime comes from the BYTES: the WebUI hands back bare base64 with
+        // no filename and no format field, and a wrong content-type would put
+        // a mislabelled file in the content-addressed store.
+        const bytes = Buffer.from(b64, "base64");
+        if (!bytes.length)
+          throw new Error("Image provider returned no image data");
+        return { bytes, mime: sniffMime(bytes) };
+      });
+
       return {
-        images: payloads.map((b64) => {
-          // The mime comes from the BYTES: the WebUI hands back bare base64 with
-          // no filename and no format field, and a wrong content-type would put
-          // a mislabelled file in the content-addressed store.
-          const bytes = Buffer.from(b64, "base64");
-          return { bytes, mime: sniffMime(bytes) };
-        }),
+        images,
         model: modelFromRawBody(req.rawBody) ?? this.config.model,
         providerId: this.config.providerId,
         // The seed the WebUI used, read back out of `info` — absent when it did
         // not say, which is honest, unlike reporting the -1 we sent.
-        seed: seedFromInfo(parsed.info),
-        durationMs: Date.now() - start,
+        seed: seedFromInfo(parsed?.info),
+        durationMs: Math.max(0, Date.now() - start),
         rawRequest: JSON.stringify(body),
         rawOutput: text,
       };
     } finally {
       settled = true;
+      pollAbortController.abort();
       if (pollTimer) clearTimeout(pollTimer);
       req.signal?.removeEventListener("abort", interrupt);
     }
@@ -253,10 +281,11 @@ export class A1111Provider implements ImageProvider {
     signal?: AbortSignal,
   ): Promise<Response> {
     const controller = new AbortController();
-    const requestTimeout = setTimeout(
-      () => controller.abort(),
-      this.config.timeoutMs,
-    );
+    let timedOut = false;
+    const requestTimeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.config.timeoutMs);
     const unlink = linkExternalAbort(signal, controller);
     try {
       return await this.fetchImpl(`${this.config.baseUrl}/sdapi/v1/txt2img`, {
@@ -268,6 +297,12 @@ export class A1111Provider implements ImageProvider {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
+    } catch (error) {
+      if (timedOut && !signal?.aborted) {
+        void this.sendInterrupt();
+        throw new TimeoutError(this.config.timeoutMs);
+      }
+      throw error;
     } finally {
       clearTimeout(requestTimeout);
       unlink();
@@ -311,6 +346,7 @@ export class A1111Provider implements ImageProvider {
     const detection = await detectForgeCouple(this.config.baseUrl, {
       fetchImpl: this.fetchImpl,
       headers: authHeaders(this.config.apiKey, "a1111"),
+      signal: req.signal,
     });
     if (!detection.detected || !detection.title) return null;
     return {
@@ -332,15 +368,26 @@ function buildTxt2ImgBody(
   conn: ProviderConnection,
   plan: RegionPlan = null,
 ): Record<string, unknown> {
+  // With regions engaged the prompt is REBUILT from the groups, so the
+  // separator we hand the extension is literally the one it will find — a
+  // prompt normalized one way and advertised another way would silently be a
+  // single region. Re-derive surviving groups AFTER clamping so `mapping.length`
+  // always matches the groups actually sent (and omit Forge Couple if clamping
+  // leaves fewer than 3 valid groups).
+  const clampedPrompt = clampChars(
+    plan ? plan.groups.join(FORGE_COUPLE_SEPARATOR) : req.prompt,
+    A1111_IMAGE_PROMPT_CAP,
+  );
+  const survivingGroups = plan ? promptGroups(clampedPrompt) : [];
+  const activePlan =
+    plan && survivingGroups.length >= 3
+      ? { ...plan, groups: survivingGroups }
+      : null;
+
   const body: Record<string, unknown> = {
-    // With regions engaged the prompt is REBUILT from the groups, so the
-    // separator we hand the extension is literally the one it will find — a
-    // prompt normalized one way and advertised another way would silently be a
-    // single region.
-    prompt: clampChars(
-      plan ? plan.groups.join(FORGE_COUPLE_SEPARATOR) : req.prompt,
-      A1111_IMAGE_PROMPT_CAP,
-    ),
+    prompt: activePlan
+      ? activePlan.groups.join(FORGE_COUPLE_SEPARATOR)
+      : clampedPrompt,
     seed: req.seed ?? -1, // A1111: -1 = random (0 is a real seed)
     n_iter: 1,
     batch_size: Math.min(Math.max(req.variants ?? 1, 1), 4),
@@ -366,10 +413,10 @@ function buildTxt2ImgBody(
     // Explicit, so "one request" never depends on a fork's default.
     body.override_settings_restore_afterwards = true;
   }
-  if (plan) {
+  if (activePlan) {
     body.alwayson_scripts = {
-      [plan.script]: {
-        args: forgeCoupleArgs(plan.direction, plan.groups.length),
+      [activePlan.script]: {
+        args: forgeCoupleArgs(activePlan.direction, activePlan.groups.length),
       },
     };
   }

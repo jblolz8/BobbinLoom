@@ -1453,12 +1453,9 @@ describe("provider connections — the model field", () => {
       },
     });
 
-    // 500, not 400: a ZodError thrown in a handler reaches Fastify's default
-    // error path, so a validation problem is reported as an Internal Server
-    // Error. That is pre-existing behaviour on every provider route (and it is
-    // what made the a1111 500 look like a crash); the assertion pins the status
-    // quo so the message is at least asserted, and the mapping is a follow-up.
-    expect(res.statusCode).toBe(500);
+    // BUG-141: provider routes now validate via `parseRouteBody()` and return
+    // HTTP 400 with the Zod validation detail rather than leaking a 500.
+    expect(res.statusCode).toBe(400);
     expect(res.body).toContain("model");
     expect(res.body).toContain("A text connection needs a model id.");
   });

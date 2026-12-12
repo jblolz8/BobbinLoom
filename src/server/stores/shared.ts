@@ -6,7 +6,7 @@ import {
   readdirSync,
   statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Playthrough } from "../../schemas";
 import {
   isBackupEntryName,
@@ -38,7 +38,12 @@ export function folderContainsId(folder: string, id: string): boolean {
   }
   return files.some((f) => {
     const r = readJsonFile(join(folder, f));
-    return r.ok && (r.data as { id?: unknown }).id === id;
+    return (
+      r.ok &&
+      typeof r.data === "object" &&
+      r.data !== null &&
+      (r.data as { id?: unknown }).id === id
+    );
   });
 }
 
@@ -65,7 +70,45 @@ export function findFolderContainingId(dir: string, id: string): string | null {
   return null;
 }
 
+/**
+ * True when `id` is a safe single-segment playthrough identifier (no empty/dot
+ * segments, path separators, or NUL bytes).
+ */
+export function isValidPlaythroughId(id: string): boolean {
+  if (!id || id === "." || id === "..") return false;
+  if (id.includes("/") || id.includes("\\") || id.includes("\0")) return false;
+  return true;
+}
+
+/**
+ * True when `id` is a valid single-segment identifier AND `resolve(dir, id)`
+ * stays strictly inside `resolve(dir)` (guards against traversal and Windows
+ * drive-relative escapes).
+ */
+export function isSafePlaythroughId(dir: string, id: string): boolean {
+  if (!isValidPlaythroughId(id)) return false;
+  const base = resolve(dir);
+  const target = resolve(base, id);
+  const rel = relative(base, target);
+  return (
+    Boolean(rel) &&
+    rel !== "." &&
+    rel !== ".." &&
+    !rel.startsWith("..") &&
+    !isAbsolute(rel) &&
+    !rel.includes("/") &&
+    !rel.includes("\\")
+  );
+}
+
+function assertSafePlaythroughId(dir: string, id: string): void {
+  if (!isSafePlaythroughId(dir, id)) {
+    throw new Error(`Invalid playthrough id: ${JSON.stringify(id)}`);
+  }
+}
+
 export function playthroughFolderPath(dir: string, id: string): string {
+  assertSafePlaythroughId(dir, id);
   return join(dir, id);
 }
 
@@ -82,6 +125,7 @@ export function playthroughImagesDir(dir: string, id: string): string {
 }
 
 export function legacyFlatPlaythroughPath(dir: string, id: string): string {
+  assertSafePlaythroughId(dir, id);
   return join(dir, `${id}.json`);
 }
 
@@ -98,6 +142,7 @@ export function linkOrCopyFile(src: string, dest: string): void {
 
 export function collectPlaythroughImageRefs(
   playthrough: Playthrough,
+  options?: { includeCover?: boolean },
 ): Set<string> {
   const refs = new Set<string>();
   for (const message of playthrough.messages ?? []) {
@@ -122,7 +167,9 @@ export function collectPlaythroughImageRefs(
       }
     }
   }
-  if (playthrough.cover?.file) refs.add(playthrough.cover.file);
+  if (options?.includeCover !== false && playthrough.cover?.file) {
+    refs.add(playthrough.cover.file);
+  }
   return refs;
 }
 

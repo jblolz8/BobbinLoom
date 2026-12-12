@@ -241,6 +241,13 @@ export function createTurnStreamParser(): {
   }
 
   function appendNarrativeChar(ch: string, narrativeChunk: string[]) {
+    if (ch.length === 1) {
+      const code = ch.charCodeAt(0);
+      if (code >= 0xd800 && code <= 0xdfff) {
+        handleUnicodeCodeUnit(code, narrativeChunk);
+        return;
+      }
+    }
     if (pendingHighSurrogate !== null) {
       narrativeChunk.push(String.fromCharCode(pendingHighSurrogate));
       pendingHighSurrogate = null;

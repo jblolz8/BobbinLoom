@@ -188,10 +188,17 @@ export function timestampSuffix(): string {
   );
 }
 
-/** path + suffix, or a timestamped variant when the plain suffix is taken. */
+/** path + suffix, or a timestamped (and collision-suffixed) variant when taken. */
 function nextSuffixPath(path: string, suffix: string): string {
-  if (!existsSync(path + suffix)) return path + suffix;
-  return `${path}${suffix}.${timestampSuffix()}`;
+  const plain = path + suffix;
+  if (!existsSync(plain)) return plain;
+  const base = `${plain}.${timestampSuffix()}`;
+  if (!existsSync(base)) return base;
+  let counter = 1;
+  while (existsSync(`${base}.${counter}`)) {
+    counter += 1;
+  }
+  return `${base}.${counter}`;
 }
 
 /** Copy `path` to `path + ".bak"` (timestamped if the plain `.bak` already

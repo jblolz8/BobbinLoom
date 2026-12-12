@@ -22,6 +22,7 @@ import {
   getPersona,
   getPlaythroughRecord,
   getPlaythroughRecordAsync,
+  isSafePlaythroughId,
   listPlaythroughSummaries,
   listPlaythroughTimelines,
   loadDefaultPersona,
@@ -55,7 +56,13 @@ import {
   buildTokenUsage,
   executeTurn,
 } from "../turnActions";
-import { imageFilePath, sweepOrphansInDataDir } from "../imageStore";
+import {
+  ensureImageInPlaythroughStore,
+  imageFilePath,
+  pinPendingImage,
+  sweepOrphansInDataDir,
+  unpinPendingImage,
+} from "../imageStore";
 import { resolvePlaythroughCover } from "../coverResolver";
 import {
   loadPromptConfig,
@@ -67,7 +74,10 @@ import {
   clearGenerationProgress,
 } from "../generationProgress";
 import { applyStatePatch } from "../../engine/stateMutations";
-import { ensureAllSections } from "../../engine/characterFormat";
+import {
+  ensureAllSections,
+  normalizedContentSectionNames,
+} from "../../engine/characterFormat";
 import { seedMemorySummary } from "../../engine/characterSections";
 import { buildFleshOutStoryContext } from "../stateActions";
 import {
@@ -191,6 +201,9 @@ export const playthroughRoutes: FastifyPluginAsync<
   const personasDir = options.personasDir;
   const lorebooksDir = options.lorebooksDir;
   const manager = options.manager ?? providerManager;
+  const getLorebookLookup = lorebooksDir
+    ? (id: string) => getLorebook(id, lorebooksDir)
+    : undefined;
 
   app.get("/api/playthroughs/generate/progress", async (request, reply) => {
     const query = z
@@ -215,12 +228,19 @@ export const playthroughRoutes: FastifyPluginAsync<
 
     const includeTimelineBranches = query.includeBranches === "true";
 
-    const page = query.page ? parseInt(query.page, 10) : undefined;
+    const parsePaginationCoord = (raw: string): number => {
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : 1;
+    };
+    const page =
+      query.page !== undefined && query.page !== ""
+        ? parsePaginationCoord(query.page)
+        : undefined;
     const pageSize =
       query.pageSize === "all"
         ? "all"
-        : query.pageSize
-          ? parseInt(query.pageSize, 10)
+        : query.pageSize !== undefined && query.pageSize !== ""
+          ? parsePaginationCoord(query.pageSize)
           : undefined;
     const tags = query.tags
       ? query.tags
@@ -235,6 +255,10 @@ export const playthroughRoutes: FastifyPluginAsync<
     // timeline listing, which really do walk the state.
     // The cover resolver is injected (see `PlaythroughSummaryOptions`): it needs the image
     // store, which imports the store back, so the wiring lives here rather than in the store.
+    const libraryPortraitCache = new Map<
+      string,
+      { id: string; avatarUpdatedAt?: number } | null
+    >();
     return listPlaythroughSummaries(dataDir, {
       includeTimelineBranches,
       lineageFilter: query.lineageFilter,
@@ -245,12 +269,23 @@ export const playthroughRoutes: FastifyPluginAsync<
       sortBy: query.sortBy,
       sortDir: query.sortDir,
       resolveCover: (p) =>
-        resolvePlaythroughCover(p, { imagesDir, dataDir, charactersDir }),
+        resolvePlaythroughCover(p, {
+          imagesDir,
+          dataDir,
+          charactersDir,
+          libraryPortraitCache,
+        }),
     });
   });
 
   app.post("/api/playthroughs", async (request, reply) => {
-    const body = CreatePlaythroughBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      CreatePlaythroughBody,
+      request.body ?? {},
+      reply,
+      "playthrough creation payload",
+    );
+    if (!body) return;
     // No preset is bound at creation: the prompt configuration is global and
     // read at generation time, so a playthrough carries none of its own.
     const playthrough = body.blank
@@ -303,7 +338,13 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.put("/api/playthroughs/:id", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = RenameBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      RenameBody,
+      request.body ?? {},
+      reply,
+      "rename payload",
+    );
+    if (!body) return;
     const updated = await withPlaythroughLock(dataDir, params.id, () =>
       renamePlaythroughRecord(dataDir, params.id, body.name),
     );
@@ -314,7 +355,13 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.put("/api/playthroughs/:id/tags", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = TagsBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      TagsBody,
+      request.body ?? {},
+      reply,
+      "tags payload",
+    );
+    if (!body) return;
     const updated = await withPlaythroughLock(dataDir, params.id, () =>
       setPlaythroughTagsRecord(dataDir, params.id, body.tags),
     );
@@ -506,20 +553,51 @@ export const playthroughRoutes: FastifyPluginAsync<
   // before anything touches the disk.
   app.post("/api/playthroughs/:id/cover", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = CoverBody.parse(request.body ?? {});
+    const body = parseRouteBody(
+      CoverBody,
+      request.body ?? {},
+      reply,
+      "cover payload",
+    );
+    if (!body) return;
+    if (!isSafePlaythroughId(dataDir, params.id)) {
+      return reply.code(404).send({ error: "Playthrough not found" });
+    }
     if (!imageFilePath(body.file, imagesDir, dataDir, params.id)) {
       return reply.code(400).send({ error: "Unknown image file" });
     }
-    const updated = await withPlaythroughLock(dataDir, params.id, () =>
-      setPlaythroughCoverRecord(dataDir, params.id, {
-        file: body.file,
-      }),
-    );
-    if (!updated)
+    const outcome = await withPlaythroughLock(dataDir, params.id, () => {
+      if (!getPlaythroughRecord(dataDir, params.id)) {
+        return { status: 404 as const };
+      }
+      pinPendingImage(body.file);
+      try {
+        if (
+          !ensureImageInPlaythroughStore(
+            body.file,
+            imagesDir,
+            dataDir,
+            params.id,
+          )
+        ) {
+          return { status: 400 as const };
+        }
+        const updated = setPlaythroughCoverRecord(dataDir, params.id, {
+          file: body.file,
+        });
+        if (!updated) return { status: 404 as const };
+        return { status: 200 as const, updated };
+      } finally {
+        unpinPendingImage(body.file);
+      }
+    });
+    if (outcome.status === 404)
       return reply.code(404).send({ error: "Playthrough not found" });
+    if (outcome.status === 400)
+      return reply.code(400).send({ error: "Unknown image file" });
     // The whole document, like the rename route: the client already treats that response as
     // the authoritative record.
-    return updated;
+    return outcome.updated;
   });
 
   // Clearing hands the card back to the automatic chain (latest image → present cast →
@@ -567,12 +645,16 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.post("/api/playthroughs/:id/branch", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = z
-      .object({
+    const body = parseRouteBody(
+      z.object({
         messageId: z.string().min(1),
         name: z.string().optional(),
-      })
-      .parse(request.body ?? {});
+      }),
+      request.body ?? {},
+      reply,
+      "branch payload",
+    );
+    if (!body) return;
     const branched = await withPlaythroughLock(dataDir, params.id, () =>
       branchPlaythroughRecord(dataDir, params.id, body.messageId, body.name),
     );
@@ -710,6 +792,9 @@ export const playthroughRoutes: FastifyPluginAsync<
               fleshed,
               char,
               contextWindow,
+              getLorebookLookup
+                ? { getLorebook: getLorebookLookup }
+                : undefined,
             );
             let content = await characterProvider.generateCharacterSheet(
               {
@@ -721,6 +806,15 @@ export const playthroughRoutes: FastifyPluginAsync<
               controller.signal,
               promptConfig?.characterFormat,
             );
+            if (
+              !content ||
+              !content.trim() ||
+              normalizedContentSectionNames(content).length === 0
+            ) {
+              throw new Error(
+                "The AI provider returned an empty or invalid character sheet",
+              );
+            }
             content = ensureAllSections(content, promptConfig?.characterFormat);
             const memorySummary = seedMemorySummary(char.name, content);
 
@@ -767,6 +861,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           ),
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
+          ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
         },
         promptConfig ?? loadPromptConfig(settingsDir).promptConfig,
       );
@@ -856,23 +951,20 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.put("/api/playthroughs/:id/context", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const parsedBody = UpdatePlaythroughContextBody.safeParse(
+    const body = parseRouteBody(
+      UpdatePlaythroughContextBody,
       request.body ?? {},
+      reply,
+      "playthrough context payload",
     );
-    if (!parsedBody.success) {
-      return reply.code(400).send({
-        error: `Invalid playthrough context payload: ${parsedBody.error.issues.map((i) => i.message).join("; ")}`,
-      });
-    }
+    if (!body) return;
 
     const result = await withPlaythroughLock(dataDir, params.id, () =>
       updatePlaythroughContextAction(
         dataDir,
         params.id,
-        parsedBody.data,
-        lorebooksDir
-          ? { getLorebook: (id) => getLorebook(id, lorebooksDir) }
-          : undefined,
+        body,
+        getLorebookLookup ? { getLorebook: getLorebookLookup } : undefined,
       ),
     );
     if (!result.ok) {
@@ -998,6 +1090,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         {
           scope: body.scope,
           recentCount: body.recentCount,
+          ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
         },
       );
       if (controller.signal.aborted) return;
@@ -1036,6 +1129,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         {
           scope: body.scope,
           recentCount: body.recentCount,
+          ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
         },
       );
       if (controller.signal.aborted) return;
@@ -1097,6 +1191,7 @@ export const playthroughRoutes: FastifyPluginAsync<
             maxTokens: manager.getMaxTokens(
               manager.characterTextProviderId() ?? undefined,
             ),
+            ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
           },
         },
         controller.signal,
@@ -1142,6 +1237,11 @@ export const playthroughRoutes: FastifyPluginAsync<
         error: `Need at least ${MIN_CHAPTER_MESSAGES} messages before closing a chapter. Play a bit longer!`,
       });
     }
+    const expectedMessages = chapterMsgs.map((m) => ({
+      id: m.id,
+      content: m.content,
+      editedAt: m.editedAt,
+    }));
     const transcript = chapterMsgs
       .map((m) => m.role.toUpperCase() + ": " + m.content)
       .join("\n");
@@ -1192,6 +1292,8 @@ export const playthroughRoutes: FastifyPluginAsync<
           : {}),
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
         embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
+        ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+        expectedMessages,
       },
     );
 
@@ -1260,26 +1362,20 @@ export const playthroughRoutes: FastifyPluginAsync<
       const params = z
         .object({ id: z.string(), chapterId: z.string() })
         .parse(request.params);
-      const parsedBody = z
-        .object({
+      const body = parseRouteBody(
+        z.object({
           name: z.string().optional(),
           shortDescription: z.string().optional(),
           fullSummary: z.string().optional(),
-        })
-        .safeParse(request.body ?? {});
-      if (!parsedBody.success) {
-        return reply.code(400).send({
-          error: `Invalid chapter update payload: ${parsedBody.error.issues.map((i) => i.message).join("; ")}`,
-        });
-      }
+        }),
+        request.body ?? {},
+        reply,
+        "chapter update payload",
+      );
+      if (!body) return;
 
       const result = await withPlaythroughLock(dataDir, params.id, () =>
-        updateChapterAction(
-          dataDir,
-          params.id,
-          params.chapterId,
-          parsedBody.data,
-        ),
+        updateChapterAction(dataDir, params.id, params.chapterId, body),
       );
       if (!result.ok)
         return reply.code(result.status).send({ error: result.error });
@@ -1289,17 +1385,16 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   app.put("/api/playthroughs/:id/meta-summary", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const parsedBody = z
-      .object({ summary: z.string() })
-      .safeParse(request.body ?? {});
-    if (!parsedBody.success) {
-      return reply.code(400).send({
-        error: `Invalid meta-summary payload: ${parsedBody.error.issues.map((i) => i.message).join("; ")}`,
-      });
-    }
+    const body = parseRouteBody(
+      z.object({ summary: z.string() }),
+      request.body ?? {},
+      reply,
+      "meta-summary payload",
+    );
+    if (!body) return;
 
     const result = await withPlaythroughLock(dataDir, params.id, () =>
-      updateMetaSummaryAction(dataDir, params.id, parsedBody.data.summary),
+      updateMetaSummaryAction(dataDir, params.id, body.summary),
     );
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });

@@ -3,6 +3,7 @@ import {
   type ResolvedProviderConfig,
 } from "../providerConfig";
 import { requestWithRetry } from "./openaiClient";
+import { extractMessageContent } from "./patchParser";
 
 export type CompletionChatMessage = {
   role: "system" | "user" | "assistant";
@@ -36,25 +37,6 @@ export type RunStructuredCompletionOptions<T> = RunChatCompletionOptions & {
   rejectOnLength?: string;
   parse: (result: ChatCompletionResult) => T;
 };
-
-function extractMessageContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    const parts: string[] = [];
-    for (const part of content) {
-      if (
-        part &&
-        typeof part === "object" &&
-        "text" in part &&
-        typeof (part as { text?: unknown }).text === "string"
-      ) {
-        parts.push((part as { text: string }).text);
-      }
-    }
-    return parts.join("");
-  }
-  return "";
-}
 
 export function extractChatChoice(rawOutput: string): {
   rawContent: string;

@@ -13,7 +13,7 @@ import {
   setDefaultPersonaRecord,
   updatePersonaRecord,
 } from "../store";
-import { transcodeToWebp } from "../imageTranscode";
+import { decodeBase64UploadToWebp } from "../imagePipeline";
 import { exportPersonaPackage, importPersonaPackage } from "../personaCards";
 import { ClothingItemSchema, ExportFormatSchema } from "../../schemas";
 import { parseRouteBody } from "./helpers";
@@ -145,14 +145,21 @@ export const personaRoutes: FastifyPluginAsync<PersonaRoutesOptions> = async (
         "persona avatar upload",
       );
       if (!body) return;
-      const bytes = Buffer.from(body.dataBase64, "base64");
-      const rawExt = body.fileName?.split(".").pop() || "png";
-      const transcoded = await transcodeToWebp(bytes, rawExt);
+      if (!getPersona(params.id, personasDir)) {
+        return reply.code(404).send({ error: "Persona not found" });
+      }
+      const decoded = await decodeBase64UploadToWebp(
+        body.dataBase64,
+        body.fileName,
+      );
+      if (!decoded.ok) {
+        return reply.code(decoded.status).send({ error: decoded.error });
+      }
       const updated = savePersonaAvatar(
         params.id,
         body.type,
-        transcoded.bytes,
-        transcoded.ext,
+        decoded.transcoded.bytes,
+        decoded.transcoded.ext,
         personasDir,
       );
       if (!updated)

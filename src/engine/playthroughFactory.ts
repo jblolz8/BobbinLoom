@@ -22,6 +22,7 @@ import {
   STARTER_INVENTORY,
   STARTER_WORLD_STATE,
 } from "./demoData";
+import { pruneLorebookTimingStates } from "./lorebookScanner";
 
 function newId(prefix: string): string {
   const cryptoObj = globalThis.crypto as Crypto | undefined;
@@ -496,10 +497,31 @@ export function restoreSnapshotState(
   }
 
   // Live Journal Context: keep `target.lorebookIds` (AI turns never mutate it,
-  // so attaching a lorebook mid-story and clicking Retry must keep it attached).
-  target.lorebookTimingStates = snapshot.lorebookTimingStates
-    ? clone(snapshot.lorebookTimingStates)
-    : undefined;
+  // so attaching a lorebook mid-story and clicking Retry must keep it attached),
+  // and prune restored timing states against surviving attached lorebooks.
+  if (snapshot.lorebookTimingStates) {
+    const clonedTiming = clone(snapshot.lorebookTimingStates);
+    const survivingIds = target.lorebookIds ?? [];
+    const survivingSet = new Set(survivingIds);
+    const detachedAnyBook = (snapshot.lorebookIds ?? []).some(
+      (id) => !survivingSet.has(id),
+    );
+    const pruned = detachedAnyBook
+      ? pruneLorebookTimingStates(clonedTiming, survivingIds)
+      : Object.fromEntries(
+          Object.entries(clonedTiming).filter(([key]) => {
+            const sep = key.lastIndexOf(":");
+            return sep <= 0 || survivingSet.has(key.slice(0, sep));
+          }),
+        );
+    if (Object.keys(pruned).length > 0) {
+      target.lorebookTimingStates = pruned;
+    } else {
+      delete target.lorebookTimingStates;
+    }
+  } else {
+    delete target.lorebookTimingStates;
+  }
   target.itemCatalog = snapshot.itemCatalog
     ? clone(snapshot.itemCatalog)
     : undefined;

@@ -1,8 +1,8 @@
 import {
-  isParamSupportedBySource,
-  resolveTextProviderSource,
   type ImageApiStyle,
+  isParamSupportedBySource,
   type ProviderConnection,
+  resolveTextProviderSource,
   type TextJsonMode,
   type TextProviderSource,
 } from "../schemas";
@@ -34,6 +34,20 @@ export type PublicProviderConnection = Omit<ProviderConnection, "apiKey"> & {
   hasApiKey: boolean;
   apiKeyMasked: string | null;
 };
+
+export function isValidHttpBaseUrl(raw: string): boolean {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
@@ -182,5 +196,8 @@ export function buildTextSamplingParams(
 
 export function maskApiKey(apiKey?: string): string | null {
   if (!apiKey) return null;
-  return `••••${apiKey.slice(-4)}`;
+  const trimmed = apiKey.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= 4) return "••••";
+  return `••••${trimmed.slice(-4)}`;
 }

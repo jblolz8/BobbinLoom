@@ -1,11 +1,17 @@
 import { parseBrainstormReply } from "../engine/brainstorm";
-import { toJsonExampleContent } from "../engine/characterSections";
 import {
   buildFormatExample,
   buildFormatRules,
   resolveCharacterFormat,
 } from "../engine/characterFormat";
+import { toJsonExampleContent } from "../engine/characterSections";
 import { expandUserMacro } from "../engine/macros";
+import { SUGGESTED_PLAYTHROUGH_TAGS_BY_CATEGORY } from "../engine/playthroughTagTaxonomy";
+import {
+  createSseFrameParser,
+  createTurnStreamParser,
+  type TurnStreamEvent,
+} from "../engine/turnStreamParser";
 import {
   AssistantTurnSchema,
   CharacterFormat,
@@ -18,6 +24,7 @@ import {
   ScenarioSeed,
   ScenarioSeedSchema,
 } from "../schemas";
+import { buildLorebookContext, lorebookBudgetChars } from "./lorebookContext";
 import type {
   ChapterCompactionInput,
   CharacterBrainstormInput,
@@ -29,19 +36,16 @@ import type {
   SuggestPlaythroughTagsInput,
 } from "./provider";
 import {
-  createSseFrameParser,
-  createTurnStreamParser,
-  type TurnStreamEvent,
-} from "../engine/turnStreamParser";
-import { SUGGESTED_PLAYTHROUGH_TAGS_BY_CATEGORY } from "../engine/playthroughTagTaxonomy";
-import {
-  buildTextSamplingParams,
-  type ResolvedProviderConfig,
-} from "./providerConfig";
-import { buildLorebookContext, lorebookBudgetChars } from "./lorebookContext";
+  NonRetryableHttpError,
+  requestStreamWithRetry,
+  requestWithRetry,
+  StreamUnsupportedError,
+  TimeoutError,
+} from "./provider/openaiClient";
 import {
   completionValidator,
   extractJsonPayload,
+  extractMessageContent,
   parseStrictOrRepaired,
   repairRawControlChars,
   stripThinkBlocks,
@@ -54,17 +58,14 @@ import {
   selectMessagesForBudget,
 } from "./provider/promptBuilder";
 import {
-  NonRetryableHttpError,
-  requestStreamWithRetry,
-  requestWithRetry,
-  StreamUnsupportedError,
-  TimeoutError,
-} from "./provider/openaiClient";
-import {
   formatLengthTruncationHint,
   runChatCompletion,
   runStructuredCompletion,
 } from "./provider/structuredCompletion";
+import {
+  buildTextSamplingParams,
+  type ResolvedProviderConfig,
+} from "./providerConfig";
 
 export {
   extractJsonPayload,
@@ -72,9 +73,9 @@ export {
 } from "./provider/patchParser";
 export {
   assembleTurnPrompt,
-  summarizePlaythrough,
-  renderModules,
   buildSystemPrompt,
+  renderModules,
+  summarizePlaythrough,
 } from "./provider/promptBuilder";
 
 type ChatMessage = {
@@ -94,10 +95,8 @@ export function extractSheetContentFromOutput(
   rawContent: string,
 ): string | null {
   if (!rawContent || !rawContent.trim()) return null;
-  const cleaned = stripThinkBlocks(rawContent);
-  if (!cleaned) return null;
 
-  const extracted = extractJsonPayload(cleaned);
+  const extracted = extractJsonPayload(rawContent);
   if (extracted && typeof extracted === "object" && !Array.isArray(extracted)) {
     const obj = extracted as Record<string, unknown>;
     for (const key of [
@@ -141,9 +140,15 @@ export function extractSheetContentFromOutput(
     }
   }
 
+  const cleaned = stripThinkBlocks(rawContent);
+  if (!cleaned) return null;
+
   // Strip outer markdown code fences if present
   const unfenced = cleaned
-    .replace(/^```(?:json|markdown|md|text)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i, "$1")
+    .replace(
+      /^```(?:json|markdown|md|text)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i,
+      "$1",
+    )
     .trim();
 
   // Fallback for JSON envelope where unescaped quotes (e.g. Height: 5'7") broke JSON.parse
@@ -179,7 +184,9 @@ export function extractSheetContentFromOutput(
 
   // Fallback for raw `[Section]` sheet output without JSON wrapper
   const headerMatches = [
-    ...unfenced.matchAll(/^\[([A-Za-z][^\][\r\n]{1,40})\](?::[ \t]*.*|[ \t]*)$/gm),
+    ...unfenced.matchAll(
+      /^\[([A-Za-z][^\][\r\n]{1,40})\](?::[ \t]*.*|[ \t]*)$/gm,
+    ),
   ];
   if (headerMatches.length >= 2 && headerMatches[0].index !== undefined) {
     return unfenced.slice(headerMatches[0].index).trim();
@@ -224,9 +231,10 @@ function extractUpstreamError(
   return { message: String(err) };
 }
 
-function throwUpstreamStreamError(
-  info: { message: string; status?: number },
-): never {
+function throwUpstreamStreamError(info: {
+  message: string;
+  status?: number;
+}): never {
   if (info.status !== undefined && info.status >= 400 && info.status < 500) {
     throw new NonRetryableHttpError(
       info.status,
@@ -247,6 +255,10 @@ export class OpenAICompatibleProvider {
     path: string = "/chat/completions",
     validate?: (text: string) => string | null,
     signal?: AbortSignal,
+    options?: {
+      stripOptionalKeys?: boolean;
+      onOptionalKeysStripped?: () => void;
+    },
   ): Promise<Response> {
     return requestWithRetry(
       this.config,
@@ -255,6 +267,7 @@ export class OpenAICompatibleProvider {
       path,
       validate,
       signal,
+      options,
     );
   }
 
@@ -415,7 +428,9 @@ export class OpenAICompatibleProvider {
     }
 
     return this.finalizeTurnContent({
-      content: payload.choices?.[0]?.message?.content?.trim() ?? "",
+      content: extractMessageContent(
+        payload.choices?.[0]?.message?.content,
+      ).trim(),
       finishReason: payload.choices?.[0]?.finish_reason ?? null,
       usage: payload.usage,
       rawInput: params.rawInput,
@@ -585,8 +600,32 @@ export class OpenAICompatibleProvider {
               usage?: { prompt_tokens?: number; completion_tokens?: number };
             };
 
-            if (chunk.usage && typeof chunk.usage === "object") {
-              usage = chunk.usage;
+            if (
+              chunk.usage &&
+              typeof chunk.usage === "object" &&
+              !Array.isArray(chunk.usage)
+            ) {
+              const nextPrompt =
+                typeof chunk.usage.prompt_tokens === "number" &&
+                Number.isFinite(chunk.usage.prompt_tokens)
+                  ? chunk.usage.prompt_tokens
+                  : undefined;
+              const nextCompletion =
+                typeof chunk.usage.completion_tokens === "number" &&
+                Number.isFinite(chunk.usage.completion_tokens)
+                  ? chunk.usage.completion_tokens
+                  : undefined;
+              if (nextPrompt !== undefined || nextCompletion !== undefined) {
+                usage = {
+                  ...(usage ?? {}),
+                  ...(nextPrompt !== undefined
+                    ? { prompt_tokens: nextPrompt }
+                    : {}),
+                  ...(nextCompletion !== undefined
+                    ? { completion_tokens: nextCompletion }
+                    : {}),
+                };
+              }
             }
 
             const choice = chunk.choices?.[0];
@@ -1193,7 +1232,7 @@ export class OpenAICompatibleProvider {
       "",
       "CONVERSION RULES:",
       "1. Extract and reorganize ALL established character traits, physical appearance, body details, clothing, personality, public/private communication style, likes, dislikes, background lore, and intimacy preferences from the source card into the target sections.",
-      "2. The source card may use prose paragraphs, W++ ([character(\"...\"){...}]), PList, bullet lists, or Ali:Chat dialogue examples — translate whatever notation it uses into clean, natural BobbinLoom section bullets.",
+      '2. The source card may use prose paragraphs, W++ ([character("..."){...}]), PList, bullet lists, or Ali:Chat dialogue examples — translate whatever notation it uses into clean, natural BobbinLoom section bullets.',
       '3. Ensure every section in the target format is present, in the exact order listed. When a section (such as Likes, Dislikes, or Communication) is only implied by their personality, backstory, or dialogue examples, derive fitting bullets that stay 100% faithful to the character. Only write "(not established)" when nothing can reasonably be inferred.',
       "4. Do NOT invent unrelated RPG plot hooks or contradict established facts from the source card.",
       "5. Preserve {{char}} and {{user}} macros where appropriate, and replace hardcoded references to the player with {{user}}.",
@@ -1201,7 +1240,11 @@ export class OpenAICompatibleProvider {
       "7. Escape any double quotes inside the JSON `content` string (for example, write `5'7\\\"` for height).",
       "",
       ...(card.feedback?.trim()
-        ? ["--- USER GUIDANCE FOR THIS CONVERSION ---", card.feedback.trim(), ""]
+        ? [
+            "--- USER GUIDANCE FOR THIS CONVERSION ---",
+            card.feedback.trim(),
+            "",
+          ]
         : []),
       `--- SOURCE CHARACTER CARD (${card.name}) ---`,
       card.content,
@@ -1518,13 +1561,11 @@ export class OpenAICompatibleProvider {
           };
           if ("choices" in payload) {
             const choice = payload.choices?.[0];
-            const content = (
-              choice?.message?.content ??
-              choice?.text ??
-              choice?.delta?.content ??
-              choice?.message?.reasoning_content ??
-              ""
-            ).trim();
+            const content =
+              extractMessageContent(choice?.message?.content).trim() ||
+              extractMessageContent(choice?.text).trim() ||
+              extractMessageContent(choice?.delta?.content).trim() ||
+              extractMessageContent(choice?.message?.reasoning_content).trim();
             return { content, finishReason: choice?.finish_reason ?? null };
           }
           if ("content" in payload || "text" in payload) {
@@ -1557,11 +1598,17 @@ export class OpenAICompatibleProvider {
       }),
     };
 
+    let optionalKeysStripped = false;
     const response = await this.executeRequest(
       bodyWithFormat,
       "/chat/completions",
       undefined,
       signal,
+      {
+        onOptionalKeysStripped: () => {
+          optionalKeysStripped = true;
+        },
+      },
     );
     const rawText = await response.text();
     const { content: rawContent, finishReason: attempt1FinishReason } =
@@ -1576,9 +1623,9 @@ export class OpenAICompatibleProvider {
     let finishReason = attempt1FinishReason;
 
     // Attempt 2: Only fall back without response_format when Attempt 1 actually sent it
-    // and returned HTTP 200 with zero recognized tags (requestWithRetry already handles
-    // 400/422/404 stripping and transient retries).
-    if ("response_format" in bodyWithFormat) {
+    // (and did not already strip optional capability keys on 400/422/404) and returned
+    // HTTP 200 with zero recognized tags.
+    if ("response_format" in bodyWithFormat && !optionalKeysStripped) {
       if (signal?.aborted) {
         throw new Error("Request aborted by the client");
       }
@@ -1588,7 +1635,7 @@ export class OpenAICompatibleProvider {
         messages,
         temperature: 0.5,
         max_tokens: maxTokens,
-        ...buildTextSamplingParams(this.config),
+        ...buildTextSamplingParams(this.config, { includeStop: true }),
       };
 
       const fallbackResponse = await this.executeRequest(
@@ -2065,10 +2112,15 @@ export function parseTagsFromModelOutput(rawContent: string): string[] {
     }
   }
 
+  const trimmedRaw = rawContent.trim();
   const cleanContent = stripThinkBlocks(rawContent);
   if (cleanContent) {
     const parsed = parseTagsFromCleanString(cleanContent);
     if (parsed.length > 0) return parsed;
+  }
+
+  if (cleanContent === trimmedRaw) {
+    return [];
   }
 
   // Fallback to original raw content

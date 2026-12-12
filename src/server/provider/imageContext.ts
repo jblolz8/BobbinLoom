@@ -69,7 +69,11 @@ const CAMERA_DESCRIPTION_CHARS = 200;
  *  section parser: the wanted headers in order, stub ("(not established)") and
  *  missing sections skipped, flattened to one bounded line. Empty when the sheet
  *  has nothing physical to say. */
-function castIdentity(templateContent: string): string {
+function castIdentity(
+  templateContent: string,
+  charName: string,
+  playerName: string,
+): string {
   const parts: string[] = [];
   for (const section of pickSections(templateContent, CAST_IDENTITY_SECTIONS)) {
     if (isStubSection(section)) continue;
@@ -80,7 +84,10 @@ function castIdentity(templateContent: string): string {
       .join("; ");
     if (body) parts.push(`${section.header}: ${body}`);
   }
-  return clampChars(parts.join(" | "), CAST_IDENTITY_CHARS);
+  return clampChars(
+    expandMacros(parts.join(" | "), charName, playerName),
+    CAST_IDENTITY_CHARS,
+  );
 }
 
 /** The character's hair, as a line of its own.
@@ -90,10 +97,19 @@ function castIdentity(templateContent: string): string {
  *  colour and style are what a viewer notices first when they are wrong, and they
  *  are the one identity feature the writer cannot recover from prose when the
  *  sheet carries them and the context does not. */
-function castHair(content: string): string {
+function castHair(
+  content: string,
+  charName: string,
+  playerName: string,
+): string {
   for (const line of content.split("\n")) {
     const match = HAIR_LABEL.exec(line.trim());
-    if (match) return clampChars(match[3].trim(), HAIR_LINE_CHARS);
+    if (match) {
+      return clampChars(
+        expandMacros(match[3].trim(), charName, playerName),
+        HAIR_LINE_CHARS,
+      );
+    }
   }
   return "";
 }
@@ -234,16 +250,14 @@ export function buildImageCastBlock(
     // Sheet-derived: exactly ONE owner, so both macros resolve here — the same rule
     // the turn prompt's sheet renderer uses.
     const playerName = playthrough.playerCharacter.name;
-    const hair = template ? castHair(template.content) : "";
-    if (hair)
-      lines.push(
-        `${character.name}'s hair — ${expandMacros(hair, character.name, playerName)}`,
-      );
-    const identity = template ? castIdentity(template.content) : "";
-    if (identity)
-      lines.push(
-        `${character.name}'s sheet — ${expandMacros(identity, character.name, playerName)}`,
-      );
+    const hair = template
+      ? castHair(template.content, character.name, playerName)
+      : "";
+    if (hair) lines.push(`${character.name}'s hair — ${hair}`);
+    const identity = template
+      ? castIdentity(template.content, character.name, playerName)
+      : "";
+    if (identity) lines.push(`${character.name}'s sheet — ${identity}`);
   }
 
   return lines.join("\n");
@@ -347,7 +361,11 @@ export function previousWriterAnswer(
 
 const PORTRAIT_IDENTITY_CHARS = 1200;
 
-function buildPortraitSheetIdentity(templateContent: string): string {
+function buildPortraitSheetIdentity(
+  templateContent: string,
+  charName: string,
+  playerName: string,
+): string {
   const parts: string[] = [];
   for (const section of pickSections(templateContent, CAST_IDENTITY_SECTIONS)) {
     if (isStubSection(section)) continue;
@@ -358,7 +376,10 @@ function buildPortraitSheetIdentity(templateContent: string): string {
       .join("; ");
     if (body) parts.push(`${section.header}: ${body}`);
   }
-  return clampChars(parts.join(" | "), PORTRAIT_IDENTITY_CHARS);
+  return clampChars(
+    expandMacros(parts.join(" | "), charName, playerName),
+    PORTRAIT_IDENTITY_CHARS,
+  );
 }
 
 /** Builds the prompt-writing context and adjusted settings for a SOLO character
@@ -400,17 +421,17 @@ export function buildCharacterPortraitPromptContext(
   const castLines: string[] = [
     `${character.name} — ${clothing}, ${mood}${conditions}`,
   ];
-  const hair = template ? castHair(template.content) : "";
+  const hair = template
+    ? castHair(template.content, character.name, playerName)
+    : "";
   if (hair) {
-    castLines.push(
-      `${character.name}'s hair — ${expandMacros(hair, character.name, playerName)}`,
-    );
+    castLines.push(`${character.name}'s hair — ${hair}`);
   }
-  const identity = template ? buildPortraitSheetIdentity(template.content) : "";
+  const identity = template
+    ? buildPortraitSheetIdentity(template.content, character.name, playerName)
+    : "";
   if (identity) {
-    castLines.push(
-      `${character.name}'s sheet — ${expandMacros(identity, character.name, playerName)}`,
-    );
+    castLines.push(`${character.name}'s sheet — ${identity}`);
   }
 
   const trimmedNote = options?.note?.trim();

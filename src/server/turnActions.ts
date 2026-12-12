@@ -20,6 +20,7 @@ import {
 import type {
   ActivatedLorebookEntryInfo,
   LorebookFile,
+  MemoryEvent,
   Playthrough,
   PromptConfig,
   RegexScript,
@@ -158,6 +159,38 @@ export type TurnOptions = {
    *  to `provider.generateTurn` during SSE streaming turns. */
   onStreamEvent?: (event: TurnStreamEvent) => void;
 };
+
+function memoryEventsEqual(a: MemoryEvent, b: MemoryEvent): boolean {
+  if (
+    a.id !== b.id ||
+    a.playthroughId !== b.playthroughId ||
+    a.branchId !== b.branchId ||
+    a.characterInstanceId !== b.characterInstanceId ||
+    a.turn !== b.turn ||
+    a.type !== b.type ||
+    a.summary !== b.summary ||
+    a.importance !== b.importance ||
+    a.chapterId !== b.chapterId ||
+    a.embeddingModel !== b.embeddingModel ||
+    a.pinned !== b.pinned ||
+    a.turnCurated !== b.turnCurated ||
+    a.createdAt !== b.createdAt
+  ) {
+    return false;
+  }
+  if (a.tags.length !== b.tags.length) return false;
+  for (let i = 0; i < a.tags.length; i++) {
+    if (a.tags[i] !== b.tags[i]) return false;
+  }
+  const aEmb = a.embedding;
+  const bEmb = b.embedding;
+  if (aEmb === bEmb) return true;
+  if (!aEmb || !bEmb || aEmb.length !== bEmb.length) return false;
+  for (let i = 0; i < aEmb.length; i++) {
+    if (aEmb[i] !== bEmb[i]) return false;
+  }
+  return true;
+}
 
 /** If background character portrait generation, Live Journal Context edits
  *  (`scenarioDescription`, `authorNote`, `lorebookIds`), or Event Log
@@ -373,7 +406,7 @@ export function mergeConcurrentPlaythroughEdits(
   const editedEvents = new Map<string, (typeof onDisk.memoryEvents)[number]>();
   for (const [id, diskEv] of diskEvents) {
     const baseEv = baselineEvents.get(id);
-    if (baseEv && JSON.stringify(diskEv) !== JSON.stringify(baseEv)) {
+    if (baseEv && !memoryEventsEqual(diskEv, baseEv)) {
       editedEvents.set(id, diskEv);
     }
   }
@@ -383,7 +416,16 @@ export function mergeConcurrentPlaythroughEdits(
       for (let i = 0; i < layer.length; i++) {
         const replacement = editedEvents.get(layer[i].id);
         if (replacement) {
-          layer[i] = structuredClone(replacement);
+          const baseEv = baselineEvents.get(layer[i].id);
+          const cloned = structuredClone(replacement);
+          if (
+            layer[i].chapterId &&
+            !baseEv?.chapterId &&
+            !replacement.chapterId
+          ) {
+            cloned.chapterId = layer[i].chapterId;
+          }
+          layer[i] = cloned;
         }
       }
     };
@@ -444,6 +486,22 @@ export function mergeConcurrentPlaythroughEdits(
     }
   }
 
+  if (
+    onDisk.draft !== baseline.draft ||
+    onDisk.draftUpdatedAt !== baseline.draftUpdatedAt
+  ) {
+    if (onDisk.draft !== undefined) {
+      nextState.draft = onDisk.draft;
+    } else {
+      delete nextState.draft;
+    }
+    if (onDisk.draftUpdatedAt !== undefined) {
+      nextState.draftUpdatedAt = onDisk.draftUpdatedAt;
+    } else {
+      delete nextState.draftUpdatedAt;
+    }
+  }
+
   const baseMsgMap = new Map(baseline.messages.map((m) => [m.id, m]));
   const diskMsgMap = new Map(onDisk.messages.map((m) => [m.id, m]));
   for (const nextMsg of nextState.messages) {
@@ -451,8 +509,22 @@ export function mergeConcurrentPlaythroughEdits(
     const diskMsg = diskMsgMap.get(nextMsg.id);
     if (!baseMsg || !diskMsg) continue;
     if (
+      (diskMsg.content !== baseMsg.content ||
+        diskMsg.editedAt !== baseMsg.editedAt) &&
+      nextMsg.content === baseMsg.content &&
+      nextMsg.editedAt === baseMsg.editedAt
+    ) {
+      nextMsg.content = diskMsg.content;
+      if (diskMsg.editedAt !== undefined) {
+        nextMsg.editedAt = diskMsg.editedAt;
+      } else {
+        delete nextMsg.editedAt;
+      }
+    }
+    if (
+      (diskMsg.images?.length || baseMsg.images?.length) &&
       JSON.stringify(diskMsg.images ?? []) !==
-      JSON.stringify(baseMsg.images ?? [])
+        JSON.stringify(baseMsg.images ?? [])
     ) {
       if (diskMsg.images && diskMsg.images.length > 0) {
         nextMsg.images = structuredClone(diskMsg.images);
@@ -461,14 +533,97 @@ export function mergeConcurrentPlaythroughEdits(
       }
     }
   }
+
+  // Merge concurrent chapter summary edits (e.g., manual edits or re-summarization in flight).
+  const baseChapterMap = new Map(
+    (baseline.chapters ?? []).map((ch) => [ch.id, ch]),
+  );
+  const diskChapterMap = new Map(
+    (onDisk.chapters ?? []).map((ch) => [ch.id, ch]),
+  );
+  for (const nextCh of nextState.chapters ?? []) {
+    const baseCh = baseChapterMap.get(nextCh.id);
+    const diskCh = diskChapterMap.get(nextCh.id);
+    if (!baseCh || !diskCh) continue;
+    if (diskCh.name !== baseCh.name && nextCh.name === baseCh.name) {
+      nextCh.name = diskCh.name;
+    }
+    if (
+      diskCh.shortDescription !== baseCh.shortDescription &&
+      nextCh.shortDescription === baseCh.shortDescription
+    ) {
+      nextCh.shortDescription = diskCh.shortDescription;
+    }
+    if (
+      diskCh.fullSummary !== baseCh.fullSummary &&
+      nextCh.fullSummary === baseCh.fullSummary
+    ) {
+      nextCh.fullSummary = diskCh.fullSummary;
+    }
+    if (
+      diskCh.updatedAt !== baseCh.updatedAt &&
+      nextCh.updatedAt === baseCh.updatedAt
+    ) {
+      if (diskCh.updatedAt !== undefined) {
+        nextCh.updatedAt = diskCh.updatedAt;
+      } else {
+        delete nextCh.updatedAt;
+      }
+    }
+    if (
+      diskCh.summaryDurationMs !== baseCh.summaryDurationMs &&
+      nextCh.summaryDurationMs === baseCh.summaryDurationMs
+    ) {
+      if (diskCh.summaryDurationMs !== undefined) {
+        nextCh.summaryDurationMs = diskCh.summaryDurationMs;
+      } else {
+        delete nextCh.summaryDurationMs;
+      }
+    }
+  }
+
+  // Merge concurrent Earlier Story meta-summary edits when nextState did not modify them.
+  const baseMetasJson = JSON.stringify(baseline.storyMetaSummaries ?? []);
+  const diskMetasJson = JSON.stringify(onDisk.storyMetaSummaries ?? []);
+  if (diskMetasJson !== baseMetasJson) {
+    const nextMetasJson = JSON.stringify(nextState.storyMetaSummaries ?? []);
+    if (nextMetasJson === baseMetasJson) {
+      nextState.storyMetaSummaries = structuredClone(
+        onDisk.storyMetaSummaries ?? [],
+      );
+    } else {
+      const baseMetaMap = new Map(
+        (baseline.storyMetaSummaries ?? []).map((m) => [m.id, m]),
+      );
+      const diskMetaMap = new Map(
+        (onDisk.storyMetaSummaries ?? []).map((m) => [m.id, m]),
+      );
+      for (const nextMeta of nextState.storyMetaSummaries ?? []) {
+        const baseMeta = baseMetaMap.get(nextMeta.id);
+        const diskMeta = diskMetaMap.get(nextMeta.id);
+        if (!baseMeta || !diskMeta) continue;
+        if (
+          JSON.stringify(diskMeta) !== JSON.stringify(baseMeta) &&
+          JSON.stringify(nextMeta) === JSON.stringify(baseMeta)
+        ) {
+          nextMeta.summary = diskMeta.summary;
+          nextMeta.chapterIds = [...diskMeta.chapterIds];
+          nextMeta.turnRange = { ...diskMeta.turnRange };
+          nextMeta.updatedAt = diskMeta.updatedAt;
+        }
+      }
+    }
+  }
 }
 
 /**
- * Detects concurrent mid-story gameplay-state edits (`playerCharacter`,
- * `inventory`, `itemCatalog`, `activeCharacters`, `characterTemplates`, or
- * non-portrait fields of `characters`) that saved to disk while a turn was in
- * flight. Background portrait generation (`avatarFile`/`avatars`) is excluded
- * because `mergeConcurrentPlaythroughEdits` merges portrait changes safely.
+ * Detects concurrent mid-story gameplay-state or chapter-archival edits
+ * (`playerCharacter`, `inventory`, `itemCatalog`, `worldState`,
+ * `activeCharacters`, `characterTemplates`, non-portrait fields of `characters`,
+ * `chapters` list identity, `currentChapterStartedAtTurn`, or message archival
+ * flags `chapterId`/`hidden`) that saved to disk while a turn was in flight.
+ * Background portrait generation (`avatarFile`/`avatars`) is excluded because
+ * `mergeConcurrentPlaythroughEdits` merges portrait changes safely.
  */
 export function hasConcurrentGameplayStateConflict(
   onDisk: Playthrough,
@@ -485,9 +640,36 @@ export function hasConcurrentGameplayStateConflict(
     JSON.stringify(onDisk.activeCharacters ?? []) !==
       JSON.stringify(baseline.activeCharacters ?? []) ||
     JSON.stringify(onDisk.characterTemplates) !==
-      JSON.stringify(baseline.characterTemplates)
+      JSON.stringify(baseline.characterTemplates) ||
+    onDisk.currentChapterStartedAtTurn !== baseline.currentChapterStartedAtTurn
   ) {
     return true;
+  }
+
+  const diskChapters = onDisk.chapters ?? [];
+  const baseChapters = baseline.chapters ?? [];
+  if (diskChapters.length !== baseChapters.length) {
+    return true;
+  }
+  for (let i = 0; i < diskChapters.length; i += 1) {
+    if (diskChapters[i].id !== baseChapters[i].id) {
+      return true;
+    }
+  }
+
+  if (onDisk.messages.length !== baseline.messages.length) {
+    return true;
+  }
+  for (let i = 0; i < onDisk.messages.length; i += 1) {
+    const diskMsg = onDisk.messages[i];
+    const baseMsg = baseline.messages[i];
+    if (
+      diskMsg.id !== baseMsg.id ||
+      diskMsg.chapterId !== baseMsg.chapterId ||
+      Boolean(diskMsg.hidden) !== Boolean(baseMsg.hidden)
+    ) {
+      return true;
+    }
   }
 
   if (onDisk.characters.length !== baseline.characters.length) {
@@ -516,6 +698,57 @@ export function hasConcurrentGameplayStateConflict(
   }
 
   return false;
+}
+
+/**
+ * Shared locked two-phase optimistic concurrency commit seam used by
+ * `POST /api/turn`, `POST /api/turn/stream`, `retryAssistantTurn`, and both
+ * commits inside `closeChapterAction`.
+ */
+export async function commitPlaythroughTwoPhase(
+  dataDir: string,
+  playthroughId: string,
+  baseline: Playthrough,
+  nextState: Playthrough,
+  actionLabel: string,
+): Promise<{ ok: true; state: Playthrough } | ActionFailure> {
+  return mutatePlaythroughAsync(dataDir, playthroughId, (onDisk) => {
+    if (!onDisk) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Playthrough not found",
+        },
+      };
+    }
+    if (
+      onDisk.turn !== baseline.turn ||
+      onDisk.messages.at(-1)?.id !== baseline.messages.at(-1)?.id
+    ) {
+      return {
+        result: {
+          ok: false as const,
+          status: 409,
+          error: `Playthrough timeline changed while ${actionLabel}; please retry`,
+        },
+      };
+    }
+    if (hasConcurrentGameplayStateConflict(onDisk, baseline)) {
+      return {
+        result: {
+          ok: false as const,
+          status: 409,
+          error: `Playthrough state changed while ${actionLabel}; please retry`,
+        },
+      };
+    }
+    mergeConcurrentPlaythroughEdits(onDisk, nextState, baseline);
+    return {
+      state: nextState,
+      result: { ok: true as const, state: nextState },
+    };
+  });
 }
 
 /**
@@ -637,6 +870,9 @@ export async function executeTurn(
             playthrough,
             character,
             options?.contextWindow ?? contextWindow,
+            options?.getLorebook
+              ? { getLorebook: options.getLorebook }
+              : undefined,
           );
           content = await charProvider.generateCharacterSheet(
             {
@@ -915,6 +1151,7 @@ export async function retryAssistantTurn(
   characterProvider?: TurnProvider,
   globalRegexScripts?: RegexScript[],
   embeddingProvider?: EmbeddingProvider | null,
+  getLorebookLookup?: (id: string) => LorebookFile | null,
 ): Promise<RetryOutcome> {
   const playthrough = getPlaythroughRecord(dataDir, playthroughId);
   if (!playthrough) {
@@ -932,6 +1169,14 @@ export async function retryAssistantTurn(
       ok: false,
       status: 400,
       error: "Only assistant responses can be retried",
+    };
+  }
+  if (playthrough.messages[assistantIndex].chapterId) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "Archived chapter messages cannot be retried; revert to the chapter first",
     };
   }
 
@@ -964,6 +1209,7 @@ export async function retryAssistantTurn(
     characterProvider,
     globalRegexScripts,
     embeddingProvider,
+    ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
   };
 
   // The SAME delete-and-rewind `truncateChat` and `revertAction` use: inclusive from the plan's cut,
@@ -999,46 +1245,12 @@ export async function retryAssistantTurn(
 
   // No snapshot pruning here any more: `deleteFrom` already dropped the snapshots of the messages it
   // deleted, and the regenerated turn brings its own.
-  const commitOutcome = await mutatePlaythroughAsync(
+  const commitOutcome = await commitPlaythroughTwoPhase(
     dataDir,
     playthroughId,
-    (onDisk) => {
-      if (!onDisk) {
-        return {
-          result: {
-            ok: false as const,
-            status: 404,
-            error: "Playthrough not found",
-          },
-        };
-      }
-      if (
-        onDisk.turn !== playthrough.turn ||
-        onDisk.messages.at(-1)?.id !== playthrough.messages.at(-1)?.id
-      ) {
-        return {
-          result: {
-            ok: false as const,
-            status: 409,
-            error: "Playthrough timeline changed while retrying; please retry",
-          },
-        };
-      }
-      if (hasConcurrentGameplayStateConflict(onDisk, playthrough)) {
-        return {
-          result: {
-            ok: false as const,
-            status: 409,
-            error: "Playthrough state changed while retrying; please retry",
-          },
-        };
-      }
-      mergeConcurrentPlaythroughEdits(onDisk, result.state, playthrough);
-      return {
-        state: result.state,
-        result: { ok: true as const, state: result.state },
-      };
-    },
+    playthrough,
+    result.state,
+    "retrying",
   );
   if (!commitOutcome.ok) {
     return commitOutcome;

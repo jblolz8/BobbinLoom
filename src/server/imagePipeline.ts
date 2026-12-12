@@ -21,11 +21,12 @@ export type ImageProviderResult = Awaited<
 import { clampChars } from "./imageProvider/shared";
 import { clearImageProgress, publishImageProgress } from "./imageProgress";
 import {
+  ensureImageInPlaythroughStore,
   pinPendingImage,
   saveImageBytes,
   unpinPendingImage,
 } from "./imageStore";
-import { transcodeToWebp } from "./imageTranscode";
+import { type TranscodedImage, transcodeToWebp } from "./imageTranscode";
 import type { ResolvedProviderConfig } from "./providerConfig";
 import {
   buildImageCastBlock,
@@ -38,6 +39,7 @@ import {
   type ImagePromptInput,
 } from "./provider/imagePrompt";
 import {
+  collectPlaythroughImageRefs,
   linkOrCopyFile,
   mutatePlaythroughAsync,
   playthroughImagesDir,
@@ -47,19 +49,35 @@ import {
 export type PipelineError = { ok: false; status: number; error: string };
 export type PipelineAborted = { ok: false; aborted: true };
 
-export type TranscodedImage = { bytes: Buffer; mime: string };
+export type { TranscodedImage };
 
-/** Syncs a character's portrait state (`avatarFile` and `avatars`) onto the
- *  playthrough's current HEAD snapshot (and, when `fromTurn` is supplied by a
- *  background portrait generation that started at `fromTurn`, any turn snapshots
- *  with `snap.turn >= fromTurn`), without touching earlier turn snapshots
+/** Clears `playthrough.cover` when it points at `file` and no non-cover
+ *  reference (messages, gallery, character portraits, or snapshots) still holds
+ *  that hash. Returns `true` when `playthrough.cover` was removed. */
+export function pruneOrphanedPlaythroughCover(
+  playthrough: Playthrough,
+  file: string,
+): boolean {
+  if (playthrough.cover?.file !== file) return false;
+  if (
+    collectPlaythroughImageRefs(playthrough, { includeCover: false }).has(file)
+  ) {
+    return false;
+  }
+  delete playthrough.cover;
+  return true;
+}
+
+/** Syncs a character's portrait state (`avatarFile` and `avatars`) onto any
+ *  turn snapshots recorded at or after `fromTurn` (defaulting to
+ *  `playthrough.turn`), without ever mutating earlier pre-turn snapshots
  *  (`snap.turn < fromTurn`). */
 export function syncHeadSnapshotCharacterPortraits(
   playthrough: Playthrough,
   characterId: string,
   avatarFile: string | undefined,
   avatars: CharacterPortrait[] | undefined,
-  fromTurn?: number,
+  fromTurn: number = playthrough.turn,
 ): void {
   const snapshots = playthrough.snapshots;
   if (!snapshots) return;
@@ -74,25 +92,11 @@ export function syncHeadSnapshotCharacterPortraits(
     }
   };
 
-  if (fromTurn !== undefined) {
-    let matchedAny = false;
-    for (const snap of Object.values(snapshots)) {
-      if (snap.turn >= fromTurn) {
-        matchedAny = true;
-        const snapChar = snap.characters.find((c) => c.id === characterId);
-        if (snapChar) applyToSnapChar(snapChar);
-      }
+  for (const snap of Object.values(snapshots)) {
+    if (snap.turn >= fromTurn) {
+      const snapChar = snap.characters.find((c) => c.id === characterId);
+      if (snapChar) applyToSnapChar(snapChar);
     }
-    if (matchedAny) return;
-  }
-
-  for (let i = playthrough.messages.length - 1; i >= 0; i -= 1) {
-    const msgId = playthrough.messages[i].id;
-    const snap = snapshots[msgId];
-    if (!snap) continue;
-    const snapChar = snap.characters.find((c) => c.id === characterId);
-    if (snapChar) applyToSnapChar(snapChar);
-    break;
   }
 }
 
@@ -215,7 +219,7 @@ export async function decodeBase64UploadToWebp(
   fileName?: string,
   emptyError: string = "Uploaded image is empty.",
 ): Promise<{ ok: true; transcoded: TranscodedImage } | PipelineError> {
-  const rawBase64 = dataBase64.replace(/^data:[^;]+;base64,/, "");
+  const rawBase64 = dataBase64.trim().replace(/^data:[^,]*;base64,/i, "");
   const bytes = Buffer.from(rawBase64, "base64");
   if (!bytes.length) {
     return { ok: false, status: 400, error: emptyError };
@@ -258,6 +262,7 @@ export async function executeImagePromptPreview(params: {
 }): Promise<
   { ok: true; data: ImagePromptPreviewOutput } | PipelineError | PipelineAborted
 > {
+  if (params.signal.aborted) return { ok: false, aborted: true };
   let prompt: string;
   let negativePrompt: string;
   let warnings: string[];
@@ -408,6 +413,7 @@ export async function executeImagePromptAndRender(params: {
 }): Promise<
   { ok: true; data: RenderedImageBundle } | PipelineError | PipelineAborted
 > {
+  if (params.signal.aborted) return { ok: false, aborted: true };
   const { body, rawBody, imageConn, promptConfig, settings } = params;
   const seed = body.seed ?? imageConn.seed;
   const hasPrompt = typeof body.promptOverride === "string";
@@ -555,7 +561,8 @@ export async function mutatePlaythroughWithPinnedImages<
   mirrorImagesDir?: string;
   mutate: (
     fresh: Playthrough | null,
-    saveAndPin: (img: TranscodedImage) => string,
+    saveAndPin: (img: Pick<TranscodedImage, "bytes" | "mime">) => string,
+    ensureAndPinExisting: (file: string, imagesDir: string) => boolean,
   ) => Promise<R> | R;
 }): Promise<R["result"]> {
   const pinnedFiles: string[] = [];
@@ -563,7 +570,7 @@ export async function mutatePlaythroughWithPinnedImages<
     params.dataDir,
     params.playthroughId,
   );
-  const saveAndPin = (img: TranscodedImage): string => {
+  const saveAndPin = (img: Pick<TranscodedImage, "bytes" | "mime">): string => {
     const { file } = saveImageBytes(img.bytes, img.mime, ptImagesDir);
     pinPendingImage(file);
     pinnedFiles.push(file);
@@ -579,12 +586,22 @@ export async function mutatePlaythroughWithPinnedImages<
     }
     return file;
   };
+  const ensureAndPinExisting = (file: string, imagesDir: string): boolean => {
+    pinPendingImage(file);
+    pinnedFiles.push(file);
+    return ensureImageInPlaythroughStore(
+      file,
+      imagesDir,
+      params.dataDir,
+      params.playthroughId,
+    );
+  };
 
   try {
     return await mutatePlaythroughAsync(
       params.dataDir,
       params.playthroughId,
-      (fresh) => params.mutate(fresh, saveAndPin),
+      (fresh) => params.mutate(fresh, saveAndPin, ensureAndPinExisting),
     );
   } finally {
     for (const f of pinnedFiles) unpinPendingImage(f);

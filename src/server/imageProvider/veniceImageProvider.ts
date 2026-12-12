@@ -6,7 +6,13 @@ import type {
   ImageGenerationResult,
   ImageProvider,
 } from "./types";
-import { clampChars, modelFromRawBody, parseSize, sniffMime } from "./shared";
+import {
+  clampChars,
+  modelFromRawBody,
+  parseImageJsonResponse,
+  parseSize,
+  sniffMime,
+} from "./shared";
 
 /** POST /image/generate caps the prompt at the model's `promptCharacterLimit`
  *  (≤7500). Applied to the COMPOSED prompt, so a long prefix cannot 400. */
@@ -52,6 +58,7 @@ export class VeniceImageProvider implements ImageProvider {
       "/image/generate",
       undefined,
       req.signal,
+      { stripOptionalKeys: false },
     );
     const text = await res.text();
     if (!res.ok)
@@ -59,28 +66,40 @@ export class VeniceImageProvider implements ImageProvider {
         `Image provider error ${res.status}: ${text.slice(0, 300)}`,
       );
 
-    const parsed = JSON.parse(text) as {
-      images?: string[];
-      timing?: { total?: number };
-    };
-    const payloads = Array.isArray(parsed.images) ? parsed.images : [];
+    const rawParsed = parseImageJsonResponse(text);
+    const parsed =
+      rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed)
+        ? (rawParsed as { images?: unknown; timing?: { total?: unknown } })
+        : null;
+    const payloads = Array.isArray(parsed?.images) ? parsed.images : [];
     if (!payloads.length)
       throw new Error("Image provider returned no image data");
 
+    const images = payloads.map((b64) => {
+      if (typeof b64 !== "string")
+        throw new Error("Image provider returned no image data");
+      const bytes = Buffer.from(b64, "base64");
+      if (!bytes.length)
+        throw new Error("Image provider returned no image data");
+      return { bytes, mime: sniffMime(bytes) };
+    });
+
+    const timingTotal = parsed?.timing?.total;
+    const durationMs =
+      typeof timingTotal === "number" &&
+      Number.isFinite(timingTotal) &&
+      timingTotal >= 0
+        ? Math.round(timingTotal)
+        : Math.max(0, Date.now() - start);
+
     return {
-      images: payloads.map((b64) => {
-        const bytes = Buffer.from(b64, "base64");
-        return { bytes, mime: sniffMime(bytes) };
-      }),
+      images,
       // A re-sent body names its own model; the connection's is the fallback.
       model: modelFromRawBody(req.rawBody) ?? this.config.model,
       providerId: this.config.providerId,
       // What was ACTUALLY sent, so the stored ref can be compared or re-rolled.
       seed: seed || undefined,
-      durationMs:
-        typeof parsed.timing?.total === "number"
-          ? parsed.timing.total
-          : Date.now() - start,
+      durationMs,
       rawRequest: JSON.stringify(body),
       rawOutput: text,
     };

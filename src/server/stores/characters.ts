@@ -13,6 +13,7 @@ import { basename, join } from "node:path";
 import {
   buildCharacterFamilyTree,
   displayTitle,
+  extractTimestampFromId,
   normalizeCreator,
   normalizeTags,
 } from "../../engine/characterCards";
@@ -76,14 +77,21 @@ function characterSlugs(dir: string): Set<string> {
   }
 }
 
-/** Highest version among the JSON files in a character folder. `<slug>.json`
- *  holds the max-version template (its version is read from the file); older
- *  versions carry their version in the filename (`<slug>.v<N>.json`). */
+/** Highest version among BobbinLoom template JSON files in a character folder.
+ *  `<slug>.json` holds the max-version template (its version is read from the
+ *  file); older versions carry their version in the filename (`<slug>.v<N>.json`).
+ *  Excludes raw CCv2 `*.card.json` sidecars plus backup/temp files. */
 function folderMaxVersion(dir: string, slug: string): number {
   const folderDir = characterFolderPath(dir, slug);
   let files: string[];
   try {
-    files = readdirSync(folderDir).filter((f) => f.endsWith(".json"));
+    files = readdirSync(folderDir).filter(
+      (f) =>
+        f.endsWith(".json") &&
+        !f.endsWith(".card.json") &&
+        !isBackupEntryName(f) &&
+        !isTempEntryName(f),
+    );
   } catch {
     return 0;
   }
@@ -95,7 +103,7 @@ function folderMaxVersion(dir: string, slug: string): number {
       continue;
     }
     const r = readJsonFile(join(folderDir, f));
-    if (r.ok) {
+    if (r.ok && r.data && typeof r.data === "object") {
       const v = (r.data as { version?: unknown }).version;
       if (typeof v === "number") max = Math.max(max, v);
     }
@@ -103,41 +111,46 @@ function folderMaxVersion(dir: string, slug: string): number {
   return max;
 }
 
-/** Move a character folder to a new slug, renaming its files to match. */
+function nextUniqueCharacterId(existingTemplates: CharacterTemplate[]): string {
+  const existingIds = new Set(existingTemplates.map((t) => t.id));
+  let candidateTs = Date.now();
+  while (existingIds.has(`char_${candidateTs}`)) {
+    candidateTs += 1;
+  }
+  return `char_${candidateTs}`;
+}
+
+/** Move a character folder to a new slug, renaming its files to match.
+ *  Returns a map of renamed filenames (`oldName -> newName`) inside the folder. */
 function moveCharacterFolder(
   dir: string,
   oldSlug: string,
   newSlug: string,
-): void {
+): Map<string, string> {
+  const renamed = new Map<string, string>();
   const from = characterFolderPath(dir, oldSlug);
-  if (!existsSync(from)) return;
+  if (!existsSync(from)) return renamed;
   const to = characterFolderPath(dir, newSlug);
-  if (existsSync(to)) return;
+  if (existsSync(to)) return renamed;
   renameSync(from, to);
   let files: string[];
   try {
     files = readdirSync(to).filter((f) => f.endsWith(".json"));
   } catch {
-    return;
+    return renamed;
   }
   for (const f of files) {
     if (!f.startsWith(`${oldSlug}.`)) continue; // skip foreign files
-    const m = f.match(/^(.+)\.v(\d+)\.json$/);
-    if (m) {
-      renameSync(join(to, f), join(to, `${newSlug}.v${m[2]}.json`));
-    } else {
-      // Rename only the slug prefix so .bl.json / .v<N>.json suffixes survive.
-      renameSync(
-        join(to, f),
-        join(to, f.replace(new RegExp("^" + oldSlug), newSlug)),
-      );
-    }
+    const newName = `${newSlug}${f.slice(oldSlug.length)}`;
+    renameSync(join(to, f), join(to, newName));
+    renamed.set(f, newName);
   }
+  return renamed;
 }
 
-export function listCharacterTemplates(
-  dir: string = CHARACTERS_DIR,
-): CharacterTemplate[] {
+function scanCharacterTemplatesWithFolders(
+  dir: string,
+): Array<{ template: CharacterTemplate; folder: string }> | null {
   let folders: string[];
   try {
     folders = readdirSync(dir, { withFileTypes: true })
@@ -150,9 +163,9 @@ export function listCharacterTemplates(
       .map((e) => e.name)
       .sort();
   } catch {
-    return [DEMO_TEMPLATE]; // missing/unreadable library dir → demo fallback (preserve)
+    return null;
   }
-  const templates: CharacterTemplate[] = [];
+  const entries: Array<{ template: CharacterTemplate; folder: string }> = [];
   for (const folder of folders) {
     const folderDir = join(dir, folder);
     let files: string[];
@@ -190,12 +203,9 @@ export function listCharacterTemplates(
       }
       const template: CharacterTemplate = { ...parsed.data };
       if (!template.createdAt) {
-        const m = template.id.match(/^char_(\d{10,13})$/);
-        if (m) {
-          const epoch = parseInt(m[1], 10);
-          if (!isNaN(epoch) && epoch > 1000000000) {
-            template.createdAt = new Date(epoch).toISOString();
-          }
+        const fromId = extractTimestampFromId(template.id);
+        if (fromId) {
+          template.createdAt = fromId;
         }
         if (!template.createdAt) {
           try {
@@ -230,10 +240,20 @@ export function listCharacterTemplates(
           }
         }
       }
-      templates.push(template);
+      entries.push({ template, folder: folderDir });
     }
   }
-  return templates;
+  return entries;
+}
+
+export function listCharacterTemplates(
+  dir: string = CHARACTERS_DIR,
+): CharacterTemplate[] {
+  const entries = scanCharacterTemplatesWithFolders(dir);
+  if (entries === null) {
+    return [DEMO_TEMPLATE]; // missing/unreadable library dir → demo fallback (preserve)
+  }
+  return entries.map((e) => e.template);
 }
 
 export function getCharacterTemplate(
@@ -266,6 +286,23 @@ function portraitFileFor(
   return existsSync(file) ? file : null;
 }
 
+const AVATAR_EXTS = ["png", "jpg", "jpeg", "webp"] as const;
+const AVATAR_EXT_SET = new Set<string>(AVATAR_EXTS);
+
+function normalizeAvatarExt(ext: string): string {
+  const cleaned = ext.replace(/^\./, "").toLowerCase();
+  return AVATAR_EXT_SET.has(cleaned) ? cleaned : "png";
+}
+
+function findCharacterWithFolder(
+  id: string,
+  dir: string = CHARACTERS_DIR,
+): { template: CharacterTemplate; folder: string } | null {
+  const entries = scanCharacterTemplatesWithFolders(dir);
+  if (!entries) return null;
+  return entries.find((e) => e.template.id === id) ?? null;
+}
+
 export function getCharacterAvatarPath(
   id: string,
   typeOrDir?: "portrait" | "profile" | "original" | string,
@@ -282,11 +319,9 @@ export function getCharacterAvatarPath(
     ? (maybeDir ?? CHARACTERS_DIR)
     : (typeOrDir ?? CHARACTERS_DIR);
 
-  const record = listCharacterTemplates(dir).find((t) => t.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    characterFolderPath(dir, slugify(record.name));
+  const hit = findCharacterWithFolder(id, dir);
+  if (!hit) return null;
+  const { template: record, folder } = hit;
 
   if (type === "original") {
     const ref = record.cardRef;
@@ -300,7 +335,7 @@ export function getCharacterAvatarPath(
       const file = join(folder, record.profileImage);
       if (existsSync(file)) return file;
     }
-    for (const ext of ["png", "jpg", "jpeg", "webp"]) {
+    for (const ext of AVATAR_EXTS) {
       const candidate = join(folder, `profile.${ext}`);
       if (existsSync(candidate)) return candidate;
     }
@@ -324,28 +359,39 @@ export function resolveCharacterPortraits(
   dir: string = CHARACTERS_DIR,
 ): { id: string; avatarUpdatedAt?: number }[] {
   if (ids.length === 0) return [];
-  const byId = new Map(
-    listCharacterTemplates(dir).map((template) => [template.id, template]),
-  );
+  const entries = scanCharacterTemplatesWithFolders(dir);
+  if (!entries) return [];
+  const byId = new Map(entries.map((entry) => [entry.template.id, entry]));
   const found: { id: string; avatarUpdatedAt?: number }[] = [];
   for (const id of ids) {
-    const record = byId.get(id);
-    if (!record) continue;
-    // The normal case is the slug folder; a folder renamed by hand is the fallback, and
-    // only then do we pay for a scan.
-    const slugged = characterFolderPath(dir, slugify(record.name));
-    const folder = existsSync(slugged)
-      ? slugged
-      : findFolderContainingId(dir, id);
-    if (!folder) continue;
-    if (!portraitFileFor(record, folder)) continue;
+    const hit = byId.get(id);
+    if (!hit) continue;
+    if (!portraitFileFor(hit.template, hit.folder)) continue;
     found.push(
-      record.avatarUpdatedAt === undefined
+      hit.template.avatarUpdatedAt === undefined
         ? { id }
-        : { id, avatarUpdatedAt: record.avatarUpdatedAt },
+        : { id, avatarUpdatedAt: hit.template.avatarUpdatedAt },
     );
   }
   return found;
+}
+
+function unlinkAvatarCandidates(
+  folder: string,
+  names: Iterable<string>,
+  preserveNames: Set<string>,
+): void {
+  for (const name of names) {
+    if (!name || basename(name) !== name || preserveNames.has(name)) continue;
+    const filePath = join(folder, name);
+    if (existsSync(filePath)) {
+      try {
+        unlinkSync(filePath);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 }
 
 export function saveCharacterAvatar(
@@ -355,28 +401,31 @@ export function saveCharacterAvatar(
   ext: string = "png",
   dir: string = CHARACTERS_DIR,
 ): CharacterTemplate | null {
-  const record = listCharacterTemplates(dir).find((t) => t.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    characterFolderPath(dir, slugify(record.name));
+  const hit = findCharacterWithFolder(id, dir);
+  if (!hit) return null;
+  const { template: record, folder } = hit;
   ensureStoreDir(folder);
 
-  const cleanExt = ext.replace(/^\./, "").toLowerCase() || "png";
-  const filename = `${type}.${cleanExt}`;
+  const cleanExt = normalizeAvatarExt(ext);
   const originalFile =
     record.cardRef?.kind === "png" ? record.cardRef.file : null;
-  for (const prevExt of ["png", "jpg", "jpeg", "webp"]) {
-    if (prevExt === cleanExt) continue;
-    const stale = join(folder, `${type}.${prevExt}`);
-    if (existsSync(stale) && basename(stale) !== originalFile) {
-      try {
-        unlinkSync(stale);
-      } catch {
-        /* ignore */
-      }
-    }
+  const baseFilename = `${type}.${cleanExt}`;
+  const filename =
+    baseFilename === originalFile ? `custom-${baseFilename}` : baseFilename;
+
+  const preserve = new Set<string>([filename]);
+  if (originalFile) preserve.add(originalFile);
+
+  const staleCandidates = new Set<string>();
+  for (const prevExt of AVATAR_EXTS) {
+    staleCandidates.add(`${type}.${prevExt}`);
+    staleCandidates.add(`custom-${type}.${prevExt}`);
   }
+  const prevField =
+    type === "portrait" ? record.customPortrait : record.profileImage;
+  if (prevField) staleCandidates.add(prevField);
+  unlinkAvatarCandidates(folder, staleCandidates, preserve);
+
   const filePath = join(folder, filename);
   atomicWriteFile(filePath, buffer);
 
@@ -394,24 +443,20 @@ export function restoreCharacterOriginalAvatar(
   id: string,
   dir: string = CHARACTERS_DIR,
 ): CharacterTemplate | null {
-  const record = listCharacterTemplates(dir).find((t) => t.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    characterFolderPath(dir, slugify(record.name));
+  const hit = findCharacterWithFolder(id, dir);
+  if (!hit) return null;
+  const { template: record, folder } = hit;
 
   const originalFile =
     record.cardRef?.kind === "png" ? record.cardRef.file : null;
-  for (const ext of ["png", "jpg", "jpeg", "webp"]) {
-    const candidate = join(folder, `portrait.${ext}`);
-    if (existsSync(candidate) && basename(candidate) !== originalFile) {
-      try {
-        unlinkSync(candidate);
-      } catch {
-        /* ignore */
-      }
-    }
+  const preserve = new Set<string>(originalFile ? [originalFile] : []);
+  const candidates = new Set<string>();
+  for (const ext of AVATAR_EXTS) {
+    candidates.add(`portrait.${ext}`);
+    candidates.add(`custom-portrait.${ext}`);
   }
+  if (record.customPortrait) candidates.add(record.customPortrait);
+  unlinkAvatarCandidates(folder, candidates, preserve);
 
   const updates: Partial<CharacterTemplate> = {
     customPortrait: undefined,
@@ -424,22 +469,20 @@ export function removeCharacterProfileAvatar(
   id: string,
   dir: string = CHARACTERS_DIR,
 ): CharacterTemplate | null {
-  const record = listCharacterTemplates(dir).find((t) => t.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    characterFolderPath(dir, slugify(record.name));
+  const hit = findCharacterWithFolder(id, dir);
+  if (!hit) return null;
+  const { template: record, folder } = hit;
 
-  for (const ext of ["png", "jpg", "jpeg", "webp"]) {
-    const candidate = join(folder, `profile.${ext}`);
-    if (existsSync(candidate)) {
-      try {
-        unlinkSync(candidate);
-      } catch {
-        /* ignore */
-      }
-    }
+  const originalFile =
+    record.cardRef?.kind === "png" ? record.cardRef.file : null;
+  const preserve = new Set<string>(originalFile ? [originalFile] : []);
+  const candidates = new Set<string>();
+  for (const ext of AVATAR_EXTS) {
+    candidates.add(`profile.${ext}`);
+    candidates.add(`custom-profile.${ext}`);
   }
+  if (record.profileImage) candidates.add(record.profileImage);
+  unlinkAvatarCandidates(folder, candidates, preserve);
 
   const updates: Partial<CharacterTemplate> = {
     profileImage: undefined,
@@ -472,11 +515,7 @@ export function createCharacterTemplateRecord(
       ? { title: titleOrInitial }
       : (titleOrInitial ?? {});
   const now = new Date().toISOString();
-  const existingIds = new Set(listCharacterTemplates(dir).map((t) => t.id));
-  let candidateTs = Date.now();
-  while (existingIds.has(`char_${candidateTs}`)) {
-    candidateTs += 1;
-  }
+  const id = nextUniqueCharacterId(listCharacterTemplates(dir));
   const normalizedTitle = initial.title?.trim()
     ? initial.title.trim()
     : undefined;
@@ -490,7 +529,7 @@ export function createCharacterTemplateRecord(
     ? initial.parentId.trim()
     : undefined;
   const template: CharacterTemplate = {
-    id: `char_${candidateTs}`,
+    id,
     name,
     ...(normalizedTitle ? { title: normalizedTitle } : {}),
     ...(normalizedCreator ? { creator: normalizedCreator } : {}),
@@ -510,7 +549,7 @@ export function createCharacterTemplateRecord(
     extensions: {},
     content:
       initial.content ??
-      "[Species]: (unknown)\\n[Gender]: (unknown)\\n\\n[Body]\\n(no details recorded yet)\\n\\n[Personality]\\n(no details recorded yet)\\n\\n[Communication]\\n(no details recorded yet)\\n\\n[Likes]\\n(not established)\\n\\n[Dislikes]\\n(not established)",
+      "[Species]: (unknown)\n[Gender]: (unknown)\n\n[Body]\n(no details recorded yet)\n\n[Personality]\n(no details recorded yet)\n\n[Communication]\n(no details recorded yet)\n\n[Likes]\n(not established)\n\n[Dislikes]\n(not established)",
     createdAt: now,
     updatedAt: now,
   };
@@ -583,8 +622,7 @@ export function updateCharacterTemplateRecord(
     createdAt: current.createdAt ?? now,
     updatedAt: updates.updatedAt ?? now,
   };
-  saveCharacterTemplateRecord(updated, dir);
-  return updated;
+  return saveCharacterTemplateRecord(updated, dir);
 }
 
 /**
@@ -658,8 +696,7 @@ export function detachCharacterCcv2Source(
     avatarUpdatedAt: Date.now(),
     updatedAt: now,
   };
-  saveCharacterTemplateRecord(detached, dir);
-  return detached;
+  return saveCharacterTemplateRecord(detached, dir);
 }
 
 export function duplicateCharacterTemplateRecord(
@@ -678,38 +715,71 @@ export function duplicateCharacterTemplateRecord(
   ensureStoreDir(targetFolder);
 
   const isSourcePureOrConvertedBl = source.format !== "ccv2";
+  const cardRefFile = source.cardRef?.file;
   let copiedPortrait = false;
+  let copiedCustomPortrait: string | undefined;
+  let copiedProfileImage: string | undefined;
 
-  // Copy portrait, profile, and (only for unconverted CCv2) original card sidecar files
+  // Copy portrait, profile (including collision-safe custom-portrait.* / custom-profile.*),
+  // and (only for unconverted CCv2) original card sidecar files without colliding with cardRef.file.
   if (sourceFolder && existsSync(sourceFolder)) {
-    for (const ext of ["png", "jpg", "jpeg", "webp"]) {
-      for (const prefix of ["portrait", "profile"]) {
-        const srcImg = join(sourceFolder, `${prefix}.${ext}`);
-        if (existsSync(srcImg)) {
-          try {
-            copyFileSync(srcImg, join(targetFolder, `${prefix}.${ext}`));
-            if (prefix === "portrait") copiedPortrait = true;
-          } catch {
-            /* ignore */
-          }
+    const copySafeAvatar = (fileName: string | undefined): string | undefined => {
+      if (
+        !fileName ||
+        basename(fileName) !== fileName ||
+        fileName === cardRefFile
+      ) {
+        return undefined;
+      }
+      const srcImg = join(sourceFolder, fileName);
+      if (!existsSync(srcImg)) return undefined;
+      try {
+        copyFileSync(srcImg, join(targetFolder, fileName));
+        return fileName;
+      } catch {
+        return undefined;
+      }
+    };
+
+    copiedCustomPortrait = copySafeAvatar(source.customPortrait);
+    if (copiedCustomPortrait) {
+      copiedPortrait = true;
+    } else {
+      for (const ext of AVATAR_EXTS) {
+        const candidate = `portrait.${ext}`;
+        if (copySafeAvatar(candidate)) {
+          copiedPortrait = true;
+          break;
         }
       }
     }
-    if (source.cardRef?.file) {
-      const srcCardFile = join(sourceFolder, source.cardRef.file);
+
+    copiedProfileImage = copySafeAvatar(source.profileImage);
+    if (!copiedProfileImage) {
+      for (const ext of AVATAR_EXTS) {
+        const candidate = `profile.${ext}`;
+        if (copySafeAvatar(candidate)) {
+          break;
+        }
+      }
+    }
+
+    if (cardRefFile) {
+      const srcCardFile = join(sourceFolder, cardRefFile);
       if (existsSync(srcCardFile)) {
         if (isSourcePureOrConvertedBl) {
           // Promote CCv2 PNG art to native portrait.png on the BL child variant
-          if (!copiedPortrait && source.cardRef.kind === "png") {
+          if (!copiedPortrait && source.cardRef?.kind === "png") {
             try {
               copyFileSync(srcCardFile, join(targetFolder, "portrait.png"));
+              copiedPortrait = true;
             } catch {
               /* ignore */
             }
           }
         } else {
           try {
-            copyFileSync(srcCardFile, join(targetFolder, source.cardRef.file));
+            copyFileSync(srcCardFile, join(targetFolder, cardRefFile));
           } catch {
             /* ignore */
           }
@@ -726,6 +796,8 @@ export function duplicateCharacterTemplateRecord(
     version: 1,
     name: source.name,
     title: variantTitle,
+    customPortrait: copiedCustomPortrait,
+    profileImage: copiedProfileImage,
     ...(isSourcePureOrConvertedBl
       ? {
           cardRef: undefined,
@@ -774,20 +846,34 @@ export function deleteCharacterTemplateRecord(
   id: string,
   dir: string = CHARACTERS_DIR,
 ): boolean {
-  const all = listCharacterTemplates(dir);
-  const target = all.find((t) => t.id === id);
-  if (!target) return false;
-  const folder = findFolderContainingId(dir, id);
-  if (!folder) return false;
+  const entries = scanCharacterTemplatesWithFolders(dir);
+  if (!entries) return false;
+  const hit = entries.find((e) => e.template.id === id);
+  if (!hit) return false;
+  const { template: target, folder } = hit;
 
-  // Promote any direct children to target.parentId (or root) before deleting
-  for (const child of all) {
-    if (child.parentId === id && child.id !== id) {
-      updateCharacterTemplateRecord(
-        child.id,
-        { parentId: target.parentId ?? "" },
-        dir,
-      );
+  // Every version/lineage ID inside this folder is removed when the folder is quarantined.
+  const deletedIds = new Set<string>();
+  for (const entry of entries) {
+    if (entry.folder === folder) {
+      deletedIds.add(entry.template.id);
+      if (entry.template.lineageId) {
+        deletedIds.add(entry.template.lineageId);
+      }
+    }
+  }
+
+  // Promote any direct children referencing any deleted version/lineage ID to target.parentId (or root)
+  const nextParent =
+    target.parentId && !deletedIds.has(target.parentId) ? target.parentId : "";
+  for (const entry of entries) {
+    const child = entry.template;
+    if (
+      child.parentId &&
+      deletedIds.has(child.parentId) &&
+      !deletedIds.has(child.id)
+    ) {
+      updateCharacterTemplateRecord(child.id, { parentId: nextParent }, dir);
     }
   }
 
@@ -814,6 +900,9 @@ export function saveCharacterTemplateRecord(
   const slugs = characterSlugs(dir);
   const desiredSlug = slugify(displayTitle(template));
   let slug: string;
+  let renamedFiles = new Map<string, string>();
+  let cachedSlugForMaxV: string | null = null;
+  let cachedMaxV = 0;
   if (existing) {
     const existingFolder = findFolderContainingId(dir, existing.id);
     const currentSlug = existingFolder
@@ -821,8 +910,32 @@ export function saveCharacterTemplateRecord(
       : slugify(displayTitle(existing));
     const oldDesiredSlug = slugify(displayTitle(existing));
     if (desiredSlug !== oldDesiredSlug && desiredSlug !== currentSlug) {
-      slug = uniqueSlug(desiredSlug, slugs);
-      moveCharacterFolder(dir, currentSlug, slug);
+      cachedSlugForMaxV = currentSlug;
+      cachedMaxV = folderMaxVersion(dir, currentSlug);
+      const existingBlImportPath = join(
+        characterFolderPath(dir, currentSlug),
+        `${currentSlug}.bl.json`,
+      );
+      const isActiveCcv2Import =
+        template.version < cachedMaxV &&
+        template.format === "ccv2" &&
+        !existsSync(characterFilePath(dir, currentSlug)) &&
+        existsSync(existingBlImportPath) &&
+        (() => {
+          const r = readJsonFile(existingBlImportPath);
+          return (
+            r.ok &&
+            typeof r.data === "object" &&
+            r.data !== null &&
+            (r.data as { id?: unknown }).id === template.id
+          );
+        })();
+      if (template.version >= cachedMaxV || isActiveCcv2Import) {
+        slug = uniqueSlug(desiredSlug, slugs);
+        renamedFiles = moveCharacterFolder(dir, currentSlug, slug);
+      } else {
+        slug = currentSlug;
+      }
     } else {
       slug = currentSlug;
     }
@@ -831,8 +944,16 @@ export function saveCharacterTemplateRecord(
   }
   ensureStoreDir(characterFolderPath(dir, slug));
   const now = new Date().toISOString();
+  const updatedCardRef =
+    template.cardRef && renamedFiles.has(template.cardRef.file)
+      ? {
+          ...template.cardRef,
+          file: renamedFiles.get(template.cardRef.file)!,
+        }
+      : template.cardRef;
   const recordToSave: CharacterTemplate = {
     ...template,
+    ...(updatedCardRef !== template.cardRef ? { cardRef: updatedCardRef } : {}),
     ...("title" in template
       ? { title: template.title?.trim() ? template.title.trim() : undefined }
       : {}),
@@ -853,7 +974,8 @@ export function saveCharacterTemplateRecord(
     createdAt: template.createdAt ?? existing?.createdAt ?? now,
     updatedAt: template.updatedAt ?? now,
   };
-  const maxV = folderMaxVersion(dir, slug);
+  const maxV =
+    cachedSlugForMaxV === slug ? cachedMaxV : folderMaxVersion(dir, slug);
   const blImportPath = join(characterFolderPath(dir, slug), `${slug}.bl.json`);
   if (recordToSave.format === "ccv2" && existsSync(blImportPath)) {
     atomicWriteJson(blImportPath, recordToSave);
@@ -892,7 +1014,8 @@ export function importCharacterCard(
   kind: "png" | "json",
   dir: string = CHARACTERS_DIR,
 ): ImportResult {
-  const existing = listCharacterTemplates(dir).find(
+  const templates = listCharacterTemplates(dir);
+  const existing = templates.find(
     (t) =>
       t.format === "ccv2" &&
       displayTitle(t) === card.name &&
@@ -913,7 +1036,7 @@ export function importCharacterCard(
   atomicWriteFile(join(folder, originalFile), originalBytes); // raw, untouched
   const now = new Date().toISOString();
   const record: CharacterTemplate = {
-    id: existing?.id ?? `char_${Date.now()}`,
+    id: existing?.id ?? nextUniqueCharacterId(templates),
     name: card.name,
     version: 1,
     content: card.description,
@@ -930,6 +1053,13 @@ export function importCharacterCard(
     cardRef: { file: originalFile, kind },
     cardVersion: card.characterVersion.trim() || undefined,
     scenario: card.scenario || undefined, // D7
+    ...(existing?.customPortrait
+      ? { customPortrait: existing.customPortrait }
+      : {}),
+    ...(existing?.profileImage ? { profileImage: existing.profileImage } : {}),
+    ...(existing?.avatarUpdatedAt !== undefined
+      ? { avatarUpdatedAt: existing.avatarUpdatedAt }
+      : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };

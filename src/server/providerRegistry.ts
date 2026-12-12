@@ -1,20 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { atomicWriteJson, backupFile, quarantineFile } from "./persistence";
-import {
-  buildTextSamplingParams,
-  maskApiKey,
-  normalizeBaseUrl,
-  normalizeImageBaseUrl,
-} from "./providerConfig";
-import { authHeaders } from "./httpAuth";
-import { detectForgeCouple } from "./imageProvider/shared";
-import {
-  DEFAULT_PROVIDER_TEST_PROMPT,
-  ProviderConnectionSchema,
-  ProviderRegistryFileSchema,
-  resolveTextProviderSource,
-} from "../schemas";
 import type {
   ImageApiStyle,
   ProviderConnection,
@@ -25,12 +10,28 @@ import type {
   TextProviderSource,
 } from "../schemas";
 import {
+  DEFAULT_PROVIDER_TEST_PROMPT,
+  ProviderConnectionSchema,
+  ProviderRegistryFileSchema,
+  resolveTextProviderSource,
+} from "../schemas";
+import {
   AI_TASK_KEYS,
   type AiTaskKey,
   type TaskProviderOverrides,
 } from "../schemas/settingsDefaults";
-import type { PublicProviderConnection } from "./providerConfig";
+import { authHeaders } from "./httpAuth";
+import { detectForgeCouple } from "./imageProvider/shared";
 import { decryptApiKey, encryptApiKey, loadOrCreateVaultKey } from "./keyVault";
+import { atomicWriteJson, backupFile, quarantineFile } from "./persistence";
+import { extractMessageContent } from "./provider/patchParser";
+import type { PublicProviderConnection } from "./providerConfig";
+import {
+  buildTextSamplingParams,
+  maskApiKey,
+  normalizeBaseUrl,
+  normalizeImageBaseUrl,
+} from "./providerConfig";
 
 export type ProviderRegistry = {
   activeTextProviderId: string;
@@ -58,6 +59,24 @@ export type PublicProviderRegistry = Omit<ProviderRegistry, "connections"> & {
   connections: PublicProviderConnection[];
   warnings: string[];
 };
+
+export class ProviderRegistryError extends Error {
+  readonly statusCode: 404 | 409;
+
+  constructor(message: string, statusCode: 404 | 409) {
+    super(message);
+    this.name = "ProviderRegistryError";
+    this.statusCode = statusCode;
+  }
+}
+
+export function providerNotFoundError(id: string): ProviderRegistryError {
+  return new ProviderRegistryError(`Provider not found: ${id}`, 404);
+}
+
+export function providerConflictError(id: string): ProviderRegistryError {
+  return new ProviderRegistryError(`Provider id already exists: ${id}`, 409);
+}
 
 /** createConnection/updateConnection input: the shared connection fields plus
  *  the registry-v2 `kind` discriminator and the image-only fields.
@@ -331,7 +350,12 @@ function readRegistry(dir: string): ReadResult {
       : typeof rawObj.activeProviderId === "string"
         ? rawObj.activeProviderId
         : "";
+  const rawActiveImage =
+    typeof rawObj.activeImageProviderId === "string"
+      ? rawObj.activeImageProviderId
+      : "";
   const keptText = kept.filter((c) => c.kind === "text");
+  const keptImage = kept.filter((c) => c.kind === "image");
   const salvagedTaskProviders = normalizeTaskProviders({
     taskProviders:
       rawObj.taskProviders &&
@@ -364,7 +388,9 @@ function readRegistry(dir: string): ReadResult {
     activeTextProviderId: keptText.some((c) => c.id === rawActive)
       ? rawActive
       : (keptText[0]?.id ?? ""),
-    activeImageProviderId: "",
+    activeImageProviderId: keptImage.some((c) => c.id === rawActiveImage)
+      ? rawActiveImage
+      : (keptImage[0]?.id ?? ""),
     ...withTaskProviderMirrors(salvagedTaskProviders),
     embeddingTextProviderId:
       typeof rawObj.embeddingTextProviderId === "string" ||
@@ -493,12 +519,12 @@ export function createConnection(
 ): PublicProviderConnection {
   const reg = getRegistry(dir);
   const id =
-    (input.id ?? input.label)
+    (input.id?.trim() || input.label)
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, "_") || `conn_${Date.now()}`;
   if (reg.connections.some((c) => c.id === id))
-    throw new Error(`Provider id already exists: ${id}`);
+    throw providerConflictError(id);
   const kind: ProviderKind = input.kind ?? "text";
   const now = new Date().toISOString();
   const conn: ProviderConnection = {
@@ -572,12 +598,13 @@ export function updateConnection(
 ): PublicProviderConnection {
   const reg = getRegistry(dir);
   const idx = reg.connections.findIndex((c) => c.id === id);
-  if (idx === -1) throw new Error(`Provider not found: ${id}`);
+  if (idx === -1) throw providerNotFoundError(id);
   const cur = reg.connections[idx];
   // `seed`, `timeoutMs` and optional text sampling fields are pulled OUT of the
   // spread: null is the write-side "clear" signal and must never reach the
   // persisted row.
   const {
+    apiKey,
     seed,
     timeoutMs,
     textSource,
@@ -603,11 +630,10 @@ export function updateConnection(
       input.baseUrl !== undefined
         ? normalizeImageBaseUrl(input.baseUrl, input.apiStyle ?? cur.apiStyle)
         : cur.baseUrl,
-    apiKey: input.apiKey ?? cur.apiKey,
   };
-  if (input.apiKey === null) delete next.apiKey;
-  else if (typeof input.apiKey === "string" && input.apiKey.trim())
-    next.apiKey = input.apiKey.trim();
+  if (apiKey === null) delete next.apiKey;
+  else if (typeof apiKey === "string" && apiKey.trim().length > 0)
+    next.apiKey = apiKey.trim();
   // null clears a stored seed — an absent field cannot overwrite one, so the
   // editor's emptied Seed box has no other way to go back to a random seed.
   if (seed === null) delete next.seed;
@@ -640,6 +666,12 @@ export function updateConnection(
   else if (jsonMode !== undefined) next.jsonMode = jsonMode;
   next.updatedAt = new Date().toISOString();
   reg.connections[idx] = next;
+  if (next.kind !== "text" && reg.activeTextProviderId === id) {
+    reg.activeTextProviderId = "";
+  }
+  if (next.kind !== "image" && reg.activeImageProviderId === id) {
+    reg.activeImageProviderId = "";
+  }
   writeRegistry(dir, reg);
   return toPublicConnection(next);
 }
@@ -650,7 +682,7 @@ export function duplicateConnection(
 ): PublicProviderConnection {
   const reg = getRegistry(dir);
   const source = reg.connections.find((c) => c.id === id);
-  if (!source) throw new Error(`Provider not found: ${id}`);
+  if (!source) throw providerNotFoundError(id);
 
   const baseId = `${source.id}_copy`;
   let newId = baseId;
@@ -680,13 +712,28 @@ export function deleteConnection(
 ): PublicProviderRegistry {
   const reg = getRegistry(dir);
   if (!reg.connections.some((c) => c.id === id))
-    throw new Error(`Provider not found: ${id}`);
+    throw providerNotFoundError(id);
   reg.connections = reg.connections.filter((c) => c.id !== id);
   // Deleting the active connection is allowed — the app falls back to the mock
   // provider until another connection is added (createConnection re-activates).
   // Only the slot this id occupied clears: never promote the other kind.
   if (reg.activeTextProviderId === id) reg.activeTextProviderId = "";
   if (reg.activeImageProviderId === id) reg.activeImageProviderId = "";
+  const nextTaskProviders = normalizeTaskProviders(reg);
+  for (const key of AI_TASK_KEYS) {
+    if (nextTaskProviders[key] === id) {
+      nextTaskProviders[key] = null;
+    }
+  }
+  Object.assign(reg, withTaskProviderMirrors(nextTaskProviders));
+  if (reg.embeddingTextProviderId === id) {
+    reg.embeddingTextProviderId = null;
+  }
+  for (const conn of reg.connections) {
+    if (conn.promptProviderId === id) {
+      conn.promptProviderId = null;
+    }
+  }
   writeRegistry(dir, reg);
   return toPublicRegistry(reg);
 }
@@ -700,7 +747,7 @@ export function setActiveConnection(
 ): PublicProviderRegistry {
   const reg = getRegistry(dir);
   const conn = reg.connections.find((c) => c.id === id);
-  if (!conn) throw new Error(`Provider not found: ${id}`);
+  if (!conn) throw providerNotFoundError(id);
   if (conn.kind === "image") {
     reg.activeImageProviderId = id;
   } else {
@@ -1391,8 +1438,8 @@ export async function testProviderResponse(
       model?: string;
       choices?: Array<{
         message?: {
-          content?: string | null;
-          reasoning_content?: string | null;
+          content?: unknown;
+          reasoning_content?: unknown;
         };
       }>;
       usage?: {
@@ -1414,8 +1461,8 @@ export async function testProviderResponse(
 
     const msg = parsed.choices?.[0]?.message;
     const reply = (
-      msg?.content?.trim() ||
-      msg?.reasoning_content?.trim() ||
+      extractMessageContent(msg?.content).trim() ||
+      extractMessageContent(msg?.reasoning_content).trim() ||
       ""
     ).slice(0, 1200);
     const usage = parsed.usage
@@ -1526,9 +1573,7 @@ export async function fetchProviderImageStyles(
   try {
     const res = await fetchImpl(`${base}/image/styles`, {
       method: "GET",
-      headers: {
-        ...(input.apiKey ? { Authorization: `Bearer ${input.apiKey}` } : {}),
-      },
+      headers: authHeaders(input.apiKey),
       signal: controller.signal,
     });
     const latencyMs = Date.now() - start;

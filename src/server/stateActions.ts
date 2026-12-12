@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   applyStatePatch,
+  compareChaptersChronologically,
   getAllMemoryEvents,
   pendingCompactionChapters,
   pruneLorebookTimingStates,
@@ -45,7 +46,7 @@ import {
   updatePlaythroughRecord,
 } from "./store";
 import { buildLorebookContext, lorebookBudgetChars } from "./lorebookContext";
-import { executeTurn, mergeConcurrentPlaythroughEdits } from "./turnActions";
+import { commitPlaythroughTwoPhase, executeTurn } from "./turnActions";
 import {
   buildChapterOpeningInstruction,
   chapterOpeningModeNeedsMessage,
@@ -156,6 +157,7 @@ export type CharacterContextOptions = {
   scope?: CharacterContextScope;
   recentCount?: number;
   maxTokens?: number;
+  getLorebook?: (id: string) => LorebookFile | null;
 };
 
 export function buildFleshOutStoryContext(
@@ -301,6 +303,7 @@ export function buildFleshOutStoryContext(
     loaded.lorebookIds,
     haystack,
     lorebookBudgetChars(maxTokens),
+    options?.getLorebook,
   );
   if (lore) parts.push(expandUserMacro(lore, playerName));
 
@@ -1067,6 +1070,15 @@ export async function closeChapterAction(
     openingMessage?: string;
     globalRegexScripts?: RegexScript[];
     embeddingProvider?: EmbeddingProvider | null;
+    getLorebook?: (id: string) => LorebookFile | null;
+    /** Optional pre-summarization baseline of closeable messages; if on-disk
+     *  messages diverged while summarizing, abort with 409 instead of archiving
+     *  under a stale summary. */
+    expectedMessages?: Array<{
+      id: string;
+      content: string;
+      editedAt?: string;
+    }>;
   },
 ): Promise<CloseChapterResult> {
   const openingMode: ChapterOpeningMode =
@@ -1088,6 +1100,27 @@ export async function closeChapterAction(
 
   // Collect non-hidden messages that don't have a chapterId yet (current session)
   const msgsToArchive = collectCloseableChapterMessages(loaded);
+
+  if (options?.expectedMessages) {
+    const diverged =
+      msgsToArchive.length !== options.expectedMessages.length ||
+      msgsToArchive.some((m, idx) => {
+        const exp = options.expectedMessages![idx];
+        return (
+          !exp ||
+          m.id !== exp.id ||
+          m.content !== exp.content ||
+          m.editedAt !== exp.editedAt
+        );
+      });
+    if (diverged) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Chapter messages changed while summarizing; please retry",
+      };
+    }
+  }
 
   if (msgsToArchive.length < MIN_CHAPTER_MESSAGES) {
     return {
@@ -1215,35 +1248,12 @@ export async function closeChapterAction(
     });
   }
 
-  const archiveCommit = await mutatePlaythroughAsync(
+  const archiveCommit = await commitPlaythroughTwoPhase(
     dataDir,
     playthroughId,
-    (onDisk) => {
-      if (!onDisk) {
-        return {
-          result: {
-            ok: false as const,
-            status: 404,
-            error: "Playthrough not found",
-          },
-        };
-      }
-      if (
-        onDisk.turn !== archiveBaseline.turn ||
-        onDisk.messages.at(-1)?.id !== archiveBaseline.messages.at(-1)?.id
-      ) {
-        return {
-          result: {
-            ok: false as const,
-            status: 409,
-            error:
-              "Playthrough timeline changed while closing chapter; please retry",
-          },
-        };
-      }
-      mergeConcurrentPlaythroughEdits(onDisk, loaded, archiveBaseline);
-      return { state: loaded, result: { ok: true as const, state: loaded } };
-    },
+    archiveBaseline,
+    loaded,
+    "closing chapter",
   );
   if (!archiveCommit.ok) {
     return archiveCommit;
@@ -1273,48 +1283,19 @@ export async function closeChapterAction(
         ...(options?.embeddingProvider !== undefined
           ? { embeddingProvider: options.embeddingProvider }
           : {}),
+        ...(options?.getLorebook ? { getLorebook: options.getLorebook } : {}),
       },
       promptConfig,
     );
     if (signal?.aborted) {
       return { ok: true, state: archivedState };
     }
-    const openingCommit = await mutatePlaythroughAsync(
+    const openingCommit = await commitPlaythroughTwoPhase(
       dataDir,
       playthroughId,
-      (onDisk) => {
-        if (!onDisk) {
-          return {
-            result: {
-              ok: false as const,
-              status: 404,
-              error: "Playthrough not found",
-            },
-          };
-        }
-        if (
-          onDisk.turn !== openingBaseline.turn ||
-          onDisk.messages.at(-1)?.id !== openingBaseline.messages.at(-1)?.id
-        ) {
-          return {
-            result: {
-              ok: false as const,
-              status: 409,
-              error:
-                "Playthrough timeline changed while opening new chapter; please retry",
-            },
-          };
-        }
-        mergeConcurrentPlaythroughEdits(
-          onDisk,
-          openingResult.state,
-          openingBaseline,
-        );
-        return {
-          state: openingResult.state,
-          result: { ok: true as const, state: openingResult.state },
-        };
-      },
+      openingBaseline,
+      openingResult.state,
+      "opening new chapter",
     );
     if (!openingCommit.ok) {
       return openingCommit;
@@ -1365,10 +1346,17 @@ export async function resummarizeChapterAction(
     return { ok: false, status: 404, error: "Chapter not found" };
   }
 
-  // Rebuild the transcript from the archived message ids.
+  // Rebuild the transcript from the archived message ids and snapshot their
+  // edit state so concurrent message edits during the LLM call cannot be
+  // silently masked by a newer chapter.updatedAt timestamp.
   const idSet = new Set(chapter.messageIds);
-  const transcript = loaded.messages
-    .filter((m) => idSet.has(m.id))
+  const chapterMessages = loaded.messages.filter((m) => idSet.has(m.id));
+  const baselineMessages = chapterMessages.map((m) => ({
+    id: m.id,
+    content: m.content,
+    editedAt: m.editedAt,
+  }));
+  const transcript = chapterMessages
     .map((m) => m.role.toUpperCase() + ": " + m.content)
     .join("\n");
 
@@ -1412,6 +1400,29 @@ export async function resummarizeChapterAction(
     if (!freshChapter) {
       return {
         result: { ok: false as const, status: 404, error: "Chapter not found" },
+      };
+    }
+
+    const freshIdSet = new Set(freshChapter.messageIds);
+    const freshMessages = fresh.messages.filter((m) => freshIdSet.has(m.id));
+    const transcriptChanged =
+      freshMessages.length !== baselineMessages.length ||
+      freshMessages.some((m, idx) => {
+        const base = baselineMessages[idx];
+        return (
+          !base ||
+          m.id !== base.id ||
+          m.content !== base.content ||
+          m.editedAt !== base.editedAt
+        );
+      });
+    if (transcriptChanged) {
+      return {
+        result: {
+          ok: false as const,
+          status: 409,
+          error: "Chapter messages changed while re-summarizing; please retry",
+        },
       };
     }
 
@@ -1552,7 +1563,7 @@ export async function recompactMetaSummaryAction(
   const resolvedChapters = [...targetIdSet]
     .map((id) => chapterById.get(id))
     .filter((ch): ch is Chapter => Boolean(ch))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .sort(compareChaptersChronologically);
 
   if (resolvedChapters.length === 0) {
     return {
@@ -1613,9 +1624,21 @@ export async function recompactMetaSummaryAction(
     }
     fresh.storyMetaSummaries = fresh.storyMetaSummaries ?? [];
 
-    // Guard against a concurrent revert/truncation dropping any chapter we just compacted (BUG-023).
-    const freshChapterIds = new Set((fresh.chapters ?? []).map((ch) => ch.id));
-    if (resolvedChapters.some((ch) => !freshChapterIds.has(ch.id))) {
+    // Guard against a concurrent revert/truncation dropping or editing any chapter we just compacted.
+    const freshChapterById = new Map(
+      (fresh.chapters ?? []).map((ch) => [ch.id, ch]),
+    );
+    if (
+      resolvedChapters.some((ch) => {
+        const freshCh = freshChapterById.get(ch.id);
+        return (
+          !freshCh ||
+          freshCh.name !== ch.name ||
+          freshCh.fullSummary !== ch.fullSummary ||
+          freshCh.updatedAt !== ch.updatedAt
+        );
+      })
+    ) {
       return {
         result: {
           ok: false as const,

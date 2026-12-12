@@ -1,15 +1,14 @@
 import type { FastifyPluginAsync, FastifyPluginOptions } from "fastify";
 import { z } from "zod";
 import {
+  getLorebook,
   getPlaythroughRecordAsync,
-  mutatePlaythroughAsync,
   withPlaythroughLock,
 } from "../store";
 import {
+  commitPlaythroughTwoPhase,
   editChatMessage,
   executeTurn,
-  hasConcurrentGameplayStateConflict,
-  mergeConcurrentPlaythroughEdits,
   retryAssistantTurn,
   revertAction,
   truncateChat,
@@ -70,6 +69,8 @@ export type TurnRoutesOptions = FastifyPluginOptions & {
   /** Injectable seam, like every other route plugin: a test points these routes at a temp
    *  directory so nothing it does can reach the real records. */
   dataDir?: string;
+  imagesDir?: string;
+  lorebooksDir?: string;
   settingsDir?: string;
   manager?: ProviderManager;
 };
@@ -80,45 +81,13 @@ async function commitTurnExecution(
   baseline: Playthrough,
   result: TurnExecution,
 ) {
-  return mutatePlaythroughAsync(dataDir, playthroughId, (onDisk) => {
-    if (!onDisk) {
-      return {
-        result: {
-          ok: false as const,
-          status: 404,
-          error: "Playthrough not found",
-        },
-      };
-    }
-    if (
-      onDisk.turn !== baseline.turn ||
-      onDisk.messages.at(-1)?.id !== baseline.messages.at(-1)?.id
-    ) {
-      return {
-        result: {
-          ok: false as const,
-          status: 409,
-          error:
-            "Playthrough timeline changed while generating; please retry",
-        },
-      };
-    }
-    if (hasConcurrentGameplayStateConflict(onDisk, baseline)) {
-      return {
-        result: {
-          ok: false as const,
-          status: 409,
-          error:
-            "Playthrough state changed while generating; please retry",
-        },
-      };
-    }
-    mergeConcurrentPlaythroughEdits(onDisk, result.state, baseline);
-    return {
-      state: result.state,
-      result: { ok: true as const, state: result.state },
-    };
-  });
+  return commitPlaythroughTwoPhase(
+    dataDir,
+    playthroughId,
+    baseline,
+    result.state,
+    "generating",
+  );
 }
 
 function formatTurnResponse(result: TurnExecution, state: Playthrough) {
@@ -141,8 +110,13 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
   options = {},
 ) => {
   const dataDir = options.dataDir ?? defaultDataDir;
+  const imagesDir = options.imagesDir;
+  const lorebooksDir = options.lorebooksDir;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const providerManager = options.manager ?? defaultProviderManager;
+  const getLorebookLookup = lorebooksDir
+    ? (id: string) => getLorebook(id, lorebooksDir)
+    : undefined;
 
   app.post("/api/turn", async (request, reply) => {
     const body = parseRouteBody(
@@ -178,6 +152,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           ),
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: providerManager.getEmbeddingProvider(),
+          ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
         },
         loadPromptConfig(settingsDir).promptConfig,
       );
@@ -262,6 +237,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           characterProvider,
           globalRegexScripts,
           embeddingProvider,
+          ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
           onStreamEvent: (streamEvent) => {
             if (controller.signal.aborted) return;
             if (streamEvent.type === "thinking") {
@@ -331,12 +307,13 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       providerManager.getContextWindow(),
       controller.signal,
       loadPromptConfig(settingsDir).promptConfig,
-      undefined,
+      imagesDir,
       providerManager.getProvider(
         providerManager.characterTextProviderId() ?? undefined,
       ),
       loadAppSettings(settingsDir).globalRegexScripts,
       providerManager.getEmbeddingProvider(),
+      getLorebookLookup,
     );
 
     if (controller.signal.aborted) return;
@@ -382,7 +359,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     if (!body) return;
 
     const result = await withPlaythroughLock(dataDir, params.id, () =>
-      truncateChat(dataDir, params.id, body.messageId),
+      truncateChat(dataDir, params.id, body.messageId, imagesDir),
     );
 
     if (!result.ok)
@@ -410,7 +387,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         ? { kind: "chapter", chapterId: id }
         : { kind: "message", messageId: id };
     const result = await withPlaythroughLock(dataDir, params.id, () =>
-      revertAction(dataDir, params.id, anchor),
+      revertAction(dataDir, params.id, anchor, imagesDir),
     );
 
     if (!result.ok)

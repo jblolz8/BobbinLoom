@@ -573,6 +573,7 @@ describe("convertCardGenerate", () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
+        headers: new Headers({ "Content-Type": "application/json" }),
         json: async () => payload,
         text: async () => JSON.stringify(payload),
       });
@@ -631,6 +632,7 @@ describe("convertCardGenerate", () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
+        headers: new Headers({ "Content-Type": "application/json" }),
         json: async () => payload,
         text: async () => JSON.stringify(payload),
       });

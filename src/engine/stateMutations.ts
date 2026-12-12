@@ -251,6 +251,12 @@ export function applyStatePatch(
   const itemCatalog: Item[] = next.itemCatalog ?? ITEMS;
 
   for (const itemPatch of patch.inventoryAdd ?? []) {
+    if (!Number.isInteger(itemPatch.quantity) || itemPatch.quantity < 1) {
+      rejected.push(
+        `invalid inventory quantity for ${itemPatch.itemId}: ${itemPatch.quantity}`,
+      );
+      continue;
+    }
     if (!itemCatalog.some((item) => item.id === itemPatch.itemId)) {
       rejected.push(`unknown item: ${itemPatch.itemId}`);
       continue;
@@ -264,6 +270,12 @@ export function applyStatePatch(
   }
 
   for (const itemPatch of patch.inventoryRemove ?? []) {
+    if (!Number.isInteger(itemPatch.quantity) || itemPatch.quantity < 1) {
+      rejected.push(
+        `invalid inventory quantity for ${itemPatch.itemId}: ${itemPatch.quantity}`,
+      );
+      continue;
+    }
     const existing = next.inventory.find(
       (item) => item.itemId === itemPatch.itemId,
     );
@@ -287,7 +299,7 @@ export function applyStatePatch(
   }
 
   for (const itemDef of patch.itemAdd ?? []) {
-    const catalog = next.itemCatalog ?? [];
+    const catalog = next.itemCatalog ?? clone(ITEMS);
     if (catalog.some((i) => i.id === itemDef.id)) {
       rejected.push("item already exists: " + itemDef.id);
       continue;
@@ -318,7 +330,7 @@ export function applyStatePatch(
   }
 
   for (const update of patch.itemUpdate ?? []) {
-    const catalog = next.itemCatalog ?? [];
+    const catalog = next.itemCatalog ?? clone(ITEMS);
     const item = catalog.find((i) => i.id === update.itemId);
     if (!item) {
       rejected.push("unknown item: " + update.itemId);
@@ -1059,24 +1071,29 @@ export function applyStatePatch(
   }
 
   for (const item of patch.playerClothingAdd ?? []) {
+    const slotLower = item.slot.toLowerCase();
     next.playerCharacter.clothing = [
-      ...next.playerCharacter.clothing.filter((c) => c.slot !== item.slot),
+      ...next.playerCharacter.clothing.filter(
+        (c) => c.slot.toLowerCase() !== slotLower,
+      ),
       item,
     ];
     applied.push(`player clothing added: ${item.slot} — ${item.name}`);
   }
   for (const remove of patch.playerClothingRemove ?? []) {
     const before = next.playerCharacter.clothing.length;
+    const slotLower = remove.slot.toLowerCase();
     next.playerCharacter.clothing = next.playerCharacter.clothing.filter(
-      (c) => c.slot !== remove.slot,
+      (c) => c.slot.toLowerCase() !== slotLower,
     );
     if (next.playerCharacter.clothing.length < before) {
       applied.push(`player clothing removed: ${remove.slot}`);
     }
   }
   for (const setState of patch.playerClothingSetState ?? []) {
+    const slotLower = setState.slot.toLowerCase();
     const item = next.playerCharacter.clothing.find(
-      (c) => c.slot === setState.slot,
+      (c) => c.slot.toLowerCase() === slotLower,
     );
     if (item) {
       item.state = setState.state;

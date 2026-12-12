@@ -52,15 +52,21 @@ export async function transcodeToWebp(
       mime: "image/webp",
     };
   } catch {
-    const mime =
+    const normalizedExt =
       cleanFallbackExt === "jpg" || cleanFallbackExt === "jpeg"
-        ? "image/jpeg"
+        ? "jpg"
         : cleanFallbackExt === "webp"
+          ? "webp"
+          : "png";
+    const mime =
+      normalizedExt === "jpg"
+        ? "image/jpeg"
+        : normalizedExt === "webp"
           ? "image/webp"
           : "image/png";
     return {
       bytes: buffer,
-      ext: cleanFallbackExt,
+      ext: normalizedExt,
       mime,
     };
   }

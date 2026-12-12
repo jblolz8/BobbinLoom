@@ -92,10 +92,13 @@ function savePersona(
 }
 
 /** Scan data/personas/<slug>/ — one PlayerPersona per folder, per-file validated. */
-function loadPersonas(dir: string = PERSONAS_DIR): PlayerPersona[] {
+function loadPersonasWithFolders(
+  dir: string = PERSONAS_DIR,
+): Array<{ persona: PlayerPersona; folder: string }> {
   const slugs = [...personaSlugs(dir)].sort();
-  const personas: PlayerPersona[] = [];
+  const entries: Array<{ persona: PlayerPersona; folder: string }> = [];
   for (const slug of slugs) {
+    const folder = personaFolderPath(dir, slug);
     const file = personaFilePath(dir, slug);
     const result = readJsonFile(file);
     if (!result.ok) {
@@ -116,29 +119,43 @@ function loadPersonas(dir: string = PERSONAS_DIR): PlayerPersona[] {
       );
       continue;
     }
-    personas.push(parsed.data);
+    entries.push({ persona: parsed.data, folder });
   }
 
-  if (personas.length === 0) return personas;
+  if (entries.length === 0) return entries;
 
   const settings = loadAppSettings(settingsDirForPersonasDir(dir));
   const configuredId = settings.defaultPersonaId;
   const matchedConfigured = configuredId
-    ? personas.find((p) => p.id === configuredId)
+    ? entries.find((e) => e.persona.id === configuredId)
     : undefined;
-  const legacyCustomDefault = personas.find(
-    (p) => p.id !== "persona_default" && p.isDefault,
+  const legacyCustomDefault = entries.find(
+    (e) => e.persona.id !== "persona_default" && e.persona.isDefault,
   );
   const resolvedDefaultId =
-    matchedConfigured?.id ??
-    legacyCustomDefault?.id ??
-    personas.find((p) => p.isDefault)?.id ??
-    personas[0].id;
+    matchedConfigured?.persona.id ??
+    legacyCustomDefault?.persona.id ??
+    entries.find((e) => e.persona.isDefault)?.persona.id ??
+    entries[0].persona.id;
 
-  return personas.map((p) => ({
-    ...p,
-    isDefault: p.id === resolvedDefaultId,
+  return entries.map(({ persona, folder }) => ({
+    persona: {
+      ...persona,
+      isDefault: persona.id === resolvedDefaultId,
+    },
+    folder,
   }));
+}
+
+function loadPersonas(dir: string = PERSONAS_DIR): PlayerPersona[] {
+  return loadPersonasWithFolders(dir).map((e) => e.persona);
+}
+
+function findPersonaWithFolder(
+  id: string,
+  dir: string = PERSONAS_DIR,
+): { persona: PlayerPersona; folder: string } | null {
+  return loadPersonasWithFolders(dir).find((e) => e.persona.id === id) ?? null;
 }
 
 export function loadDefaultPersona(
@@ -288,6 +305,14 @@ export function setDefaultPersonaRecord(
   return { ...target, isDefault: true };
 }
 
+const PERSONA_AVATAR_EXTS = ["png", "jpg", "jpeg", "webp"] as const;
+const PERSONA_AVATAR_EXT_SET = new Set<string>(PERSONA_AVATAR_EXTS);
+
+function normalizePersonaAvatarExt(ext: string): string {
+  const cleaned = ext.replace(/^\./, "").toLowerCase();
+  return PERSONA_AVATAR_EXT_SET.has(cleaned) ? cleaned : "png";
+}
+
 function personaPortraitFileFor(
   record: PlayerPersona,
   folder: string,
@@ -296,7 +321,7 @@ function personaPortraitFileFor(
     const file = join(folder, record.customPortrait);
     if (existsSync(file)) return file;
   }
-  for (const ext of ["png", "jpg", "jpeg", "webp"]) {
+  for (const ext of PERSONA_AVATAR_EXTS) {
     const candidate = join(folder, `portrait.${ext}`);
     if (existsSync(candidate)) return candidate;
   }
@@ -316,18 +341,16 @@ export function getPersonaAvatarPath(
     ? (maybeDir ?? PERSONAS_DIR)
     : (typeOrDir ?? PERSONAS_DIR);
 
-  const record = loadPersonas(dir).find((p) => p.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    personaFolderPath(dir, slugify(record.name));
+  const hit = findPersonaWithFolder(id, dir);
+  if (!hit) return null;
+  const { persona: record, folder } = hit;
 
   if (type === "profile") {
     if (record.profileImage) {
       const file = join(folder, record.profileImage);
       if (existsSync(file)) return file;
     }
-    for (const ext of ["png", "jpg", "jpeg", "webp"]) {
+    for (const ext of PERSONA_AVATAR_EXTS) {
       const candidate = join(folder, `profile.${ext}`);
       if (existsSync(candidate)) return candidate;
     }
@@ -344,16 +367,14 @@ export function savePersonaAvatar(
   ext: string = "png",
   dir: string = PERSONAS_DIR,
 ): PlayerPersona | null {
-  const record = loadPersonas(dir).find((p) => p.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    personaFolderPath(dir, slugify(record.name));
+  const hit = findPersonaWithFolder(id, dir);
+  if (!hit) return null;
+  const { folder } = hit;
   ensureStoreDir(folder);
 
-  const cleanExt = ext.replace(/^\./, "").toLowerCase() || "png";
+  const cleanExt = normalizePersonaAvatarExt(ext);
   const filename = `${type}.${cleanExt}`;
-  for (const prevExt of ["png", "jpg", "jpeg", "webp"]) {
+  for (const prevExt of PERSONA_AVATAR_EXTS) {
     if (prevExt === cleanExt) continue;
     const stale = join(folder, `${type}.${prevExt}`);
     if (existsSync(stale)) {
@@ -381,13 +402,11 @@ export function removePersonaPortraitAvatar(
   id: string,
   dir: string = PERSONAS_DIR,
 ): PlayerPersona | null {
-  const record = loadPersonas(dir).find((p) => p.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    personaFolderPath(dir, slugify(record.name));
+  const hit = findPersonaWithFolder(id, dir);
+  if (!hit) return null;
+  const { folder } = hit;
 
-  for (const ext of ["png", "jpg", "jpeg", "webp"]) {
+  for (const ext of PERSONA_AVATAR_EXTS) {
     const candidate = join(folder, `portrait.${ext}`);
     if (existsSync(candidate)) {
       try {
@@ -409,13 +428,11 @@ export function removePersonaProfileAvatar(
   id: string,
   dir: string = PERSONAS_DIR,
 ): PlayerPersona | null {
-  const record = loadPersonas(dir).find((p) => p.id === id);
-  if (!record) return null;
-  const folder =
-    findFolderContainingId(dir, id) ??
-    personaFolderPath(dir, slugify(record.name));
+  const hit = findPersonaWithFolder(id, dir);
+  if (!hit) return null;
+  const { folder } = hit;
 
-  for (const ext of ["png", "jpg", "jpeg", "webp"]) {
+  for (const ext of PERSONA_AVATAR_EXTS) {
     const candidate = join(folder, `profile.${ext}`);
     if (existsSync(candidate)) {
       try {

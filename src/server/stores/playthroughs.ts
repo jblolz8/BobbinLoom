@@ -57,6 +57,7 @@ import { getPersona, loadDefaultPersona } from "./personas";
 import {
   copyPlaythroughImages,
   ensureStoreDir,
+  isSafePlaythroughId,
   legacyFlatPlaythroughPath,
   PLAYTHROUGH_DRAFT_FILENAME,
   playthroughDraftPath,
@@ -262,8 +263,10 @@ function validatePlaythroughForWrite(playthrough: Playthrough): void {
   }
 }
 
-function writePlaythroughUnlocked(dir: string, playthrough: Playthrough): void {
-  validatePlaythroughForWrite(playthrough);
+function persistPlaythroughFilesSync(
+  dir: string,
+  playthrough: Playthrough,
+): void {
   const folder = playthroughFolderPath(dir, playthrough.id);
   ensureStoreDir(folder);
   // Write `<id>.json` without inline draft fields (ADR-0002).
@@ -288,6 +291,11 @@ function writePlaythroughUnlocked(dir: string, playthrough: Playthrough): void {
       });
     }
   }
+}
+
+function writePlaythroughUnlocked(dir: string, playthrough: Playthrough): void {
+  validatePlaythroughForWrite(playthrough);
+  persistPlaythroughFilesSync(dir, playthrough);
   const legacyPath = legacyFlatPlaythroughPath(dir, playthrough.id);
   if (existsSync(legacyPath)) {
     try {
@@ -351,6 +359,7 @@ export async function writePlaythroughDraftAsync(
   id: string,
   content: string,
 ): Promise<string | null> {
+  if (!isSafePlaythroughId(dir, id)) return null;
   return withPlaythroughLock(dir, id, async () => {
     const folderFilePath = playthroughPath(dir, id);
     const legacyPath = legacyFlatPlaythroughPath(dir, id);
@@ -373,6 +382,7 @@ async function readPlaythroughUnlockedAsync(
   id: string,
   persistRepairs: boolean,
 ): Promise<{ data: Playthrough; needsPersist: boolean; isLegacyFlat: boolean } | null> {
+  if (!isSafePlaythroughId(dir, id)) return null;
   const folderFilePath = playthroughPath(dir, id);
   const legacyPath = legacyFlatPlaythroughPath(dir, id);
   const path = existsSync(folderFilePath)
@@ -418,6 +428,7 @@ export function getPlaythroughRecord(
   dir: string,
   id: string,
 ): Playthrough | null {
+  if (!isSafePlaythroughId(dir, id)) return null;
   const folderFilePath = playthroughPath(dir, id);
   const legacyPath = legacyFlatPlaythroughPath(dir, id);
   const path = existsSync(folderFilePath)
@@ -480,6 +491,7 @@ export async function getPlaythroughRecordAsync(
   dir: string,
   id: string,
 ): Promise<Playthrough | null> {
+  if (!isSafePlaythroughId(dir, id)) return null;
   const loaded = await readPlaythroughUnlockedAsync(dir, id, false);
   if (!loaded) return null;
   if (loaded.needsPersist) {
@@ -518,6 +530,10 @@ export async function mutatePlaythroughAsync<
   id: string,
   mutator: (current: Playthrough | null) => Promise<R> | R,
 ): Promise<R["result"]> {
+  if (!isSafePlaythroughId(dir, id)) {
+    const outcome = await mutator(null);
+    return outcome.result;
+  }
   return withPlaythroughLock(dir, id, async () => {
     const loaded = await readPlaythroughUnlockedAsync(dir, id, false);
     const current = loaded?.data ?? null;
@@ -530,6 +546,7 @@ export async function mutatePlaythroughAsync<
 }
 
 function removeSinglePlaythroughFiles(dir: string, id: string): boolean {
+  if (!isSafePlaythroughId(dir, id)) return false;
   const folder = playthroughFolderPath(dir, id);
   const filePath = playthroughPath(dir, id);
   const legacyPath = legacyFlatPlaythroughPath(dir, id);
@@ -633,6 +650,7 @@ export function deletePlaythroughRecord(
   id: string,
   options?: { deleteBranches?: boolean },
 ): boolean {
+  if (!isSafePlaythroughId(dir, id)) return false;
   invalidatePlaythroughCache();
   const target = getPlaythroughRecord(dir, id);
   if (!target) {
@@ -657,6 +675,7 @@ async function removeSinglePlaythroughFilesAsync(
   dir: string,
   id: string,
 ): Promise<boolean> {
+  if (!isSafePlaythroughId(dir, id)) return false;
   const folder = playthroughFolderPath(dir, id);
   const filePath = playthroughPath(dir, id);
   const legacyPath = legacyFlatPlaythroughPath(dir, id);
@@ -686,6 +705,7 @@ export async function deletePlaythroughRecordAsync(
   id: string,
   options?: { deleteBranches?: boolean },
 ): Promise<boolean> {
+  if (!isSafePlaythroughId(dir, id)) return false;
   const lockIds = new Set<string>([id]);
   const preTarget = await readPlaythroughUnlockedAsync(dir, id, false);
   if (preTarget) {
@@ -844,10 +864,20 @@ export function branchPlaythroughRecord(
   if (messageIndex === -1) return null;
 
   const targetMessage = original.messages[messageIndex];
-  const clone = structuredClone(original);
-
+  const now = new Date().toISOString();
   const newPlaythroughId = `play_${randomUUID()}`;
   const newBranchId = `branch_${randomUUID()}`;
+
+  // Deep-clone and remap playthroughId/branchId across top-level records AND
+  // every historical TurnSnapshot so later retries/truncates/reverts never
+  // stamp parent ownership IDs back onto live branch state.
+  const clone = remapPlaythroughIdentity(original, {
+    newId: newPlaythroughId,
+    newBranchId,
+    timestamp: now,
+    preserveLineage: true,
+    rootPlaythroughId: original.rootPlaythroughId ?? original.id,
+  });
 
   // Keep messages up to and including targetMessage
   const keptMessages = clone.messages.slice(0, messageIndex + 1);
@@ -860,15 +890,17 @@ export function branchPlaythroughRecord(
     ? clone.snapshots?.[nextAssistant.id]
     : undefined;
 
-  // Fallback: if that exact checkpoint is missing (dropped by an earlier
-  // truncate/retry, or a legacy record), walk back through every snapshot to the
-  // nearest one whose captured turn is at or before the branch point. This
-  // guarantees the branch reverts to a real historical checkpoint instead of
-  // silently keeping the latest world state (which left Player/Chars/Journal
-  // ahead of the truncated chat). Snapshot keys may be assistant message ids or
-  // legacy turn strings, so we match on the snapshot's captured turn value, not
-  // its key.
-  if (!snapshotToRestore && typeof targetMessage.turn === "number") {
+  // Fallback: if an assistant turn was dropped but its exact checkpoint is
+  // missing (dropped by an earlier truncate/retry, or a legacy record), walk
+  // back through every snapshot to the nearest one whose captured turn is at or
+  // before the branch point. When no assistant turn was dropped (e.g., empty
+  // dropped block or only a trailing un-replied user message), live state
+  // already matches the branch point and must NOT be rewound.
+  if (
+    nextAssistant &&
+    !snapshotToRestore &&
+    typeof targetMessage.turn === "number"
+  ) {
     let bestTurn = -1;
     for (const snap of Object.values(clone.snapshots ?? {})) {
       if (snap.turn <= targetMessage.turn && snap.turn > bestTurn) {
@@ -880,12 +912,9 @@ export function branchPlaythroughRecord(
 
   if (snapshotToRestore) {
     restoreSnapshotState(clone, snapshotToRestore);
-  } else if (
-    droppedMessages.length === 0 &&
-    typeof targetMessage.turn === "number"
-  ) {
-    // Nothing was dropped — the live world state already matches the branch
-    // point; only the turn counter needs to reflect it.
+  } else if (!nextAssistant && typeof targetMessage.turn === "number") {
+    // No assistant turn was dropped — the live world state already matches the
+    // branch point; only the turn counter needs to reflect it.
     clone.turn = targetMessage.turn;
   }
   // (else: dropped messages but no snapshot at or before the branch point —
@@ -894,10 +923,7 @@ export function branchPlaythroughRecord(
   // genuine data gap (e.g. a brand-new/truncated record with no checkpoints),
   // not a silent corruption.)
 
-  clone.id = newPlaythroughId;
-  clone.branchId = newBranchId;
   clone.parentBranchId = original.branchId;
-  clone.rootPlaythroughId = original.rootPlaythroughId ?? original.id;
   clone.isTimelineBranch = true;
   clone.createdFromTurn = targetMessage.turn ?? clone.turn;
   clone.name =
@@ -909,27 +935,6 @@ export function branchPlaythroughRecord(
   // so a branch from an archived chapter resumes live instead of opening blank.
   reconcileChaptersAfterTruncation(clone, { unarchiveTrailingChapter: true });
 
-  // Memory events/layers are restored by restoreSnapshotState (which now copies
-  // memoryLayers from the snapshot), so no turn-based filtering is needed here.
-
-  // Update playthroughId and branchId on characters and memory events
-  for (const char of clone.characters) {
-    char.playthroughId = newPlaythroughId;
-    char.branchId = newBranchId;
-  }
-  for (const event of clone.memoryEvents) {
-    event.playthroughId = newPlaythroughId;
-    event.branchId = newBranchId;
-  }
-  for (const layer of clone.memoryLayers?.recent ?? []) {
-    layer.playthroughId = newPlaythroughId;
-    layer.branchId = newBranchId;
-  }
-  for (const layer of clone.memoryLayers?.compressed ?? []) {
-    layer.playthroughId = newPlaythroughId;
-    layer.branchId = newBranchId;
-  }
-
   // Drop snapshots belonging to messages that no longer exist in this branch
   const liveMessageIds = new Set(clone.messages.map((m) => m.id));
   clone.snapshots = Object.fromEntries(
@@ -938,9 +943,6 @@ export function branchPlaythroughRecord(
     ),
   );
 
-  const now = new Date().toISOString();
-  clone.createdAt = now;
-  clone.updatedAt = now;
   delete clone.draft;
   delete clone.draftUpdatedAt;
 
@@ -1014,9 +1016,9 @@ function readAllPlaythroughRecords(dir: string): PlaythroughRecordList {
       if (!migrated.ok) throw new Error(migrated.reason);
       const data = migrated.data;
       if (migrateFlatFile) {
-        const folder = playthroughFolderPath(dir, data.id);
-        ensureStoreDir(folder);
-        atomicWriteJson(playthroughPath(dir, data.id), data);
+        repairMemoryEventTurns(data);
+        stripSnapshotEmbeddings(data);
+        persistPlaythroughFilesSync(dir, data);
         try {
           unlinkSync(path);
         } catch {
@@ -1119,7 +1121,11 @@ function readAllPlaythroughRecords(dir: string): PlaythroughRecordList {
   playthroughs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const list: PlaythroughRecordList = { playthroughs, failures };
   if (startGen === playthroughCacheGeneration) {
-    playthroughRecordsCache = list;
+    const remainingFailures = failures.filter((f) => !f.backupPath);
+    playthroughRecordsCache =
+      remainingFailures.length === failures.length
+        ? list
+        : { playthroughs, failures: remainingFailures };
     playthroughRecordsCacheDir = normDir;
   }
   return list;
@@ -1287,22 +1293,36 @@ export function listPlaythroughSummaries(
     );
   }
 
-  let summaries = eligibleRecords.map((p) => {
-    const summary = buildEnrichedSummary(p);
-    if (lineageFilter === "grouped") {
-      const members = familyByRootId.get(p.id) ?? [];
-      const children = members.filter((m) => m.id !== p.id);
-      if (children.length > 0) {
-        summary.childSummaries = children.map((c) => buildEnrichedSummary(c));
-      }
-    }
-    return summary;
+  // Filter, sort, and paginate on lightweight metadata BEFORE running
+  // `toPlaythroughSummary` / `resolveCover` (which hits disk for cover probes).
+  type CandidateEntry = {
+    record: Playthrough;
+    tags: string[];
+    children: Array<{ record: Playthrough; tags: string[] }>;
+    branches?: PlaythroughBranchSummary[];
+  };
+
+  let candidates: CandidateEntry[] = eligibleRecords.map((p) => {
+    const root = rootByPlaythroughId.get(p.id) ?? p;
+    const branches = branchSummariesByRootId.get(root.id);
+    const children =
+      lineageFilter === "grouped"
+        ? (familyByRootId.get(p.id) ?? [])
+            .filter((m) => m.id !== p.id)
+            .map((c) => ({ record: c, tags: sortPlaythroughTags(c.tags ?? []) }))
+        : [];
+    return {
+      record: p,
+      tags: sortPlaythroughTags(p.tags ?? []),
+      children,
+      ...(branches ? { branches } : {}),
+    };
   });
 
   // Compute global tag counts across all eligible summaries before filtering/slicing
   const tagMap = new Map<string, number>();
-  for (const s of summaries) {
-    for (const raw of s.tags) {
+  for (const entry of candidates) {
+    for (const raw of entry.tags) {
       const norm = cleanTag(raw);
       if (norm) {
         tagMap.set(norm, (tagMap.get(norm) ?? 0) + 1);
@@ -1318,16 +1338,14 @@ export function listPlaythroughSummaries(
       .map((t) => canonicalizePlaythroughTag(t))
       .filter(Boolean);
     if (requiredTags.length > 0) {
-      const matchesTags = (item: { tags: string[] }) => {
-        const pTags = new Set(
-          item.tags.map((t) => canonicalizePlaythroughTag(t)),
-        );
+      const matchesTags = (tags: string[]) => {
+        const pTags = new Set(tags.map((t) => canonicalizePlaythroughTag(t)));
         return requiredTags.every((req) => pTags.has(req));
       };
-      summaries = summaries.filter(
-        (p) =>
-          matchesTags(p) ||
-          (p.childSummaries?.some((c) => matchesTags(c)) ?? false),
+      candidates = candidates.filter(
+        (entry) =>
+          matchesTags(entry.tags) ||
+          entry.children.some((c) => matchesTags(c.tags)),
       );
     }
   }
@@ -1336,18 +1354,18 @@ export function listPlaythroughSummaries(
     const needle = options.search.trim().toLowerCase();
     if (needle) {
       const normNeedle = cleanTag(needle);
-      const matchesNeedle = (item: { name: string; tags: string[] }) =>
-        item.name.toLowerCase().includes(needle) ||
-        item.tags.some(
+      const matchesNeedle = (name: string, tags: string[]) =>
+        name.toLowerCase().includes(needle) ||
+        tags.some(
           (t) =>
             t.toLowerCase().includes(needle) ||
             Boolean(normNeedle && cleanTag(t).includes(normNeedle)),
         );
-      summaries = summaries.filter(
-        (p) =>
-          matchesNeedle(p) ||
-          (p.childSummaries?.some((c) => matchesNeedle(c)) ?? false) ||
-          (p.branches?.some((b) => b.name.toLowerCase().includes(needle)) ??
+      candidates = candidates.filter(
+        (entry) =>
+          matchesNeedle(entry.record.name, entry.tags) ||
+          entry.children.some((c) => matchesNeedle(c.record.name, c.tags)) ||
+          (entry.branches?.some((b) => b.name.toLowerCase().includes(needle)) ??
             false),
       );
     }
@@ -1360,45 +1378,67 @@ export function listPlaythroughSummaries(
   // For parent/grouped views, a playthrough family's effective updatedAt is the most recent
   // updatedAt across the parent and all of its timeline branches so updating any child branch
   // bumps the parent family to the top.
-  const effectiveUpdatedAt = (s: PlaythroughSummary): string => {
-    if (lineageFilter === "children" || !s.branches || s.branches.length === 0) {
-      return s.updatedAt;
+  const effectiveUpdatedAt = (entry: CandidateEntry): string => {
+    if (
+      lineageFilter === "children" ||
+      !entry.branches ||
+      entry.branches.length === 0
+    ) {
+      return entry.record.updatedAt;
     }
-    let latest = s.updatedAt;
-    for (const b of s.branches) {
+    let latest = entry.record.updatedAt;
+    for (const b of entry.branches) {
       if (b.updatedAt > latest) latest = b.updatedAt;
     }
     return latest;
   };
 
-  for (const s of summaries) {
-    if (s.childSummaries && s.childSummaries.length > 1) {
-      s.childSummaries.sort((a, b) => {
-        if (sortBy === "name")
-          return a.name.localeCompare(b.name) * dirMultiplier;
-        if (sortBy === "turn") return (a.turn - b.turn) * dirMultiplier;
-        return a.updatedAt.localeCompare(b.updatedAt) * dirMultiplier;
-      });
-    }
-  }
-
-  summaries.sort((a, b) => {
-    if (sortBy === "name") return a.name.localeCompare(b.name) * dirMultiplier;
-    if (sortBy === "turn") return (a.turn - b.turn) * dirMultiplier;
+  candidates.sort((a, b) => {
+    if (sortBy === "name")
+      return a.record.name.localeCompare(b.record.name) * dirMultiplier;
+    if (sortBy === "turn")
+      return (a.record.turn - b.record.turn) * dirMultiplier;
     return (
       effectiveUpdatedAt(a).localeCompare(effectiveUpdatedAt(b)) *
       dirMultiplier
     );
   });
 
-  const total = summaries.length;
+  const total = candidates.length;
 
-  if (options?.page && options?.pageSize && options.pageSize !== "all") {
-    const page = options.page;
-    const pageSize = options.pageSize;
+  if (
+    options?.page !== undefined &&
+    options?.pageSize !== undefined &&
+    options.pageSize !== "all"
+  ) {
+    const page = Number.isFinite(options.page)
+      ? Math.max(1, Math.floor(options.page))
+      : 1;
+    const pageSize = Number.isFinite(options.pageSize)
+      ? Math.max(1, Math.floor(options.pageSize))
+      : 1;
     const start = (page - 1) * pageSize;
-    summaries = summaries.slice(start, start + pageSize);
+    candidates = candidates.slice(start, start + pageSize);
   }
+
+  const summaries = candidates.map((entry) => {
+    const summary = buildEnrichedSummary(entry.record);
+    if (entry.children.length > 0) {
+      const childSummaries = entry.children.map((c) =>
+        buildEnrichedSummary(c.record),
+      );
+      if (childSummaries.length > 1) {
+        childSummaries.sort((a, b) => {
+          if (sortBy === "name")
+            return a.name.localeCompare(b.name) * dirMultiplier;
+          if (sortBy === "turn") return (a.turn - b.turn) * dirMultiplier;
+          return a.updatedAt.localeCompare(b.updatedAt) * dirMultiplier;
+        });
+      }
+      summary.childSummaries = childSummaries;
+    }
+    return summary;
+  });
 
   return { playthroughs: summaries, failures, total, tagCounts };
 }

@@ -1,11 +1,3 @@
-import type { EmbeddingProvider, TurnProvider } from "./provider";
-import { MockProvider } from "./provider";
-import { OpenAICompatibleProvider } from "./openAiCompatibleProvider";
-import { resolveConnectionConfig } from "./providerConfig";
-import type {
-  PublicProviderConnection,
-  ResolvedProviderConfig,
-} from "./providerConfig";
 import type {
   ImageApiStyle,
   ProviderConnection,
@@ -15,6 +7,27 @@ import type {
   AiTaskKey,
   TaskProviderOverrides,
 } from "../schemas/settingsDefaults";
+import type { ImageProvider } from "./imageProvider";
+import {
+  createImageProvider,
+  UnconfiguredImageProvider,
+} from "./imageProvider";
+import { OpenAICompatibleProvider } from "./openAiCompatibleProvider";
+import type { EmbeddingProvider, TurnProvider } from "./provider";
+import { MockProvider } from "./provider";
+import {
+  normalizeBaseUrl,
+  type PublicProviderConnection,
+  type ResolvedProviderConfig,
+  resolveConnectionConfig,
+} from "./providerConfig";
+import type {
+  ModelsProbeResult,
+  ProviderConnectionDraft,
+  PublicProviderRegistry,
+  StylesProbeResult,
+  TestResponseProbeResult,
+} from "./providerRegistry";
 import {
   activeConnectionOfKind,
   createConnection,
@@ -24,6 +37,7 @@ import {
   fetchProviderModels,
   getRegistry,
   listConnections,
+  providerNotFoundError,
   setActiveConnection as setActiveRegistryConnection,
   setEmbeddingTextProvider as setEmbeddingRegistryTextProvider,
   setProviderTestPrompt,
@@ -32,18 +46,6 @@ import {
   testProviderResponse,
   updateConnection,
 } from "./providerRegistry";
-import type {
-  ModelsProbeResult,
-  ProviderConnectionDraft,
-  PublicProviderRegistry,
-  StylesProbeResult,
-  TestResponseProbeResult,
-} from "./providerRegistry";
-import {
-  createImageProvider,
-  UnconfiguredImageProvider,
-} from "./imageProvider";
-import type { ImageProvider } from "./imageProvider";
 
 export class ProviderManager {
   constructor(
@@ -311,20 +313,22 @@ export class ProviderManager {
     apiKey?: string;
     apiStyle?: ImageApiStyle;
   }): { baseUrl: string; apiKey?: string; apiStyle?: ImageApiStyle } {
-    if (input.id) {
+    const trimmedId = input.id?.trim();
+    if (trimmedId) {
       const reg = getRegistry(this.dataDir);
-      const conn = reg.connections.find((c) => c.id === input.id);
-      if (!conn) throw new Error(`Provider not found: ${input.id}`);
+      const conn = reg.connections.find((c) => c.id === trimmedId);
+      if (!conn) throw providerNotFoundError(trimmedId);
       return {
         baseUrl: conn.baseUrl,
         apiKey: conn.apiKey,
         apiStyle: conn.apiStyle,
       };
     }
-    if (!input.baseUrl)
+    const trimmedBaseUrl = input.baseUrl?.trim();
+    if (!trimmedBaseUrl)
       throw new Error("baseUrl is required when no connection id is given");
     return {
-      baseUrl: input.baseUrl,
+      baseUrl: trimmedBaseUrl,
       apiKey: input.apiKey,
       apiStyle: input.apiStyle,
     };
@@ -364,20 +368,32 @@ export class ProviderManager {
     prompt?: string | null;
   }): Promise<TestResponseProbeResult> {
     const reg = getRegistry(this.dataDir);
-    const saved = input.id
-      ? reg.connections.find((c) => c.id === input.id)
+    const trimmedId = input.id?.trim();
+    const saved = trimmedId
+      ? reg.connections.find((c) => c.id === trimmedId)
       : undefined;
-    const baseUrl = input.baseUrl?.trim() || saved?.baseUrl || "";
+    if (trimmedId && !saved) {
+      throw providerNotFoundError(trimmedId);
+    }
+    const trimmedInputBaseUrl = input.baseUrl?.trim();
+    const baseUrl = trimmedInputBaseUrl || saved?.baseUrl || "";
+    if (!baseUrl) {
+      throw new Error("baseUrl is required when no connection id is given");
+    }
+    const canReuseSavedKey =
+      Boolean(saved) &&
+      (!trimmedInputBaseUrl ||
+        normalizeBaseUrl(trimmedInputBaseUrl) ===
+          normalizeBaseUrl(saved!.baseUrl));
     const apiKey =
       input.apiKey === null
         ? undefined
-        : typeof input.apiKey === "string" && input.apiKey !== ""
-          ? input.apiKey
-          : saved?.apiKey;
+        : typeof input.apiKey === "string" && input.apiKey.trim() !== ""
+          ? input.apiKey.trim()
+          : canReuseSavedKey
+            ? saved?.apiKey
+            : undefined;
 
-    if (input.prompt !== undefined) {
-      setProviderTestPrompt(this.dataDir, input.prompt);
-    }
     const promptToUse =
       input.prompt !== undefined ? input.prompt : reg.testPrompt;
 
@@ -410,15 +426,16 @@ export class ProviderManager {
    *  key, which is never sent back to the client — except that a base URL is
    *  OPTIONAL: the endpoint is keyless and has a documented default host, so
    *  the probe's own fallback applies when the caller has none. An unknown id
-   *  still throws (the route turns that into a 500, like the models probe). */
+   *  throws a 404 `ProviderRegistryError` (mapped by provider routes). */
   async fetchImageStyles(input: {
     id?: string;
     baseUrl?: string;
     apiKey?: string;
   }): Promise<StylesProbeResult> {
-    if (input.id) {
+    const trimmedId = input.id?.trim();
+    if (trimmedId) {
       return fetchProviderImageStyles(
-        this.resolveProbeTarget({ id: input.id }),
+        this.resolveProbeTarget({ id: trimmedId }),
         this.fetchImpl,
       );
     }
@@ -432,7 +449,7 @@ export class ProviderManager {
   getApiKey(id: string): { apiKey: string } {
     const reg = getRegistry(this.dataDir);
     const conn = reg.connections.find((c) => c.id === id);
-    if (!conn) throw new Error(`Provider not found: ${id}`);
+    if (!conn) throw providerNotFoundError(id);
     return { apiKey: conn.apiKey ?? "" };
   }
 }

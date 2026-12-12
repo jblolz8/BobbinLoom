@@ -336,18 +336,32 @@ export function buildCharacterFamilyTree(
   focusId: string,
   allTemplates: CharacterTemplate[],
 ): CharacterFamilyInfo | null {
-  const latestCards = groupByLineage(allTemplates, "name", "asc")
-    .map((g) => g.versions[0])
-    .filter((t): t is CharacterTemplate => t !== undefined);
+  // Collapse each version lineage to its highest-version card in a single O(N) pass
+  const lineageMembers = new Map<string, CharacterTemplate[]>();
+  const lineageLatest = new Map<string, CharacterTemplate>();
+  for (const t of allTemplates) {
+    const key = t.lineageId ?? t.id;
+    const list = lineageMembers.get(key);
+    if (list) {
+      list.push(t);
+    } else {
+      lineageMembers.set(key, [t]);
+    }
+    const cur = lineageLatest.get(key);
+    if (!cur || t.version > cur.version) {
+      lineageLatest.set(key, t);
+    }
+  }
 
+  const latestCards: CharacterTemplate[] = [];
   const byId = new Map<string, CharacterTemplate>();
-  // Also map any older version IDs or lineageIds to the latest version card
-  for (const g of groupByLineage(allTemplates, "name", "asc")) {
-    const latest = g.versions[0];
-    if (!latest) continue;
+  // Map every version ID and lineageId to the latest version card
+  for (const [key, latest] of lineageLatest) {
+    latestCards.push(latest);
+    byId.set(key, latest);
     byId.set(latest.id, latest);
     if (latest.lineageId) byId.set(latest.lineageId, latest);
-    for (const v of g.versions) {
+    for (const v of lineageMembers.get(key) ?? []) {
       byId.set(v.id, latest);
     }
   }
@@ -382,7 +396,12 @@ export function buildCharacterFamilyTree(
     childrenMap.set(p.id, list);
   }
   for (const list of childrenMap.values()) {
-    list.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b)));
+    list.sort(
+      (a, b) =>
+        displayTitle(a).localeCompare(displayTitle(b)) ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id),
+    );
   }
 
   // Depth-first tree construction with cycle protection

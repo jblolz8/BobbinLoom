@@ -1,25 +1,30 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { sanitizeFilenameSlug } from "../engine/promptEditorState";
 import {
   ClothingItemSchema,
   type ExportFormat,
   type PlayerPersona,
 } from "../schemas";
-import { PNG_SIG, extractCharaPayload } from "./characterCards/pngText";
-import { transcodeToPng, transcodeToWebp } from "./imageTranscode";
 import {
-  PERSONAS_DIR,
+  extractCharaPayload,
+  PNG_SIG,
+  parseCharaJsonPayload,
+} from "./characterCards/pngText";
+import { transcodeToPng, transcodeToWebp } from "./imageTranscode";
+import { crc32 } from "./playthroughArchive/zip";
+import {
   createPersonaRecord,
   getPersona,
   getPersonaAvatarPath,
+  PERSONAS_DIR,
   savePersonaAvatar,
-  updatePersonaRecord,
 } from "./store";
 
 const WEBP_BLOM_FOURCC = "BLOM";
 
 const PersonaDataFieldsSchema = z.object({
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   description: z.string().optional().default(""),
   bodyType: z.string().optional().default(""),
   appearance: z.string().optional().default(""),
@@ -42,18 +47,6 @@ export type PersonaCardPayload = {
   };
 };
 
-/** Standard IEEE 802.3 CRC-32 used by PNG chunks. */
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc ^= buf[i];
-    for (let bit = 0; bit < 8; bit++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
 /** Inject a `tEXt` chunk (`chara\0<base64>`) immediately before `IEND` in a PNG buffer. */
 export function encodePngCharaChunk(
   pngBytes: Buffer,
@@ -75,7 +68,7 @@ export function encodePngCharaChunk(
   chunkCrc.writeUInt32BE(crc32(Buffer.concat([chunkType, chunkData])), 0);
   const textChunk = Buffer.concat([chunkLen, chunkType, chunkData, chunkCrc]);
 
-  // Walk PNG chunks, stripping any existing `chara` tEXt chunk and inserting before IEND
+  // Walk PNG chunks, stripping any existing `chara` tEXt/iTXt chunk and inserting before IEND
   const chunks: Buffer[] = [pngBytes.subarray(0, 8)];
   let offset = 8;
   let inserted = false;
@@ -85,7 +78,7 @@ export function encodePngCharaChunk(
     const totalChunkLen = 8 + len + 4;
     if (offset + totalChunkLen > pngBytes.length) break;
 
-    if (type === "tEXt") {
+    if (type === "tEXt" || type === "iTXt") {
       const data = pngBytes.subarray(offset + 8, offset + 8 + len);
       const nul = data.indexOf(0);
       if (nul > 0 && data.toString("latin1", 0, nul) === "chara") {
@@ -152,6 +145,9 @@ export function extractWebpPersonaChunk(webpBytes: Buffer): {
     } else {
       const sliceEnd = Math.min(nextOffset, webpBytes.length);
       keptChunks.push(webpBytes.subarray(offset, sliceEnd));
+      if (sliceEnd < nextOffset) {
+        keptChunks.push(Buffer.from([0]));
+      }
     }
 
     offset = nextOffset;
@@ -196,15 +192,6 @@ export function encodeWebpPersonaChunk(
   return combined;
 }
 
-function slugifyFileName(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "persona"
-  );
-}
-
 async function ensurePngBytes(imageBytes: Buffer): Promise<Buffer> {
   if (imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(PNG_SIG)) {
     return imageBytes;
@@ -241,14 +228,14 @@ export async function exportPersonaPackage(
   const portraitPath = getPersonaAvatarPath(id, "portrait", dir);
   const profilePath = getPersonaAvatarPath(id, "profile", dir);
   const hasDedicatedProfile = Boolean(
-    profilePath && portraitPath && profilePath !== portraitPath,
+    profilePath && profilePath !== portraitPath,
   );
 
   const portraitBytes = portraitPath ? readFileSync(portraitPath) : null;
   const profileBytes =
     hasDedicatedProfile && profilePath ? readFileSync(profilePath) : null;
 
-  const baseSlug = slugifyFileName(persona.name);
+  const baseSlug = sanitizeFilenameSlug(persona.name, "persona");
 
   // If an image format was requested but the persona has no portrait, fall back to .json
   const effectiveFormat: ExportFormat =
@@ -323,23 +310,36 @@ export async function exportPersonaPackage(
   };
 }
 
-function parsePersonaJsonObject(rawJson: string): {
+function parsePersonaJsonObject(rawJsonOrObj: string | unknown): {
   fields: z.infer<typeof PersonaDataFieldsSchema>;
   portraitBase64?: string;
   profileBase64?: string;
 } {
   let parsedUnknown: unknown;
-  try {
-    parsedUnknown = JSON.parse(rawJson);
-  } catch {
-    throw new Error("File does not contain valid JSON persona metadata.");
+  if (typeof rawJsonOrObj === "string") {
+    try {
+      parsedUnknown = JSON.parse(rawJsonOrObj);
+    } catch {
+      throw new Error("File does not contain valid JSON persona metadata.");
+    }
+  } else {
+    parsedUnknown = rawJsonOrObj;
   }
 
-  if (!parsedUnknown || typeof parsedUnknown !== "object") {
+  if (
+    !parsedUnknown ||
+    typeof parsedUnknown !== "object" ||
+    Array.isArray(parsedUnknown)
+  ) {
     throw new Error("Persona payload must be a JSON object.");
   }
 
   const obj = parsedUnknown as Record<string, unknown>;
+  if (obj.spec !== undefined && obj.spec !== "bobbinloom_persona") {
+    throw new Error(
+      `Unsupported persona card spec "${String(obj.spec)}" — expected bobbinloom_persona.`,
+    );
+  }
   const candidateData =
     obj.data && typeof obj.data === "object"
       ? (obj.data as Record<string, unknown>)
@@ -379,17 +379,21 @@ export async function importPersonaPackage(
   bytes: Buffer,
   dir: string = PERSONAS_DIR,
 ): Promise<PlayerPersona> {
-  let rawJson: string | null = null;
+  let rawOrParsed: string | unknown;
   let embeddedPortraitBytes: Buffer | null = null;
 
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIG)) {
-    const base64Payload = extractCharaPayload(bytes);
-    if (!base64Payload) {
+    const charaPayload = extractCharaPayload(bytes);
+    if (!charaPayload) {
       throw new Error(
         "This PNG image does not contain embedded persona card data.",
       );
     }
-    rawJson = Buffer.from(base64Payload, "base64").toString("utf8");
+    const parsedPngPayload = parseCharaJsonPayload(charaPayload);
+    if (parsedPngPayload === undefined) {
+      throw new Error("File does not contain valid JSON persona metadata.");
+    }
+    rawOrParsed = parsedPngPayload;
     embeddedPortraitBytes = bytes;
   } else if (isWebpBuffer(bytes)) {
     const { jsonPayload, cleanWebpBytes } = extractWebpPersonaChunk(bytes);
@@ -398,32 +402,32 @@ export async function importPersonaPackage(
         "This WebP image does not contain embedded persona card data.",
       );
     }
-    rawJson = jsonPayload;
+    rawOrParsed = jsonPayload;
     embeddedPortraitBytes = cleanWebpBytes;
   } else {
-    rawJson = bytes.toString("utf8");
+    rawOrParsed = bytes.toString("utf8");
   }
 
   const { fields, portraitBase64, profileBase64 } =
-    parsePersonaJsonObject(rawJson);
+    parsePersonaJsonObject(rawOrParsed);
 
-  const created = createPersonaRecord(fields.name, undefined, dir);
-  let record =
-    updatePersonaRecord(
-      created.id,
-      {
-        name: fields.name,
-        description: fields.description,
-        bodyType: fields.bodyType,
-        appearance: fields.appearance,
-        initialClothing: fields.initialClothing,
-      },
-      dir,
-    ) ?? created;
+  let record = createPersonaRecord(fields.name, undefined, dir, {
+    description: fields.description,
+    bodyType: fields.bodyType,
+    appearance: fields.appearance,
+    initialClothing: fields.initialClothing,
+  });
 
+  const decodedPortraitBytes = portraitBase64
+    ? Buffer.from(portraitBase64, "base64")
+    : null;
   const portraitBytesToSave =
-    embeddedPortraitBytes ??
-    (portraitBase64 ? Buffer.from(portraitBase64, "base64") : null);
+    (embeddedPortraitBytes && embeddedPortraitBytes.length > 0
+      ? embeddedPortraitBytes
+      : null) ??
+    (decodedPortraitBytes && decodedPortraitBytes.length > 0
+      ? decodedPortraitBytes
+      : null);
 
   if (portraitBytesToSave) {
     const transcodedPortrait = await transcodeToWebp(
@@ -442,15 +446,17 @@ export async function importPersonaPackage(
 
   if (profileBase64) {
     const profileBytes = Buffer.from(profileBase64, "base64");
-    const transcodedProfile = await transcodeToWebp(profileBytes, "webp");
-    record =
-      savePersonaAvatar(
-        record.id,
-        "profile",
-        transcodedProfile.bytes,
-        transcodedProfile.ext,
-        dir,
-      ) ?? record;
+    if (profileBytes.length > 0) {
+      const transcodedProfile = await transcodeToWebp(profileBytes, "webp");
+      record =
+        savePersonaAvatar(
+          record.id,
+          "profile",
+          transcodedProfile.bytes,
+          transcodedProfile.ext,
+          dir,
+        ) ?? record;
+    }
   }
 
   return record;

@@ -315,6 +315,18 @@ export function metaSummaryIsStale(
 }
 
 /**
+ * Deterministic chronological ordering for chapters: compares `createdAt`, then
+ * breaks same-millisecond ties by `turnRange.start` and `turnRange.end`.
+ */
+export function compareChaptersChronologically(a: Chapter, b: Chapter): number {
+  return (
+    a.createdAt.localeCompare(b.createdAt) ||
+    a.turnRange.start - b.turnRange.start ||
+    a.turnRange.end - b.turnRange.end
+  );
+}
+
+/**
  * Returns oldest-first uncompacted chapters that exceed `verbatimLimit` and are eligible
  * (or pending retry after a failed compaction) to fold into `storyMetaSummaries`.
  */
@@ -326,7 +338,7 @@ export function pendingCompactionChapters(
   const foldedIds = new Set(metas.flatMap((m) => m.chapterIds));
   const uncompacted = chapters
     .filter((ch) => !foldedIds.has(ch.id))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .sort(compareChaptersChronologically);
   if (uncompacted.length <= verbatimLimit) return [];
   return uncompacted.slice(0, uncompacted.length - verbatimLimit);
 }
