@@ -23,18 +23,24 @@ import {
 } from "./providerConfig";
 import type {
   ModelsProbeResult,
-  ProviderConnectionDraft,
-  PublicProviderRegistry,
   StylesProbeResult,
   TestResponseProbeResult,
+} from "./providerProbes";
+import {
+  fetchProviderImageStyles,
+  fetchProviderModels,
+  testProviderConnection,
+  testProviderResponse,
+} from "./providerProbes";
+import type {
+  ProviderConnectionDraft,
+  PublicProviderRegistry,
 } from "./providerRegistry";
 import {
   activeConnectionOfKind,
   createConnection,
   deleteConnection as deleteRegistryConnection,
   duplicateConnection as duplicateRegistryConnection,
-  fetchProviderImageStyles,
-  fetchProviderModels,
   getRegistry,
   listConnections,
   providerNotFoundError,
@@ -42,8 +48,6 @@ import {
   setEmbeddingTextProvider as setEmbeddingRegistryTextProvider,
   setProviderTestPrompt,
   setTaskProviderOverrides as setRegistryTaskProviderOverrides,
-  testProviderConnection,
-  testProviderResponse,
   updateConnection,
 } from "./providerRegistry";
 

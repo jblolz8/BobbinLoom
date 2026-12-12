@@ -12,6 +12,26 @@ import type { TaskProviderOverrides } from "../src/schemas/settingsDefaults";
 import { AI_TASK_KEYS } from "../src/schemas/settingsDefaults";
 import { maskApiKey } from "../src/server/providerConfig";
 import { ProviderManager } from "../src/server/providerManager";
+import type {
+  ModelCapabilities as DirectModelCapabilities,
+  ModelStepRange as DirectModelStepRange,
+  ModelsProbeResult as DirectModelsProbeResult,
+  ProviderModelCapabilities as DirectProviderModelCapabilities,
+  StylesProbeResult as DirectStylesProbeResult,
+  TestResponseProbeInput as DirectTestResponseProbeInput,
+  TestResponseProbeResult as DirectTestResponseProbeResult,
+} from "../src/server/providerProbes";
+import * as providerProbes from "../src/server/providerProbes";
+import type {
+  ModelCapabilities as ReExportedModelCapabilities,
+  ModelStepRange as ReExportedModelStepRange,
+  ModelsProbeResult as ReExportedModelsProbeResult,
+  ProviderModelCapabilities as ReExportedProviderModelCapabilities,
+  StylesProbeResult as ReExportedStylesProbeResult,
+  TestResponseProbeInput as ReExportedTestResponseProbeInput,
+  TestResponseProbeResult as ReExportedTestResponseProbeResult,
+} from "../src/server/providerRegistry";
+import * as providerRegistry from "../src/server/providerRegistry";
 import {
   createConnection,
   deleteConnection,
@@ -474,6 +494,146 @@ describe("provider registry hardening", () => {
       () => manager.fetchImageStyles({ id: "missing" }),
       404,
       /^Provider not found: missing$/,
+    );
+  });
+
+  it("DEC-003: direct providerProbes exports match providerRegistry barrel re-exports in identity, behavior, and types", async () => {
+    expect(providerRegistry.A1111_API_MISSING_HINT).toBe(
+      providerProbes.A1111_API_MISSING_HINT,
+    );
+    expect(providerRegistry.testProviderConnection).toBe(
+      providerProbes.testProviderConnection,
+    );
+    expect(providerRegistry.testProviderResponse).toBe(
+      providerProbes.testProviderResponse,
+    );
+    expect(providerRegistry.fetchProviderModels).toBe(
+      providerProbes.fetchProviderModels,
+    );
+    expect(providerRegistry.fetchProviderImageStyles).toBe(
+      providerProbes.fetchProviderImageStyles,
+    );
+
+    // Type-level bidirectional parity between direct and barrel type exports
+    const steps: DirectModelStepRange = { default: 20, max: 50 };
+    const reSteps: ReExportedModelStepRange = steps;
+    const caps: DirectModelCapabilities = {
+      steps: reSteps,
+      contextLength: 8192,
+    };
+    const reCaps: ReExportedModelCapabilities = caps;
+    const map: DirectProviderModelCapabilities = { "model-a": reCaps };
+    const reMap: ReExportedProviderModelCapabilities = map;
+    expect(reMap["model-a"].contextLength).toBe(8192);
+
+    const modelsFetch = jsonStubFetch({
+      data: [{ id: "alpha", context_length: 16384 }],
+    });
+    const directModels: DirectModelsProbeResult =
+      await providerProbes.fetchProviderModels(
+        { baseUrl: "http://127.0.0.1:1234" },
+        modelsFetch,
+      );
+    const barrelModels: ReExportedModelsProbeResult =
+      await providerRegistry.fetchProviderModels(
+        { baseUrl: "http://127.0.0.1:1234" },
+        modelsFetch,
+      );
+    expect(directModels.ok).toBe(true);
+    expect(directModels.models).toEqual(["alpha"]);
+    expect(directModels.modelSpecs).toEqual({
+      alpha: { contextLength: 16384 },
+    });
+    expect(barrelModels.models).toEqual(directModels.models);
+    expect(barrelModels.modelSpecs).toEqual(directModels.modelSpecs);
+
+    const connResult = await providerProbes.testProviderConnection(
+      { baseUrl: "http://127.0.0.1:1234" },
+      modelsFetch,
+    );
+    expect(connResult.ok).toBe(true);
+    expect("models" in connResult).toBe(false);
+
+    const responseInput: DirectTestResponseProbeInput = {
+      baseUrl: "http://127.0.0.1:1234",
+      model: "alpha",
+    };
+    const reResponseInput: ReExportedTestResponseProbeInput = responseInput;
+    const responseFetch = jsonStubFetch({
+      model: "alpha",
+      choices: [{ message: { content: "Pong" } }],
+    });
+    const directResp: DirectTestResponseProbeResult =
+      await providerProbes.testProviderResponse(reResponseInput, responseFetch);
+    const barrelResp: ReExportedTestResponseProbeResult =
+      await providerRegistry.testProviderResponse(responseInput, responseFetch);
+    expect(directResp.ok).toBe(true);
+    expect(directResp.reply).toBe("Pong");
+    expect(barrelResp.reply).toBe(directResp.reply);
+
+    const stylesFetch = jsonStubFetch({ data: ["Anime", "Cinematic"] });
+    const directStyles: DirectStylesProbeResult =
+      await providerProbes.fetchProviderImageStyles(
+        { baseUrl: "http://127.0.0.1:1234" },
+        stylesFetch,
+      );
+    const barrelStyles: ReExportedStylesProbeResult =
+      await providerRegistry.fetchProviderImageStyles(
+        { baseUrl: "http://127.0.0.1:1234" },
+        stylesFetch,
+      );
+    expect(directStyles.ok).toBe(true);
+    expect(directStyles.styles).toEqual(["Anime", "Cinematic"]);
+    expect(barrelStyles.styles).toEqual(directStyles.styles);
+  });
+
+  it("DEC-003: enforces acyclic providerProbes extraction and client type-only boundary", () => {
+    const probesSrc = readFileSync(
+      join(process.cwd(), "src", "server", "providerProbes.ts"),
+      "utf8",
+    );
+    const registrySrc = readFileSync(
+      join(process.cwd(), "src", "server", "providerRegistry.ts"),
+      "utf8",
+    );
+    const managerSrc = readFileSync(
+      join(process.cwd(), "src", "server", "providerManager.ts"),
+      "utf8",
+    );
+    const clientProvidersSrc = readFileSync(
+      join(process.cwd(), "src", "client", "api", "providers.ts"),
+      "utf8",
+    );
+
+    // providerProbes.ts must have zero imports from providerRegistry
+    expect(probesSrc).not.toMatch(/from\s+["']\.\/providerRegistry["']/);
+
+    // providerRegistry.ts must not retain probe-only imports
+    const registryImports = (
+      registrySrc.match(/^import[\s\S]*?from\s+["'][^"']+["'];/gm) ?? []
+    ).join("\n");
+    expect(registryImports).not.toContain("./httpAuth");
+    expect(registryImports).not.toContain("./imageProvider/shared");
+    expect(registryImports).not.toContain("./provider/patchParser");
+    expect(registryImports).not.toContain("buildTextSamplingParams");
+    expect(registryImports).not.toContain("normalizeBaseUrl");
+    expect(registryImports).not.toContain("DEFAULT_PROVIDER_TEST_PROMPT");
+    expect(registryImports).not.toContain("resolveTextProviderSource");
+
+    // providerManager.ts imports probes directly from ./providerProbes
+    expect(managerSrc).toMatch(/from\s+["']\.\/providerProbes["']/);
+
+    // src/client/api/providers.ts points type-only capability imports to providerProbes
+    expect(clientProvidersSrc).not.toContain("../../server/providerRegistry");
+    expect(clientProvidersSrc).toMatch(
+      /import type\s+\{[^}]*ProviderModelCapabilities[^}]*\}\s+from\s+["']\.\.\/\.\.\/server\/providerProbes["']/,
+    );
+    expect(clientProvidersSrc).toMatch(
+      /export type\s+\{[^}]*ModelCapabilities[^}]*\}\s+from\s+["']\.\.\/\.\.\/server\/providerProbes["']/,
+    );
+    // Zero non-type server imports in client/api/providers.ts
+    expect(clientProvidersSrc).not.toMatch(
+      /^\s*import\s+(?!type\b).*from\s+["'][^"']*server\//m,
     );
   });
 });

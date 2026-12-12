@@ -2,7 +2,7 @@ import type { ProviderConnection, RegionDirection } from "../../schemas";
 import { authHeaders } from "../httpAuth";
 import type { ResolvedProviderConfig } from "../providerConfig";
 import { linkExternalAbort, TimeoutError } from "../provider/openaiClient";
-import { A1111_API_MISSING_HINT } from "../providerRegistry";
+import { A1111_API_MISSING_HINT } from "../providerProbes";
 import {
   clampChars,
   detectForgeCouple,

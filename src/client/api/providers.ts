@@ -19,7 +19,7 @@ import type { StPresetImportReport } from "../../engine/stPresetImport";
 // Type-only, so it is erased at build time and the client bundle never reaches
 // `src/server` at runtime. The capability shape is PRODUCED there; hand-copying
 // it here is the drift this file already warns about for the connection row.
-import type { ProviderModelCapabilities } from "../../server/providerRegistry";
+import type { ProviderModelCapabilities } from "../../server/providerProbes";
 
 /** Re-exported so a consumer can name one model's capability shape without
  *  reaching into the server module itself. */
@@ -27,7 +27,7 @@ export type {
   ModelCapabilities,
   ModelStepRange,
   ProviderModelCapabilities,
-} from "../../server/providerRegistry";
+} from "../../server/providerProbes";
 
 /**
  * A connection as the API returns it: the persisted row with the secret
