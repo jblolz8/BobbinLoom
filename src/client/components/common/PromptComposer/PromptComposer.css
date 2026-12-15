@@ -106,6 +106,64 @@
 
   .prompt-composer__actions {
     margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .prompt-composer__ooc-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.4rem;
+    margin-bottom: 0.2rem;
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .prompt-composer__ooc-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--accent-highlight);
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .prompt-composer__ooc-input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--input-text);
+    font-size: 0.78rem;
+    line-height: 1.4;
+  }
+
+  .prompt-composer__ooc-input::placeholder {
+    color: var(--text-muted);
+  }
+
+  .prompt-composer__tool-btn {
+    white-space: nowrap;
+  }
+
+  .prompt-composer__tool-btn--active {
+    border-color: var(--accent-highlight);
+    color: var(--accent-highlight);
+  }
+
+  .prompt-composer__ooc-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-highlight);
+    margin-left: 0.2rem;
   }
 
   @container workspace (max-width: 1100px) {
@@ -169,7 +227,7 @@
   }
 
   @media (max-width: 640px) {
-    .prompt-composer__card {
+    .prompt-composer__card:not(.prompt-composer__card--authoring) {
       flex-direction: row;
       align-items: flex-end;
       gap: 0.35rem;
@@ -181,7 +239,8 @@
       padding: 0.2rem 0.3rem;
     }
 
-    .prompt-composer__footer {
+    .prompt-composer__card:not(.prompt-composer__card--authoring)
+      .prompt-composer__footer {
       border-top: none;
       padding-top: 0;
       margin-top: 0;

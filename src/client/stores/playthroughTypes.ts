@@ -16,7 +16,10 @@ import type {
   getContextUsage,
   getPlaythrough,
   ImageGenerationProgress,
+  impersonateTurn,
+  insertManualMessage,
   listProviderConnections,
+  ManualMessageRole,
   previewImagePrompt,
   resummarizeChapter,
   retryTurn,
@@ -132,6 +135,7 @@ export type ResolvedImageConnection = {
 export interface PlaythroughStoreRuntime {
   session: PlaythroughSessionState;
   turnAbortController: AbortController | null;
+  impersonateAbortController: AbortController | null;
   imageAbortController: AbortController | null;
   imageProgressStop: (() => void) | null;
   contextUsageSeq: number;
@@ -146,6 +150,8 @@ export interface PlaythroughStoreDeps {
   retryTurn: typeof retryTurn;
   retryTurnStream?: typeof retryTurnStream;
   selectHeadSwipe?: typeof selectHeadSwipe;
+  impersonateTurn?: typeof impersonateTurn;
+  insertManualMessage?: typeof insertManualMessage;
   editMessage: typeof editMessage;
   truncatePlaythrough: typeof truncatePlaythrough;
   revertToAnchor: typeof revertToAnchor;
@@ -171,12 +177,16 @@ export interface PlaythroughStoreDeps {
 export type ResolvedPlaythroughStoreDeps = PlaythroughStoreDeps & {
   retryTurnStream: typeof retryTurnStream;
   selectHeadSwipe: typeof selectHeadSwipe;
+  impersonateTurn: typeof impersonateTurn;
+  insertManualMessage: typeof insertManualMessage;
 };
 
 export interface PlaythroughStoreData {
   playthrough: Playthrough | null;
   loadingPlaythrough: boolean;
   input: string;
+  oocDirective: string;
+  impersonating: boolean;
   choices: string[];
   loading: boolean;
   streamingTurn: StreamingTurnState | null;
@@ -221,6 +231,7 @@ export interface PlaythroughStoreActions {
     options?: { skipContextRefresh?: boolean },
   ) => void;
   setInput: (val: string) => void;
+  setOocDirective: (val: string) => void;
   setChoices: (choices: string[]) => void;
   setError: (val: string | null) => void;
   setLastPatchInfo: (info: PatchInfo) => void;
@@ -272,6 +283,12 @@ export interface PlaythroughStoreActions {
   // Turn actions
   handleSend: () => Promise<void>;
   handleCancel: () => void;
+  handleImpersonate: () => Promise<void>;
+  handleCancelImpersonate: () => void;
+  handleInsertManualMessage: (
+    role: ManualMessageRole,
+    explicitContent?: string,
+  ) => Promise<void>;
   startRetry: () => Promise<void>;
   handleRetryRequest: (msg: ChatMessage) => Promise<void>;
   handleGenerateNextSwipe: (msg: ChatMessage) => Promise<void>;

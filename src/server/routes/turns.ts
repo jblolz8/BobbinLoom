@@ -14,6 +14,7 @@ import {
   defaultImagesDir,
   editChatMessage,
   executeTurn,
+  insertManualMessage,
   retryAssistantTurn,
   revertAction,
   selectHeadSwipeAction,
@@ -30,6 +31,7 @@ import {
   NonRetryableHttpError,
   TimeoutError,
 } from "../provider/openaiClient";
+import { impersonatePlayerTurn } from "../provider/impersonate";
 import type { TurnStreamEvent } from "../provider";
 import type { ProviderManager } from "../providerManager";
 import {
@@ -38,6 +40,7 @@ import {
   loadAppSettings,
   parseRouteBody,
   providerManager as defaultProviderManager,
+  sendAiRouteError,
   settingsDir as defaultSettingsDir,
 } from "./helpers";
 
@@ -49,6 +52,18 @@ const TurnBody = z.object({
    *  client's "Continue" flow, which sends a hidden continuation instruction
    *  so the model replies to the player's last visible message). */
   hideUserMessage: z.boolean().default(false),
+  /** Optional one-shot `[OOC]` director note injected for this turn's prompt
+   *  only — never persisted into messages, snapshots, or story export. */
+  oocDirective: z.string().max(4000).optional(),
+});
+
+const ImpersonateBody = z.object({
+  guidance: z.string().max(4000).optional(),
+});
+
+const ManualMessageBody = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
 });
 
 const RetryBody = z.object({
@@ -218,6 +233,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       return reply.code(404).send({ error: "Playthrough not found" });
 
     const controller = abortOnClientDisconnect(reply);
+    const oocDirective = body.oocDirective?.trim() || undefined;
 
     let result: TurnExecution;
     try {
@@ -230,6 +246,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         {
           signal: controller.signal,
           hideUserMessage: body.hideUserMessage,
+          ...(oocDirective ? { oocDirective } : {}),
           characterProvider: providerManager.getProvider(
             providerManager.characterTextProviderId() ?? undefined,
           ),
@@ -288,6 +305,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     const promptConfig = loadPromptConfig(settingsDir).promptConfig;
 
     const controller = abortOnClientDisconnect(reply);
+    const oocDirective = body.oocDirective?.trim() || undefined;
     await runSseTurnStream(reply, controller, async (onStreamEvent, sendEvent) => {
       const result = await executeTurn(
         playthrough,
@@ -298,6 +316,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         {
           signal: controller.signal,
           hideUserMessage: body.hideUserMessage,
+          ...(oocDirective ? { oocDirective } : {}),
           characterProvider,
           globalRegexScripts,
           embeddingProvider,
@@ -486,6 +505,71 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       return result.state;
     },
   );
+
+  app.post("/api/playthroughs/:id/impersonate", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      ImpersonateBody,
+      request.body ?? {},
+      reply,
+      "impersonate request",
+    );
+    if (!body) return;
+
+    const playthrough = await getPlaythroughRecordAsync(dataDir, params.id);
+    if (!playthrough) {
+      return reply.code(404).send({ error: "Playthrough not found" });
+    }
+
+    const controller = abortOnClientDisconnect(reply);
+    const resolvedConfig =
+      typeof providerManager.resolveTaskProviderConfig === "function"
+        ? providerManager.resolveTaskProviderConfig("generation")
+        : null;
+    const fetchImpl =
+      typeof providerManager.getFetchImpl === "function"
+        ? providerManager.getFetchImpl()
+        : fetch;
+
+    try {
+      const result = await impersonatePlayerTurn(
+        resolvedConfig,
+        { playthrough, guidance: body.guidance },
+        fetchImpl,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      return result;
+    } catch (error) {
+      return sendAiRouteError(reply, controller, "Impersonate", error);
+    }
+  });
+
+  app.post("/api/playthroughs/:id/messages/manual", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      ManualMessageBody,
+      request.body ?? {},
+      reply,
+      "manual message request",
+    );
+    if (!body) return;
+
+    const result = await withPlaythroughLock(dataDir, params.id, () =>
+      insertManualMessage(
+        dataDir,
+        params.id,
+        body.role,
+        body.content,
+        imagesDir,
+      ),
+    );
+
+    if (!result.ok) {
+      return reply.code(result.status).send({ error: result.error });
+    }
+    return { state: result.state, message: result.message };
+  });
 
   app.post("/api/playthroughs/:id/truncate", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);

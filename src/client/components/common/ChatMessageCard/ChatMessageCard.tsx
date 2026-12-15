@@ -561,6 +561,8 @@ export interface ChatMessageCardProps {
   messageDepth?: number;
   /** Macro context for Display-Only regex replacement/substitution. */
   regexMacroContext?: { userName?: string; charName?: string };
+  /** True when clicking Retry is supported for this message (false on opening/consecutive assistant messages without a preceding user turn). */
+  canRetry?: boolean;
   /** True only for the live head (latest) assistant message to render `< 1 / N >` swipes. */
   isHeadAssistant?: boolean;
   /** Zero-based active swipe candidate index on the head assistant message. */
@@ -616,6 +618,7 @@ function ChatMessageCardInner({
   displayRegexScripts,
   messageDepth = 0,
   regexMacroContext,
+  canRetry = true,
   isHeadAssistant = false,
   swipeIndex = 0,
   swipeCount = 1,
@@ -755,7 +758,12 @@ function ChatMessageCardInner({
                 variant="ghost"
                 className="message-action retry"
                 onClick={() => onRetryRequest(msg)}
-                disabled={actionLoading || loading || imageBusy}
+                disabled={actionLoading || loading || imageBusy || !canRetry}
+                title={
+                  !canRetry
+                    ? "Requires a preceding player message to retry"
+                    : undefined
+                }
                 leftIcon={<Icon name="RefreshCw" size={11} />}
               >
                 {isRetrying ? "Retrying…" : "Retry"}

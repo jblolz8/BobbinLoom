@@ -4,6 +4,7 @@ import type {
   ChapterOpeningMode,
   CharacterContextScope,
   CharacterInstance,
+  ChatMessage,
   ClothingItem,
   InventoryActionInput,
   MemoryEvent,
@@ -165,9 +166,24 @@ export type SendTurnOptions = {
    *  sends a hidden continuation instruction so the model replies to the
    *  player's last visible message). */
   hideUserMessage?: boolean;
+  /** Optional transient one-shot `[OOC]` director note for this turn only. */
+  oocDirective?: string;
   /** When provided, streams incremental `thinking` and `narrative` events from
    *  `POST /api/turn/stream` and still resolves with the final `TurnResponse`. */
   onStreamEvent?: (event: TurnStreamEvent) => void;
+};
+
+export type ImpersonateResponse = {
+  draft: string;
+  durationMs?: number;
+  model?: string;
+};
+
+export type ManualMessageRole = "user" | "assistant";
+
+export type InsertManualMessageResponse = {
+  state: Playthrough;
+  message: ChatMessage;
 };
 
 function makeAbortError(): Error {
@@ -356,7 +372,9 @@ async function sendTurnStream(
   hideUserMessage: boolean,
   onStreamEvent: (event: TurnStreamEvent) => void,
   signal?: AbortSignal,
+  oocDirective?: string,
 ): Promise<TurnResponse> {
+  const trimmedOoc = oocDirective?.trim();
   const response = await fetch("/api/turn/stream", {
     method: "POST",
     headers: {
@@ -368,6 +386,7 @@ async function sendTurnStream(
       input,
       suggestedChoicesEnabled,
       hideUserMessage,
+      ...(trimmedOoc ? { oocDirective: trimmedOoc } : {}),
     }),
     signal,
   });
@@ -419,6 +438,7 @@ export function sendTurn(
   signal?: AbortSignal,
   options?: SendTurnOptions,
 ): Promise<TurnResponse> {
+  const trimmedOoc = options?.oocDirective?.trim();
   if (options?.onStreamEvent) {
     return sendTurnStream(
       playthroughId,
@@ -427,6 +447,7 @@ export function sendTurn(
       options.hideUserMessage ?? false,
       options.onStreamEvent,
       signal,
+      trimmedOoc,
     );
   }
   return request<TurnResponse>("/api/turn", {
@@ -436,9 +457,40 @@ export function sendTurn(
       input,
       suggestedChoicesEnabled,
       hideUserMessage: options?.hideUserMessage ?? false,
+      ...(trimmedOoc ? { oocDirective: trimmedOoc } : {}),
     }),
     signal,
   });
+}
+
+export function impersonateTurn(
+  playthroughId: string,
+  guidance?: string,
+  signal?: AbortSignal,
+): Promise<ImpersonateResponse> {
+  const trimmed = guidance?.trim();
+  return request<ImpersonateResponse>(
+    `/api/playthroughs/${playthroughId}/impersonate`,
+    {
+      method: "POST",
+      body: JSON.stringify(trimmed ? { guidance: trimmed } : {}),
+      signal,
+    },
+  );
+}
+
+export function insertManualMessage(
+  playthroughId: string,
+  role: ManualMessageRole,
+  content: string,
+): Promise<InsertManualMessageResponse> {
+  return request<InsertManualMessageResponse>(
+    `/api/playthroughs/${playthroughId}/messages/manual`,
+    {
+      method: "POST",
+      body: JSON.stringify({ role, content }),
+    },
+  );
 }
 
 export function retryTurn(

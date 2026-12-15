@@ -7,6 +7,7 @@ import {
   captureRetroactiveSwipeCandidate,
   commitHeadSwipeState,
   getAllMemoryEvents,
+  hasNonActiveSwipeImages,
   isHeadAssistantMessage,
   parseUserInput,
   pruneLorebookTimingStates,
@@ -24,6 +25,7 @@ import {
 } from "../engine/chapterRevert";
 import type {
   ActivatedLorebookEntryInfo,
+  ChatMessage,
   LorebookFile,
   MemoryEvent,
   Playthrough,
@@ -156,6 +158,9 @@ export type ActionFailure = {
 
 export type RetryOutcome = (TurnExecution & { ok: true }) | ActionFailure;
 export type EditOutcome = { ok: true; state: Playthrough } | ActionFailure;
+export type InsertManualMessageOutcome =
+  | { ok: true; state: Playthrough; message: ChatMessage }
+  | ActionFailure;
 
 /** Optional flags that change how executeTurn appends messages. */
 export type TurnOptions = {
@@ -188,6 +193,9 @@ export type TurnOptions = {
   /** When true, builds and returns a lightweight deterministic `swipeCandidate`
    *  bundle on `TurnExecution` (used by head-turn swipe generation). */
   captureSwipeCandidate?: boolean;
+  /** Transient one-shot `[OOC]` director note injected for this turn's prompt
+   *  only — NEVER persisted into messages, snapshots, or story export. */
+  oocDirective?: string;
 };
 
 function memoryEventsEqual(a: MemoryEvent, b: MemoryEvent): boolean {
@@ -883,6 +891,7 @@ export async function executeTurn(
 
   const startTime = performance.now();
   const lookupLorebook = options?.getLorebook ?? getLorebook;
+  const trimmedOocDirective = options?.oocDirective?.trim() || undefined;
   const {
     turn: assistantTurn,
     promptUsage,
@@ -893,7 +902,7 @@ export async function executeTurn(
     finishReason,
     warnings: providerWarnings,
     nextLorebookTimingStates: providerNextLorebookTimingStates,
-  } = await (options?.getLorebook
+  } = await (trimmedOocDirective
     ? provider.generateTurn(
         parsedInput,
         playthrough,
@@ -904,9 +913,10 @@ export async function executeTurn(
         queryEmbedding,
         embeddingProvider?.model ?? null,
         options?.onStreamEvent,
-        options.getLorebook,
+        options?.getLorebook,
+        trimmedOocDirective,
       )
-    : options?.onStreamEvent
+    : options?.getLorebook
       ? provider.generateTurn(
           parsedInput,
           playthrough,
@@ -916,18 +926,31 @@ export async function executeTurn(
           options?.globalRegexScripts,
           queryEmbedding,
           embeddingProvider?.model ?? null,
-          options.onStreamEvent,
+          options?.onStreamEvent,
+          options.getLorebook,
         )
-      : provider.generateTurn(
-          parsedInput,
-          playthrough,
-          suggestedChoicesEnabled,
-          promptConfig ?? { modules: { turn: [] } },
-          options?.signal,
-          options?.globalRegexScripts,
-          queryEmbedding,
-          embeddingProvider?.model ?? null,
-        ));
+      : options?.onStreamEvent
+        ? provider.generateTurn(
+            parsedInput,
+            playthrough,
+            suggestedChoicesEnabled,
+            promptConfig ?? { modules: { turn: [] } },
+            options?.signal,
+            options?.globalRegexScripts,
+            queryEmbedding,
+            embeddingProvider?.model ?? null,
+            options.onStreamEvent,
+          )
+        : provider.generateTurn(
+            parsedInput,
+            playthrough,
+            suggestedChoicesEnabled,
+            promptConfig ?? { modules: { turn: [] } },
+            options?.signal,
+            options?.globalRegexScripts,
+            queryEmbedding,
+            embeddingProvider?.model ?? null,
+          ));
   const durationMs = Math.round(performance.now() - startTime);
 
   if (options?.signal?.aborted) {
@@ -1098,6 +1121,7 @@ export async function executeTurn(
           getLorebook: lookupLorebook,
           globalRegexScripts: options?.globalRegexScripts,
           activeEmbeddingModel: embeddingProvider?.model ?? null,
+          ...(trimmedOocDirective ? { oocDirective: trimmedOocDirective } : {}),
         },
       )
     : null;
@@ -1586,6 +1610,73 @@ export function editChatMessage(
   return { ok: true, state: playthrough };
 }
 
+/**
+ * Inserts a manual `user` or `assistant` message directly into the current
+ * chapter without invoking any LLM or mutating world state.
+ *
+ * Atomically collapses any active `headSwipeState` (sweeping orphaned
+ * non-active swipe images), captures an embedding-free pre-insert
+ * `TurnSnapshot` (ADR-0002) keyed by the new message ID, advances
+ * `playthrough.turn` by 1, appends the message, and persists to disk.
+ */
+export function insertManualMessage(
+  dataDir: string,
+  playthroughId: string,
+  role: "user" | "assistant",
+  content: string,
+  imagesDir: string = defaultImagesDir(dataDir),
+): InsertManualMessageOutcome {
+  const trimmed = content.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Message content cannot be empty",
+    };
+  }
+
+  const playthrough = getPlaythroughRecord(dataDir, playthroughId);
+  if (!playthrough) {
+    return { ok: false, status: 404, error: "Playthrough not found" };
+  }
+
+  const hadNonActiveSwipeImages = hasNonActiveSwipeImages(playthrough);
+  commitHeadSwipeState(playthrough);
+
+  const snapshot = takeTurnSnapshot(playthrough);
+  const now = new Date().toISOString();
+  const nextTurn = playthrough.turn + 1;
+  const messageId = `msg_${randomUUID()}`;
+
+  const message: ChatMessage = {
+    id: messageId,
+    role,
+    content: trimmed,
+    createdAt: now,
+    turn: nextTurn,
+  };
+
+  playthrough.turn = nextTurn;
+  playthrough.messages.push(message);
+  playthrough.snapshots = {
+    ...(playthrough.snapshots ?? {}),
+    [messageId]: snapshot,
+  };
+  playthrough.updatedAt = now;
+
+  updatePlaythroughRecord(dataDir, playthrough);
+
+  if (hadNonActiveSwipeImages) {
+    try {
+      sweepOrphansInDataDir(dataDir, imagesDir);
+    } catch {
+      /* best-effort orphan sweep after committing head swipe */
+    }
+  }
+
+  return { ok: true, state: playthrough, message };
+}
+
 /** The images store that belongs to `dataDir`. Production keeps the two as
  *  siblings (`data/playthroughs` ↔ `data/images`, the store's own `IMAGES_DIR`),
  *  so a caller handed a custom data dir sweeps its OWN store — which is what
@@ -1624,6 +1715,10 @@ function deleteFrom(playthrough: Playthrough, index: number): Playthrough {
   };
   commitHeadSwipeState(next);
   restoreSnapshotState(next, snapshot);
+  const keptTailTurn = next.messages[next.messages.length - 1]?.turn ?? 0;
+  if (!targetAssistant || (snapshot && next.turn > keptTailTurn)) {
+    next.turn = keptTailTurn;
+  }
 
   // Permanently drop snapshots belonging to messages that no longer exist.
   const liveMessageIds = new Set(next.messages.map((message) => message.id));

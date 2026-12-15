@@ -162,8 +162,9 @@ export function retryAnchorMessageId(
   if (index === -1) return null;
   if (playthrough.messages[index].role !== "assistant") return null;
   for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    if (playthrough.messages[cursor].role === "user")
-      return playthrough.messages[cursor].id;
+    const role = playthrough.messages[cursor].role;
+    if (role === "user") return playthrough.messages[cursor].id;
+    if (role === "assistant") return null;
   }
   return null;
 }

@@ -80,6 +80,7 @@ export function PlayView({
   const setInput = usePlaythroughStore((s) => s.setInput);
   const choices = usePlaythroughStore((s) => s.choices);
   const loading = usePlaythroughStore((s) => s.loading);
+  const impersonating = usePlaythroughStore((s) => s.impersonating);
   const error = usePlaythroughStore((s) => s.error);
   const setError = usePlaythroughStore((s) => s.setError);
   const lastPatchInfo = usePlaythroughStore((s) => s.lastPatchInfo);
@@ -489,7 +490,7 @@ export function PlayView({
           onOpenLibrary={(templateId) => openCharacterManager(templateId)}
           onOpenTimelines={() => setTimelinesOpen(true)}
           actionLoading={actionLoading}
-          isBusy={loading || actionLoading}
+          isBusy={loading || actionLoading || impersonating}
           imagePromptPreview={chatPrefs.imagePromptPreview}
           {...paneProps}
         />

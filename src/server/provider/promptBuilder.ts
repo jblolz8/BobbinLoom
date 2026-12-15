@@ -652,6 +652,8 @@ export type AssembleTurnPromptOptions = {
   activeEmbeddingModel?: string | null;
   /** Injectable PRNG for deterministic lorebook probability / groupWeight selection (e.g. read-only meter probes). */
   lorebookRng?: () => number;
+  /** Optional transient one-shot `[OOC]` director note injected for this turn's prompt only (never persisted). */
+  oocDirective?: string;
 };
 
 type LorebookSegments = {
@@ -1070,6 +1072,28 @@ export function assembleTurnPrompt(
       content: resolvedAuthorNote,
       depth: Math.max(0, state.authorNote.depth),
       order: 1000,
+    });
+  }
+
+  // Optional one-shot [OOC] director note: injected right before the user's
+  // current turn input (depth: 1, order: 2000) for THIS turn's prompt only.
+  const trimmedOocDirective = options?.oocDirective?.trim();
+  if (trimmedOocDirective) {
+    const expandedOoc = expandUserMacro(
+      trimmedOocDirective,
+      state.playerCharacter.name,
+    );
+    const oocContent =
+      "[OOC DIRECTOR NOTE — THIS TURN ONLY]\n" +
+      "Follow this out-of-character direction for this turn only. " +
+      "Incorporate it naturally into the narrative without referencing OOC, director notes, or breaking immersion:\n" +
+      expandedOoc;
+    authoredModulesChars += oocContent.length;
+    inChatInjections.push({
+      role: "system",
+      content: oocContent,
+      depth: 1,
+      order: 2000,
     });
   }
 

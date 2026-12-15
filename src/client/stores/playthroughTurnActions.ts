@@ -4,7 +4,7 @@ import {
 } from "../../engine/chapterRevert";
 import type { TurnStreamEvent } from "../../engine/turnStreamParser";
 import type { ChatMessage, Playthrough } from "../../schemas";
-import type { RetryMode } from "../api";
+import type { ManualMessageRole, RetryMode } from "../api";
 import {
   beginSlotRequest,
   extractRawError,
@@ -143,8 +143,8 @@ export function createPlaythroughTurnActions(
 
   async function handleSend() {
     const state = get();
-    const { playthrough, loading, actionLoading, input } = state;
-    if (!playthrough || loading || actionLoading) return;
+    const { playthrough, loading, actionLoading, impersonating, input, oocDirective } = state;
+    if (!playthrough || loading || actionLoading || impersonating) return;
     const trimmedInput = input.trim();
     const continueTurn = resolveContinueTurn(playthrough.messages);
     const isContinue = !trimmedInput && continueTurn !== null;
@@ -153,6 +153,7 @@ export function createPlaythroughTurnActions(
     const currentInput = trimmedInput
       ? input
       : (continueTurn?.instruction ?? "");
+    const trimmedOoc = oocDirective.trim();
     const targetPlaythroughId = playthrough.id;
     const choicesEnabled = deps.getChatPreferences().choicesEnabled;
     const ticket = beginSlotRequest(runtime.session, "turn");
@@ -182,6 +183,7 @@ export function createPlaythroughTurnActions(
         controller.signal,
         {
           ...(isContinue ? { hideUserMessage: true } : {}),
+          ...(trimmedOoc ? { oocDirective: trimmedOoc } : {}),
           onStreamEvent: handleStreamEvent,
         },
       );
@@ -199,6 +201,8 @@ export function createPlaythroughTurnActions(
         rawInput: response.rawInput ?? null,
         rawOutput: response.rawOutput ?? null,
         streamingTurn: null,
+        // One-shot OOC clears ONLY after the turn commits; failures/cancels preserve it.
+        oocDirective: "",
       });
       if (!isContinue) void persistDraft(deps, targetPlaythroughId, "");
       void get().maybeAutoGenerateImage(
@@ -248,9 +252,125 @@ export function createPlaythroughTurnActions(
     runtime.turnAbortController?.abort();
   }
 
+  async function handleImpersonate() {
+    const { playthrough, loading, actionLoading, impersonating, input } = get();
+    if (!playthrough || loading || actionLoading || impersonating) return;
+    const targetPlaythroughId = playthrough.id;
+    const guidance = input.trim() || undefined;
+    const ticket = beginSlotRequest(runtime.session, "turn");
+
+    const controller = new AbortController();
+    runtime.impersonateAbortController = controller;
+    const startTime = performance.now();
+
+    set({
+      impersonating: true,
+      error: null,
+      cancelledNotice: null,
+      failedNotice: null,
+    });
+
+    try {
+      const response = await deps.impersonateTurn(
+        targetPlaythroughId,
+        guidance,
+        controller.signal,
+      );
+      if (!isRequestCurrent(runtime.session, ticket)) return;
+      // Write draft into composer and sync draft storage without auto-sending.
+      get().setInput(response.draft);
+    } catch (e) {
+      if (!isRequestCurrent(runtime.session, ticket)) return;
+      if (isAbortError(e) || controller.signal.aborted) {
+        return;
+      }
+      const durationMs = Math.round(performance.now() - startTime);
+      set({
+        failedNotice: {
+          message: "Impersonate failed — your draft was left unchanged.",
+          rawError: extractRawError(e),
+          durationMs,
+        },
+      });
+    } finally {
+      if (runtime.impersonateAbortController === controller) {
+        runtime.impersonateAbortController = null;
+      }
+      if (isRequestCurrent(runtime.session, ticket)) {
+        set({ impersonating: false });
+      }
+    }
+  }
+
+  function handleCancelImpersonate() {
+    runtime.impersonateAbortController?.abort();
+  }
+
+  async function handleInsertManualMessage(
+    role: ManualMessageRole,
+    explicitContent?: string,
+  ) {
+    const { playthrough, loading, actionLoading, impersonating, input } = get();
+    if (
+      !playthrough ||
+      loading ||
+      actionLoading ||
+      impersonating ||
+      isStoreImageBusy()
+    ) {
+      return;
+    }
+    const isFromComposer = explicitContent === undefined;
+    const content = (isFromComposer ? input : explicitContent).trim();
+    if (!content) return;
+
+    const targetPlaythroughId = playthrough.id;
+    const ticket = beginSlotRequest(runtime.session, "turn");
+
+    if (isFromComposer) {
+      cancelPendingDraftTimer(runtime);
+    }
+
+    set({
+      actionLoading: true,
+      error: null,
+      cancelledNotice: null,
+      failedNotice: null,
+    });
+
+    try {
+      const response = await deps.insertManualMessage(
+        targetPlaythroughId,
+        role,
+        content,
+      );
+      if (!isRequestCurrent(runtime.session, ticket)) return;
+      set({
+        playthrough: preserveUnchangedMessages(get().playthrough, response.state),
+        ...(isFromComposer ? { input: "" } : {}),
+        choices: [],
+        editingMessageId: null,
+        editDraft: "",
+      });
+      if (isFromComposer) {
+        void persistDraft(deps, targetPlaythroughId, "");
+      }
+      get().refreshContextUsage(targetPlaythroughId);
+    } catch (e) {
+      if (!isRequestCurrent(runtime.session, ticket)) return;
+      set({
+        error: e instanceof Error ? e.message : "Failed to insert message",
+      });
+    } finally {
+      if (isRequestCurrent(runtime.session, ticket)) {
+        set({ actionLoading: false });
+      }
+    }
+  }
+
   async function runStreamingRetry(target: ChatMessage, mode: RetryMode) {
-    const { playthrough, loading, actionLoading } = get();
-    if (!playthrough || loading || actionLoading || isStoreImageBusy()) return;
+    const { playthrough, loading, actionLoading, impersonating } = get();
+    if (!playthrough || loading || actionLoading || impersonating || isStoreImageBusy()) return;
     const targetPlaythroughId = playthrough.id;
     const choicesEnabled = deps.getChatPreferences().choicesEnabled;
     const beforeSwipeCount =
@@ -387,12 +507,10 @@ export function createPlaythroughTurnActions(
   }
 
   async function handleRetryRequest(msg: ChatMessage) {
-    const { playthrough, loading, actionLoading } = get();
-    if (!playthrough || loading || actionLoading || isStoreImageBusy()) return;
-    if (
-      isHeadAssistantMessage(playthrough, msg.id) &&
-      retryAnchorMessageId(playthrough, msg.id) !== null
-    ) {
+    const { playthrough, loading, actionLoading, impersonating } = get();
+    if (!playthrough || loading || actionLoading || impersonating || isStoreImageBusy()) return;
+    if (retryAnchorMessageId(playthrough, msg.id) === null) return;
+    if (isHeadAssistantMessage(playthrough, msg.id)) {
       await runStreamingRetry(msg, "swipe");
       return;
     }
@@ -400,8 +518,8 @@ export function createPlaythroughTurnActions(
   }
 
   async function handleGenerateNextSwipe(msg: ChatMessage) {
-    const { playthrough, loading, actionLoading } = get();
-    if (!playthrough || loading || actionLoading || isStoreImageBusy()) return;
+    const { playthrough, loading, actionLoading, impersonating } = get();
+    if (!playthrough || loading || actionLoading || impersonating || isStoreImageBusy()) return;
     if (
       !isHeadAssistantMessage(playthrough, msg.id) ||
       retryAnchorMessageId(playthrough, msg.id) === null
@@ -412,8 +530,8 @@ export function createPlaythroughTurnActions(
   }
 
   async function handleSelectSwipe(messageId: string, index: number) {
-    const { playthrough, loading, actionLoading } = get();
-    if (!playthrough || loading || actionLoading || isStoreImageBusy()) return;
+    const { playthrough, loading, actionLoading, impersonating } = get();
+    if (!playthrough || loading || actionLoading || impersonating || isStoreImageBusy()) return;
     const targetPlaythroughId = playthrough.id;
     const ticket = beginSlotRequest(runtime.session, "turn");
 
@@ -454,6 +572,9 @@ export function createPlaythroughTurnActions(
   return {
     handleSend,
     handleCancel,
+    handleImpersonate,
+    handleCancelImpersonate,
+    handleInsertManualMessage,
     startRetry,
     handleRetryRequest,
     handleGenerateNextSwipe,

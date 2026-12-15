@@ -172,6 +172,10 @@ export function createPlaythroughLifecycleActions(
     runtime.turnAbortController = null;
     turnController?.abort();
 
+    const impersonateController = runtime.impersonateAbortController;
+    runtime.impersonateAbortController = null;
+    impersonateController?.abort();
+
     const imgController = runtime.imageAbortController;
     runtime.imageAbortController = null;
     imgController?.abort();
@@ -180,6 +184,7 @@ export function createPlaythroughLifecycleActions(
     get().stopImageProgress();
     set({
       loading: false,
+      impersonating: false,
       streamingTurn: null,
       sendingMessage: null,
       retryingTarget: null,
@@ -279,6 +284,7 @@ export function createPlaythroughLifecycleActions(
       error: null,
       lastPatchInfo: lastPatched?.patchInfo ?? EMPTY_PATCH_INFO,
       input: nextInput,
+      oocDirective: "",
     });
     const hasInitialTokenUsage = options?.initialTokenUsage !== undefined;
     clearTransientViewState({
@@ -394,9 +400,19 @@ export function createPlaythroughLifecycleActions(
     set({ editingMessageId: null, editDraft: "" });
   }
 
+  function cancelAndFenceImpersonate() {
+    if (!runtime.impersonateAbortController && !get().impersonating) return;
+    const impersonateController = runtime.impersonateAbortController;
+    runtime.impersonateAbortController = null;
+    impersonateController?.abort();
+    beginSlotRequest(runtime.session, "turn");
+    set({ impersonating: false });
+  }
+
   async function saveEdit() {
     const { playthrough, editingMessageId, editDraft, actionLoading } = get();
     if (!playthrough || !editingMessageId || actionLoading) return;
+    cancelAndFenceImpersonate();
     const targetPlaythroughId = playthrough.id;
     const ticket = beginSlotRequest(runtime.session, "action");
     set({ actionLoading: true, error: null });
@@ -423,6 +439,7 @@ export function createPlaythroughLifecycleActions(
   async function confirmTruncate() {
     const { playthrough, truncateTarget, actionLoading } = get();
     if (!playthrough || !truncateTarget || actionLoading) return;
+    cancelAndFenceImpersonate();
     const targetPlaythroughId = playthrough.id;
     const ticket = beginSlotRequest(runtime.session, "action");
     set({
@@ -463,6 +480,7 @@ export function createPlaythroughLifecycleActions(
   async function confirmRevert() {
     const { playthrough, revertTarget, actionLoading } = get();
     if (!playthrough || !revertTarget || actionLoading) return;
+    cancelAndFenceImpersonate();
     const targetPlaythroughId = playthrough.id;
     const ticket = beginSlotRequest(runtime.session, "action");
     set({
@@ -505,6 +523,7 @@ export function createPlaythroughLifecycleActions(
   ): Promise<Playthrough | null> {
     const { playthrough, branchTarget, actionLoading } = get();
     if (!playthrough || !branchTarget || actionLoading) return null;
+    cancelAndFenceImpersonate();
     const targetPlaythroughId = playthrough.id;
     const ticket = beginSlotRequest(runtime.session, "action");
     set({ actionLoading: true, error: null });

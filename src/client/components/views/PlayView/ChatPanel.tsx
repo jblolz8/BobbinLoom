@@ -137,6 +137,13 @@ export type ChatPanelProps = {
   onImagePromptClose?: () => void;
   /** Active Global + Preset Display-Only regex scripts (applied at display time only). */
   displayRegexScripts?: readonly RegexScript[];
+  // ── Optional Phase 9B Authoring Primitives (defaults to playthroughStore) ──
+  oocDirective?: string;
+  onOocDirectiveChange?: (value: string) => void;
+  impersonating?: boolean;
+  onImpersonate?: () => void;
+  onCancelImpersonate?: () => void;
+  onInsertManualMessage?: (role: "user" | "assistant") => void;
 };
 
 const STREAM_FOLLOW_THRESHOLD_PX = 160;
@@ -185,6 +192,16 @@ function LiveGeneratingResponse({
 export function ChatPanel(props: ChatPanelProps) {
   const storeInput = usePlaythroughStore((s) => s.input);
   const storeSetInput = usePlaythroughStore((s) => s.setInput);
+  const storeOocDirective = usePlaythroughStore((s) => s.oocDirective);
+  const storeSetOocDirective = usePlaythroughStore((s) => s.setOocDirective);
+  const storeImpersonating = usePlaythroughStore((s) => s.impersonating);
+  const storeHandleImpersonate = usePlaythroughStore((s) => s.handleImpersonate);
+  const storeHandleCancelImpersonate = usePlaythroughStore(
+    (s) => s.handleCancelImpersonate,
+  );
+  const storeHandleInsertManualMessage = usePlaythroughStore(
+    (s) => s.handleInsertManualMessage,
+  );
   const storeEditDraft = usePlaythroughStore((s) => s.editDraft);
   const storeSetEditDraft = usePlaythroughStore((s) => s.setEditDraft);
   const storeImagePromptStartedAt = usePlaythroughStore(
@@ -268,10 +285,24 @@ export function ChatPanel(props: ChatPanelProps) {
     onImagePromptRerun,
     onImagePromptClose,
     displayRegexScripts,
+    oocDirective: propOocDirective,
+    onOocDirectiveChange: propOnOocDirectiveChange,
+    impersonating: propImpersonating,
+    onImpersonate: propOnImpersonate,
+    onCancelImpersonate: propOnCancelImpersonate,
+    onInsertManualMessage: propOnInsertManualMessage,
   } = props;
 
   const input = propInput ?? storeInput;
   const onInputChange = propOnInputChange ?? storeSetInput;
+  const oocDirective = propOocDirective ?? storeOocDirective;
+  const onOocDirectiveChange = propOnOocDirectiveChange ?? storeSetOocDirective;
+  const impersonating = propImpersonating ?? storeImpersonating;
+  const onImpersonate = propOnImpersonate ?? storeHandleImpersonate;
+  const onCancelImpersonate =
+    propOnCancelImpersonate ?? storeHandleCancelImpersonate;
+  const onInsertManualMessage =
+    propOnInsertManualMessage ?? storeHandleInsertManualMessage;
   const editDraft = propEditDraft ?? storeEditDraft;
   const onEditDraftChange = propOnEditDraftChange ?? storeSetEditDraft;
   const imagePromptStartedAt =
@@ -559,7 +590,7 @@ export function ChatPanel(props: ChatPanelProps) {
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (!loading && (input.trim() || canContinue)) {
+      if (!loading && !impersonating && !actionLoading && (input.trim() || canContinue)) {
         triggerHaptic(10);
         onSend();
       }
@@ -614,6 +645,22 @@ export function ChatPanel(props: ChatPanelProps) {
       messageIndexMap: map,
       totalStoryMessagesCount: allStoryMessages.length,
     };
+  }, [playthrough.messages]);
+
+  const retriableAssistantIds = useMemo(() => {
+    const ids = new Set<string>();
+    let sawUserSinceAssistant = false;
+    for (const m of playthrough.messages) {
+      if (m.role === "user") {
+        sawUserSinceAssistant = true;
+      } else if (m.role === "assistant") {
+        if (sawUserSinceAssistant && !m.chapterId) {
+          ids.add(m.id);
+        }
+        sawUserSinceAssistant = false;
+      }
+    }
+    return ids;
   }, [playthrough.messages]);
 
   const { headAssistantId, headSwipeIndex, headSwipeCount, canGenerateHeadSwipe } =
@@ -791,6 +838,10 @@ export function ChatPanel(props: ChatPanelProps) {
                       : 0
                   }
                   regexMacroContext={regexMacroContext}
+                  canRetry={
+                    msg.role !== "assistant" ||
+                    retriableAssistantIds.has(msg.id)
+                  }
                   isHeadAssistant={isHead}
                   swipeIndex={isHead ? headSwipeIndex : 0}
                   swipeCount={isHead ? headSwipeCount : 1}
@@ -910,6 +961,16 @@ export function ChatPanel(props: ChatPanelProps) {
         onKeyDown={handleKeyDown}
         onFocus={handleInputFocus}
         loading={loading}
+        busy={actionLoading}
+        impersonating={impersonating}
+        onImpersonate={onImpersonate}
+        onCancelImpersonate={onCancelImpersonate}
+        onInsertManualMessage={onInsertManualMessage}
+        insertDisabled={Boolean(
+          imageGeneratingId || imagePreviewMessageId || imageDeletingId,
+        )}
+        oocDirective={oocDirective}
+        onOocDirectiveChange={onOocDirectiveChange}
         canContinue={canContinue}
         sendTitle={continueTooltip}
         onCancel={onCancel}

@@ -380,6 +380,8 @@ function snapshotStoreData(state: PlaythroughStoreState): PlaythroughStoreData {
     playthrough: state.playthrough,
     loadingPlaythrough: state.loadingPlaythrough,
     input: state.input,
+    oocDirective: state.oocDirective,
+    impersonating: state.impersonating,
     choices: state.choices,
     loading: state.loading,
     streamingTurn: state.streamingTurn,

@@ -111,6 +111,7 @@ export interface TurnProvider {
     activeEmbeddingModel?: string | null,
     onStreamEvent?: (event: TurnStreamEvent) => void,
     lookupLorebook?: (id: string) => LorebookFile | null,
+    oocDirective?: string,
   ): Promise<ProviderTurn>;
 
   generateScenarioSeed(

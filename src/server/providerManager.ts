@@ -121,6 +121,22 @@ export class ProviderManager {
     );
   }
 
+  /** Resolve a `ResolvedProviderConfig` for standalone ADR-0003 AI tasks
+   *  (e.g. `impersonate`), returning `null` when no text connection is configured (mock mode). */
+  resolveTaskProviderConfig(
+    task: AiTaskKey,
+    explicitOverrideId?: string | null,
+  ): ResolvedProviderConfig | null {
+    const id = this.resolveTaskProviderId(task, explicitOverrideId);
+    const conn = this.textConnection(id);
+    return conn ? resolveConnectionConfig(conn, this.env) : null;
+  }
+
+  /** Expose this manager's injected `fetchImpl` so standalone ADR-0003 tasks share test stubs. */
+  getFetchImpl(): typeof fetch {
+    return this.fetchImpl;
+  }
+
   generationTextProviderId(): string | null {
     return this.taskProviderId("generation");
   }

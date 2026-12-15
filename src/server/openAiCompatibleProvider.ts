@@ -754,6 +754,7 @@ export class OpenAICompatibleProvider {
     activeEmbeddingModel?: string | null,
     onStreamEvent?: (event: TurnStreamEvent) => void,
     lookupLorebook?: (id: string) => LorebookFile | null,
+    oocDirective?: string,
   ): Promise<ProviderTurn> {
     const {
       messages,
@@ -778,6 +779,7 @@ export class OpenAICompatibleProvider {
         jsonMode: this.config.jsonMode,
         globalRegexScripts,
         activeEmbeddingModel,
+        ...(oocDirective?.trim() ? { oocDirective: oocDirective.trim() } : {}),
       },
     );
 

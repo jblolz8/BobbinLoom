@@ -912,6 +912,12 @@ export function branchPlaythroughRecord(
 
   if (snapshotToRestore) {
     restoreSnapshotState(clone, snapshotToRestore);
+    if (
+      typeof targetMessage.turn === "number" &&
+      clone.turn > targetMessage.turn
+    ) {
+      clone.turn = targetMessage.turn;
+    }
   } else if (!nextAssistant && typeof targetMessage.turn === "number") {
     // No assistant turn was dropped — the live world state already matches the
     // branch point; only the turn counter needs to reflect it.

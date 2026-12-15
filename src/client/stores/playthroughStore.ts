@@ -8,6 +8,8 @@ import {
   generateMessageImage,
   getContextUsage,
   getPlaythrough,
+  impersonateTurn,
+  insertManualMessage,
   listProviderConnections,
   previewImagePrompt,
   resummarizeChapter,
@@ -50,6 +52,8 @@ const DEFAULT_DATA: PlaythroughStoreData = {
   playthrough: null,
   loadingPlaythrough: false,
   input: "",
+  oocDirective: "",
+  impersonating: false,
   choices: [],
   loading: false,
   streamingTurn: null,
@@ -92,6 +96,8 @@ function createDefaultDeps(): ResolvedPlaythroughStoreDeps {
     retryTurn,
     retryTurnStream,
     selectHeadSwipe,
+    impersonateTurn,
+    insertManualMessage,
     editMessage,
     truncatePlaythrough,
     revertToAnchor,
@@ -136,10 +142,14 @@ export function createPlaythroughStore(
             })
         : defaultDeps.retryTurnStream),
     selectHeadSwipe: overrides?.selectHeadSwipe ?? defaultDeps.selectHeadSwipe,
+    impersonateTurn: overrides?.impersonateTurn ?? defaultDeps.impersonateTurn,
+    insertManualMessage:
+      overrides?.insertManualMessage ?? defaultDeps.insertManualMessage,
   };
   const runtime: PlaythroughStoreRuntime = {
     session: createPlaythroughSession(null),
     turnAbortController: null,
+    impersonateAbortController: null,
     imageAbortController: null,
     imageProgressStop: null,
     contextUsageSeq: 0,
@@ -163,6 +173,7 @@ export function createPlaythroughStore(
       // Simple setters
       setPlaythrough: lifecycle.setPlaythrough,
       setInput: lifecycle.setInput,
+      setOocDirective: (oocDirective) => set({ oocDirective }),
       setChoices: (choices) => set({ choices }),
       setError: (error) => set({ error }),
       setLastPatchInfo: (lastPatchInfo) => set({ lastPatchInfo }),
@@ -200,6 +211,9 @@ export function createPlaythroughStore(
       // Turn actions
       handleSend: turns.handleSend,
       handleCancel: turns.handleCancel,
+      handleImpersonate: turns.handleImpersonate,
+      handleCancelImpersonate: turns.handleCancelImpersonate,
+      handleInsertManualMessage: turns.handleInsertManualMessage,
       startRetry: turns.startRetry,
       handleRetryRequest: turns.handleRetryRequest,
       handleGenerateNextSwipe: turns.handleGenerateNextSwipe,
