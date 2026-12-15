@@ -72,7 +72,9 @@ import { resolvePlaythroughCover } from "../coverResolver";
 import {
   loadPromptConfig,
   resolveEffectivePromptConfig,
+  resolvePlaythroughPromptConfig,
 } from "../promptConfigStore";
+import { loadPresets } from "../stores/presets";
 import {
   publishGenerationProgress,
   readGenerationProgress,
@@ -104,6 +106,7 @@ const CreatePlaythroughBody = z.object({
   blank: z.boolean().optional(),
   lorebookIds: z.array(z.string()).optional(),
   setting: z.string().optional(),
+  textProviderId: z.string().nullable().optional(),
   presetId: z.string().nullable().optional(),
   cardGreeting: z
     .object({
@@ -216,6 +219,80 @@ export const playthroughRoutes: FastifyPluginAsync<
     ? (id: string) => getLorebook(id, lorebooksDir)
     : undefined;
 
+  function validatePlaythroughPins(input: {
+    textProviderId?: string | null;
+    presetId?: string | null;
+  }):
+    | { ok: true; textProviderId?: string | null; presetId?: string | null }
+    | { ok: false; error: string } {
+    const normalized: {
+      textProviderId?: string | null;
+      presetId?: string | null;
+    } = {};
+    if (input.textProviderId !== undefined) {
+      const id = input.textProviderId?.trim() || null;
+      if (id && !manager.textConnectionById(id)) {
+        return { ok: false, error: "Unknown text provider connection" };
+      }
+      normalized.textProviderId = id;
+    }
+    if (input.presetId !== undefined) {
+      const id = input.presetId?.trim() || null;
+      if (id && !loadPresets(settingsDir).some((p) => p.id === id)) {
+        return { ok: false, error: "Unknown prompt preset" };
+      }
+      normalized.presetId = id;
+    }
+    return { ok: true, ...normalized };
+  }
+
+  function resolvePlaythroughCharacterTask(playthroughId: string) {
+    const playthrough = getPlaythroughRecord(dataDir, playthroughId);
+    const explicitCharId = manager.characterTextProviderId();
+    const hasValidExplicitChar =
+      Boolean(explicitCharId) &&
+      (typeof manager.textConnectionById !== "function" ||
+        !playthrough?.textProviderId ||
+        Boolean(manager.textConnectionById(explicitCharId!)));
+    const providerId = hasValidExplicitChar
+      ? (explicitCharId ?? undefined)
+      : typeof manager.resolvePlaythroughTaskProviderId === "function"
+        ? manager.resolvePlaythroughTaskProviderId(
+            "character",
+            playthrough?.textProviderId,
+          )
+        : (explicitCharId ?? undefined);
+    const promptConfig = resolvePlaythroughPromptConfig(
+      settingsDir,
+      playthrough?.presetId,
+    ).promptConfig;
+    return {
+      provider: manager.getProvider(providerId),
+      maxTokens: manager.getMaxTokens(providerId),
+      promptConfig,
+    };
+  }
+
+  function resolvePlaythroughChapterTask(
+    playthroughTextProviderId?: string | null,
+    explicitOverrideId?: string | null,
+  ) {
+    const providerId =
+      typeof manager.resolvePlaythroughTaskProviderId === "function"
+        ? manager.resolvePlaythroughTaskProviderId(
+            "chapter",
+            playthroughTextProviderId,
+            explicitOverrideId,
+          )
+        : (explicitOverrideId ?? manager.chapterTextProviderId() ?? undefined);
+    return {
+      providerId,
+      provider: manager.getProvider(providerId),
+      contextWindow: manager.getContextWindow(providerId),
+      maxTokens: manager.getMaxTokens(providerId),
+    };
+  }
+
   app.get("/api/playthroughs/generate/progress", async (request, reply) => {
     const query = z
       .object({ sessionId: z.string() })
@@ -297,13 +374,22 @@ export const playthroughRoutes: FastifyPluginAsync<
       "playthrough creation payload",
     );
     if (!body) return;
-    // No preset is bound at creation: the prompt configuration is global and
-    // read at generation time, so a playthrough carries none of its own.
+    const pins = validatePlaythroughPins({
+      textProviderId: body.textProviderId,
+      presetId: body.presetId,
+    });
+    if (!pins.ok) {
+      return reply.code(400).send({ error: pins.error });
+    }
     try {
       const createOpts = {
         personasDir,
         charactersDir,
         ...(body.cardGreeting ? { cardGreeting: body.cardGreeting } : {}),
+        ...(pins.textProviderId
+          ? { textProviderId: pins.textProviderId }
+          : {}),
+        ...(pins.presetId ? { presetId: pins.presetId } : {}),
       };
       const playthrough = body.blank
         ? createBlankPlaythroughRecord(
@@ -544,8 +630,24 @@ export const playthroughRoutes: FastifyPluginAsync<
 
     const controller = abortOnClientDisconnect(reply);
     const provider = body.providerId
-      ? manager.getProvider(body.providerId)
-      : manager.getTagProvider();
+      ? manager.getProvider(
+          typeof manager.resolvePlaythroughTaskProviderId === "function"
+            ? (manager.resolvePlaythroughTaskProviderId(
+                "tag",
+                playthrough.textProviderId,
+                body.providerId,
+              ) ?? body.providerId)
+            : body.providerId,
+        )
+      : playthrough.textProviderId &&
+          typeof manager.resolvePlaythroughTaskProviderId === "function"
+        ? manager.getProvider(
+            manager.resolvePlaythroughTaskProviderId(
+              "tag",
+              playthrough.textProviderId,
+            ),
+          )
+        : manager.getTagProvider();
 
     if (!provider.suggestPlaythroughTags) {
       return reply
@@ -928,6 +1030,19 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
 
+    const contextWindow =
+      typeof manager.getPlaythroughContextWindow === "function"
+        ? manager.getPlaythroughContextWindow(playthrough.textProviderId)
+        : manager.getContextWindow(playthrough.textProviderId ?? undefined);
+    const reserveOutputTokens =
+      typeof manager.getPlaythroughMaxTokens === "function"
+        ? manager.getPlaythroughMaxTokens(playthrough.textProviderId)
+        : manager.getMaxTokens(playthrough.textProviderId ?? undefined);
+    const promptConfig = resolvePlaythroughPromptConfig(
+      settingsDir,
+      playthrough.presetId,
+    ).promptConfig;
+
     // Skip live `/embeddings` network calls on the read-only meter route so
     // refreshing the meter stays instant and never stalls on chat-only providers
     // that lack an `/embeddings` endpoint (BUG-003). Keyword retrieval still runs.
@@ -937,11 +1052,11 @@ export const playthroughRoutes: FastifyPluginAsync<
       query.choices !== "false",
       [],
       {
-        contextWindow: manager.getContextWindow(),
-        reserveOutputTokens: manager.getMaxTokens(),
+        contextWindow,
+        reserveOutputTokens,
         calibration: playthrough.tokenCalibration,
       },
-      loadPromptConfig(settingsDir).promptConfig,
+      promptConfig,
       {
         ...(lorebooksDir
           ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
@@ -951,11 +1066,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         lorebookRng: () => 0.5,
       },
     );
-    return buildTokenUsage(
-      promptUsage,
-      manager.getContextWindow(),
-      playthrough,
-    );
+    return buildTokenUsage(promptUsage, contextWindow, playthrough);
   });
 
   const UpdatePlaythroughContextBody = z
@@ -963,12 +1074,16 @@ export const playthroughRoutes: FastifyPluginAsync<
       scenarioDescription: z.string().optional(),
       lorebookIds: z.array(z.string()).optional(),
       authorNote: AuthorNoteSchema.nullable().optional(),
+      textProviderId: z.string().nullable().optional(),
+      presetId: z.string().nullable().optional(),
     })
     .refine(
       (body) =>
         body.scenarioDescription !== undefined ||
         body.lorebookIds !== undefined ||
-        body.authorNote !== undefined,
+        body.authorNote !== undefined ||
+        body.textProviderId !== undefined ||
+        body.presetId !== undefined,
       { message: "At least one context field must be provided" },
     );
 
@@ -982,11 +1097,26 @@ export const playthroughRoutes: FastifyPluginAsync<
     );
     if (!body) return;
 
+    const pins = validatePlaythroughPins({
+      textProviderId: body.textProviderId,
+      presetId: body.presetId,
+    });
+    if (!pins.ok) {
+      return reply.code(400).send({ error: pins.error });
+    }
+    const patch = {
+      ...body,
+      ...(body.textProviderId !== undefined
+        ? { textProviderId: pins.textProviderId }
+        : {}),
+      ...(body.presetId !== undefined ? { presetId: pins.presetId } : {}),
+    };
+
     const result = await withPlaythroughLock(dataDir, params.id, () =>
       updatePlaythroughContextAction(
         dataDir,
         params.id,
-        body,
+        patch,
         getLorebookLookup ? { getLorebook: getLorebookLookup } : undefined,
       ),
     );
@@ -1101,16 +1231,19 @@ export const playthroughRoutes: FastifyPluginAsync<
       );
       if (!body) return;
 
+      const { provider, maxTokens, promptConfig } =
+        resolvePlaythroughCharacterTask(id);
+
       const controller = abortOnClientDisconnect(reply);
       const result = await fleshOutCharacterAction(
         dataDir,
         id,
         characterId,
-        manager.getProvider(manager.characterTextProviderId() ?? undefined),
+        provider,
         body.content,
-        manager.getMaxTokens(manager.characterTextProviderId() ?? undefined),
+        maxTokens,
         controller.signal,
-        loadPromptConfig(settingsDir).promptConfig,
+        promptConfig,
         {
           scope: body.scope,
           recentCount: body.recentCount,
@@ -1141,15 +1274,18 @@ export const playthroughRoutes: FastifyPluginAsync<
       );
       if (!body) return;
 
+      const { provider, maxTokens, promptConfig } =
+        resolvePlaythroughCharacterTask(id);
+
       const controller = abortOnClientDisconnect(reply);
       const result = await fleshOutCharacterDraftAction(
         dataDir,
         id,
         characterId,
-        manager.getProvider(manager.characterTextProviderId() ?? undefined),
-        manager.getMaxTokens(manager.characterTextProviderId() ?? undefined),
+        provider,
+        maxTokens,
         controller.signal,
-        loadPromptConfig(settingsDir).promptConfig,
+        promptConfig,
         {
           scope: body.scope,
           recentCount: body.recentCount,
@@ -1200,11 +1336,14 @@ export const playthroughRoutes: FastifyPluginAsync<
       );
       if (!body) return;
 
+      const { provider, maxTokens, promptConfig } =
+        resolvePlaythroughCharacterTask(id);
+
       const controller = abortOnClientDisconnect(reply);
       const result = await generateNewCharacterAction(
         dataDir,
         id,
-        manager.getProvider(manager.characterTextProviderId() ?? undefined),
+        provider,
         {
           prompt: body.prompt,
           tier: body.tier,
@@ -1212,14 +1351,12 @@ export const playthroughRoutes: FastifyPluginAsync<
           contextOptions: {
             scope: body.scope,
             recentCount: body.recentCount,
-            maxTokens: manager.getMaxTokens(
-              manager.characterTextProviderId() ?? undefined,
-            ),
+            maxTokens,
             ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
           },
         },
         controller.signal,
-        loadPromptConfig(settingsDir).promptConfig,
+        promptConfig,
       );
 
       if (controller.signal.aborted) return;
@@ -1270,14 +1407,18 @@ export const playthroughRoutes: FastifyPluginAsync<
       .map((m) => m.role.toUpperCase() + ": " + m.content)
       .join("\n");
 
-    // ONE resolution for the whole operation. This handler touches the connection four times —
-    // the summary call, the opening turn (provider AND context window), the memory embedding, and
-    // the post-close meter's budget — and an override applied to only some of them writes the
-    // summary with one model, the opening with another, and measures with a third, silently.
-    const providerId =
-      body.providerId ?? manager.chapterTextProviderId() ?? undefined;
-    const provider = manager.getProvider(providerId);
-    const contextWindow = manager.getContextWindow(providerId);
+    // ONE resolution for the summary + opening turn; post-close metering re-resolves
+    // against `result.state` so concurrent mid-close `textProviderId`/`presetId` edits
+    // are immediately reflected in the returned `ContextMeter` usage.
+    const { provider, contextWindow, maxTokens } =
+      resolvePlaythroughChapterTask(
+        playthrough.textProviderId,
+        body.providerId,
+      );
+    const promptConfig = resolvePlaythroughPromptConfig(
+      settingsDir,
+      playthrough.presetId,
+    ).promptConfig;
     const controller = abortOnClientDisconnect(reply);
 
     let summary: {
@@ -1308,7 +1449,7 @@ export const playthroughRoutes: FastifyPluginAsync<
       contextWindow,
       controller.signal,
       summaryDurationMs,
-      loadPromptConfig(settingsDir).promptConfig,
+      promptConfig,
       {
         openingMode: body.openingMode,
         ...(body.openingMessage?.trim()
@@ -1326,6 +1467,29 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });
 
+    const postClosePromptConfig = resolvePlaythroughPromptConfig(
+      settingsDir,
+      result.state.presetId,
+    ).promptConfig;
+    const textPinChangedMidClose =
+      !body.providerId &&
+      (result.state.textProviderId ?? null) !==
+        (playthrough.textProviderId ?? null);
+    const postCloseProviderId = textPinChangedMidClose
+      ? typeof manager.resolvePlaythroughTaskProviderId === "function"
+        ? manager.resolvePlaythroughTaskProviderId(
+            "chapter",
+            result.state.textProviderId,
+          )
+        : (manager.chapterTextProviderId() ?? undefined)
+      : undefined;
+    const postCloseContextWindow = textPinChangedMidClose
+      ? manager.getContextWindow(postCloseProviderId)
+      : contextWindow;
+    const postCloseMaxTokens = textPinChangedMidClose
+      ? manager.getMaxTokens(postCloseProviderId)
+      : maxTokens;
+
     // Measure the state AFTER the chapter closes without blocking on live
     // `/embeddings` calls on chat-only providers (BUG-003).
     const { promptUsage } = assembleTurnPrompt(
@@ -1334,11 +1498,11 @@ export const playthroughRoutes: FastifyPluginAsync<
       true,
       [],
       {
-        contextWindow,
-        reserveOutputTokens: manager.getMaxTokens(providerId),
+        contextWindow: postCloseContextWindow,
+        reserveOutputTokens: postCloseMaxTokens,
         calibration: result.state.tokenCalibration,
       },
-      loadPromptConfig(settingsDir).promptConfig,
+      postClosePromptConfig,
       {
         ...(lorebooksDir
           ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
@@ -1350,7 +1514,11 @@ export const playthroughRoutes: FastifyPluginAsync<
     );
     return {
       state: result.state,
-      tokenUsage: buildTokenUsage(promptUsage, contextWindow, result.state),
+      tokenUsage: buildTokenUsage(
+        promptUsage,
+        postCloseContextWindow,
+        result.state,
+      ),
       ...(result.warnings?.length ? { warnings: result.warnings } : {}),
     };
   });
@@ -1363,13 +1531,18 @@ export const playthroughRoutes: FastifyPluginAsync<
         .parse(request.params);
       const controller = abortOnClientDisconnect(reply);
 
-      // The chapter preference, not the active connection: re-summarizing is the same meta call on
-      // the same surface, and it has no dialog to ask in.
+      const playthrough = getPlaythroughRecord(dataDir, params.id);
+      const { provider: chapterProvider } = resolvePlaythroughChapterTask(
+        playthrough?.textProviderId,
+      );
+
+      // The chapter preference (falling back to playthrough pin, then active): re-summarizing
+      // is the same meta call on the same surface, and it has no dialog to ask in.
       const result = await resummarizeChapterAction(
         dataDir,
         params.id,
         params.chapterId,
-        manager.getProvider(manager.chapterTextProviderId() ?? undefined),
+        chapterProvider,
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -1431,10 +1604,15 @@ export const playthroughRoutes: FastifyPluginAsync<
       const params = z.object({ id: z.string() }).parse(request.params);
       const controller = abortOnClientDisconnect(reply);
 
+      const playthrough = getPlaythroughRecord(dataDir, params.id);
+      const { provider: chapterProvider } = resolvePlaythroughChapterTask(
+        playthrough?.textProviderId,
+      );
+
       const result = await recompactMetaSummaryAction(
         dataDir,
         params.id,
-        manager.getProvider(manager.chapterTextProviderId() ?? undefined),
+        chapterProvider,
         controller.signal,
       );
       if (controller.signal.aborted) return;

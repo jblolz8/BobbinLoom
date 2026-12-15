@@ -1695,13 +1695,15 @@ export interface PlaythroughContextPatch {
   scenarioDescription?: string;
   lorebookIds?: string[];
   authorNote?: AuthorNote | null;
+  textProviderId?: string | null;
+  presetId?: string | null;
 }
 
 /**
  * Update live mid-story Journal context (`scenarioDescription`, `lorebookIds`,
- * and/or per-playthrough `authorNote`). When `lorebookIds` changes, prunes
- * orphaned entry UIDs from `lorebookTimingStates` against surviving attached
- * lorebooks so immediate context-usage checks stay accurate.
+ * per-playthrough `authorNote`, `textProviderId`, and/or `presetId`). When
+ * `lorebookIds` changes, prunes orphaned entry UIDs from `lorebookTimingStates`
+ * against surviving attached lorebooks so immediate context-usage checks stay accurate.
  */
 export function updatePlaythroughContextAction(
   dataDir: string,
@@ -1757,6 +1759,14 @@ export function updatePlaythroughContextAction(
         ...(patch.authorNote.role ? { role: patch.authorNote.role } : {}),
       };
     }
+  }
+
+  if (patch.textProviderId !== undefined) {
+    loaded.textProviderId = patch.textProviderId?.trim() || null;
+  }
+
+  if (patch.presetId !== undefined) {
+    loaded.presetId = patch.presetId?.trim() || null;
   }
 
   loaded.updatedAt = new Date().toISOString();

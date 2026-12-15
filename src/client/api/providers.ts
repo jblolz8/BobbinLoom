@@ -1,4 +1,5 @@
 import { request } from "./client";
+import { notifyPresetsUpdated } from "./settings";
 import type {
   ImageApiStyle,
   PromptConfig,
@@ -470,21 +471,27 @@ export function getPromptConfig(): Promise<PromptConfigState> {
 }
 /** Merge one or more sections into the global config — the other sections are
  *  left untouched. */
-export function patchPromptConfig(
+export async function patchPromptConfig(
   patch: Partial<PromptConfig>,
 ): Promise<PromptConfigState> {
-  return request<PromptConfigState>("/api/prompt-config", {
+  const res = await request<PromptConfigState>("/api/prompt-config", {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+  notifyPresetsUpdated();
+  return res;
 }
 /** Switch to a preset — or reload the CURRENT one — by copying its config over
  *  the global config. The two are one operation: both discard unsaved edits. */
-export function setActivePreset(presetId: string): Promise<PromptConfigState> {
-  return request<PromptConfigState>("/api/prompt-config/active", {
+export async function setActivePreset(
+  presetId: string,
+): Promise<PromptConfigState> {
+  const res = await request<PromptConfigState>("/api/prompt-config/active", {
     method: "PUT",
     body: JSON.stringify({ presetId }),
   });
+  notifyPresetsUpdated();
+  return res;
 }
 
 /** Write shape for `updatePreset`. Derived directly from `PromptPreset` so it
@@ -499,43 +506,50 @@ export function getPreset(id: string): Promise<Preset> {
   return request<Preset>(`/api/prompt-presets/${id}`);
 }
 
-export function createPreset(
+export async function createPreset(
   name: string,
   cloneFromId?: string,
 ): Promise<Preset> {
-  return request<Preset>("/api/prompt-presets", {
+  const res = await request<Preset>("/api/prompt-presets", {
     method: "POST",
     body: JSON.stringify({ name, cloneFromId }),
   });
+  notifyPresetsUpdated();
+  return res;
 }
 
-export function updatePreset(
+export async function updatePreset(
   id: string,
   payload: PresetUpdatePayload,
 ): Promise<Preset> {
-  return request<Preset>(`/api/prompt-presets/${id}`, {
+  const res = await request<Preset>(`/api/prompt-presets/${id}`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
+  notifyPresetsUpdated();
+  return res;
 }
 
-export function deletePreset(id: string): Promise<void> {
-  return request<void>(`/api/prompt-presets/${id}`, { method: "DELETE" });
+export async function deletePreset(id: string): Promise<void> {
+  await request<void>(`/api/prompt-presets/${id}`, { method: "DELETE" });
+  notifyPresetsUpdated();
 }
 
 export type { StPresetImportReport };
 
-export function importPromptPreset(
+export async function importPromptPreset(
   filename: string,
   contents: unknown,
 ): Promise<{ preset: Preset; report: StPresetImportReport }> {
-  return request<{ preset: Preset; report: StPresetImportReport }>(
+  const res = await request<{ preset: Preset; report: StPresetImportReport }>(
     "/api/prompt-presets/import",
     {
       method: "POST",
       body: JSON.stringify({ filename, contents }),
     },
   );
+  notifyPresetsUpdated();
+  return res;
 }
 
 export function getGlobalRegexScripts(): Promise<{ scripts: RegexScript[] }> {

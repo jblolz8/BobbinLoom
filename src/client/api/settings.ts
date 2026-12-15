@@ -142,6 +142,26 @@ export function getViewPreferences(): Promise<ViewPreferences> {
 const viewPreferencesListeners = new Set<(patch: ViewPreferences) => void>();
 const tagTaxonomyListeners = new Set<(config: TagTaxonomyConfig) => void>();
 const themeAppliedListeners = new Set<() => void>();
+const presetsUpdatedListeners = new Set<() => void>();
+
+/** Subscribe to prompt preset & working-config mutations without window events. */
+export function onPresetsUpdated(listener: () => void): () => void {
+  presetsUpdatedListeners.add(listener);
+  return () => {
+    presetsUpdatedListeners.delete(listener);
+  };
+}
+
+/** Notify subscribers that saved prompt presets or active working config changed. */
+export function notifyPresetsUpdated(): void {
+  for (const listener of presetsUpdatedListeners) {
+    try {
+      listener();
+    } catch {
+      /* isolate observer errors from API callers */
+    }
+  }
+}
 
 /** Subscribe to client-side `updateViewPreferences` patches without window events. */
 export function onViewPreferencesUpdated(

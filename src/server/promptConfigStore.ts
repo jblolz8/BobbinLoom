@@ -5,6 +5,7 @@ import type {
   CharacterFormat,
   PromptConfig,
   PromptModuleSet,
+  PromptPreset,
 } from "../schemas";
 
 /**
@@ -116,6 +117,36 @@ export interface ResolvedEffectivePromptConfig {
   promptConfig: PromptConfig;
 }
 
+export interface ResolvedPlaythroughPromptConfig
+  extends ResolvedEffectivePromptConfig {
+  /** True when `presetId` matched an existing saved preset. */
+  pinned: boolean;
+  /** True when `presetId` named a deleted/unknown preset and gracefully fell back
+   *  to the live global Working Prompt Config. */
+  missingPin: boolean;
+}
+
+function resolveWorkingPromptConfigFromPresets(
+  settingsDir: string,
+  presets: PromptPreset[],
+): ResolvedEffectivePromptConfig {
+  const settings = loadAppSettings(settingsDir);
+  const activePresetId = settings.activePresetId ?? "default";
+  const named =
+    presets.find((p) => p.id === activePresetId) ??
+    presets.find((p) => p.id === "default");
+  const promptConfig: PromptConfig = settings.promptConfig
+    ? promptConfigFromPreset(settings.promptConfig)
+    : named
+      ? promptConfigFromPreset(named)
+      : { modules: { turn: [] } };
+  return {
+    id: activePresetId,
+    name: named?.name ?? "Default",
+    promptConfig,
+  };
+}
+
 /**
  * Resolve the full `PromptConfig` (preserving `modules`, `characterFormat`,
  * `imageGeneration`, `squashSystemMessages`, `assistantPrefill`, and
@@ -140,21 +171,44 @@ export function resolveEffectivePromptConfig(
       promptConfig: promptConfigFromPreset(found),
     };
   }
-  const settings = loadAppSettings(settingsDir);
-  const activePresetId = settings.activePresetId ?? "default";
-  const named =
-    presets.find((p) => p.id === activePresetId) ??
-    presets.find((p) => p.id === "default");
-  const promptConfig: PromptConfig = settings.promptConfig
-    ? promptConfigFromPreset(settings.promptConfig)
-    : named
-      ? promptConfigFromPreset(named)
-      : { modules: { turn: [] } };
-  return {
-    id: activePresetId,
-    name: named?.name ?? "Default",
-    promptConfig,
-  };
+  return resolveWorkingPromptConfigFromPresets(settingsDir, presets);
+}
+
+/**
+ * Resolve the effective `PromptConfig` for a specific playthrough (ADR-0003):
+ * - When `presetId` is absent, `null`, or blank: returns live global Working Prompt
+ *   Config (`pinned: false`, `missingPin: false`).
+ * - When `presetId` names an existing saved preset: returns that saved preset's full
+ *   `PromptConfig` (`pinned: true`, `missingPin: false`) so global scratchpad edits
+ *   never leak into pinned stories.
+ * - When `presetId` names a deleted/unknown preset: gracefully falls back to global
+ *   Working Prompt Config (`pinned: false`, `missingPin: true`) in a single preset-file pass.
+ */
+export function resolvePlaythroughPromptConfig(
+  settingsDir: string = join(process.cwd(), "data"),
+  presetId?: string | null,
+): ResolvedPlaythroughPromptConfig {
+  const presets = loadPresets(settingsDir);
+  const trimmed = presetId?.trim() || null;
+  if (trimmed) {
+    const found = presets.find((p) => p.id === trimmed);
+    if (found) {
+      return {
+        id: found.id,
+        name: found.name,
+        promptConfig: promptConfigFromPreset(found),
+        pinned: true,
+        missingPin: false,
+      };
+    }
+    const fallback = resolveWorkingPromptConfigFromPresets(
+      settingsDir,
+      presets,
+    );
+    return { ...fallback, pinned: false, missingPin: true };
+  }
+  const working = resolveWorkingPromptConfigFromPresets(settingsDir, presets);
+  return { ...working, pinned: false, missingPin: false };
 }
 
 /** Back-compatible wrapper over `resolveEffectivePromptConfig` preserving the

@@ -3,6 +3,7 @@ export * from "./stores/shared";
 export * from "./stores/presets";
 export {
   resolveEffectivePromptConfig,
+  resolvePlaythroughPromptConfig,
   resolvePresetForGeneration,
 } from "./promptConfigStore";
 export * from "./stores/personas";

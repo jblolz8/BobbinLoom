@@ -4,7 +4,15 @@ import type {
   Playthrough,
   PromptEntryRole,
 } from "../../../../../schemas";
-import { listLorebooks, updatePlaythroughContext } from "../../../../api";
+import {
+  getPromptConfig,
+  listLorebooks,
+  listPresets,
+  listProviderConnections,
+  updatePlaythroughContext,
+  type PresetSummary,
+  type ProviderRegistry,
+} from "../../../../api";
 import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   Badge,
@@ -39,6 +47,11 @@ export type JournalStoryContextCardProps = {
     initialCastIds: string[] | undefined,
     originalName: string,
   ) => void;
+  /** Optional shared registry from JournalTab; when omitted (standalone renders),
+   *  this card fetches `listProviderConnections()` itself. */
+  providerRegistry?: ProviderRegistry | null;
+  providersLoaded?: boolean;
+  providersLoadFailed?: boolean;
 };
 
 export function JournalStoryContextCard({
@@ -46,11 +59,43 @@ export function JournalStoryContextCard({
   actionLoading,
   onPlaythroughChange,
   onStartNewWithSameScenario,
+  providerRegistry: sharedProviderRegistry,
+  providersLoaded: sharedProvidersLoaded,
+  providersLoadFailed: sharedProvidersLoadFailed,
 }: JournalStoryContextCardProps) {
   const lorebooksRevision = usePreferencesStore((s) => s.lorebooksRevision);
+  const providersRevision = usePreferencesStore((s) => s.providersRevision);
+  const presetsRevision = usePreferencesStore((s) => s.presetsRevision);
   const [lorebookSummaries, setLorebookSummaries] = useState<LorebookSummary[]>(
     [],
   );
+
+  // Story Model & Preset override state
+  const [localProviderRegistry, setLocalProviderRegistry] =
+    useState<ProviderRegistry | null>(null);
+  const [localProvidersLoaded, setLocalProvidersLoaded] = useState(false);
+  const [localProvidersLoadFailed, setLocalProvidersLoadFailed] =
+    useState(false);
+  const [presets, setPresets] = useState<PresetSummary[]>([]);
+  const [activeGlobalPresetId, setActiveGlobalPresetId] =
+    useState<string>("default");
+  const [presetsLoaded, setPresetsLoaded] = useState(false);
+  const [presetsLoadFailed, setPresetsLoadFailed] = useState(false);
+  const [savingOverrides, setSavingOverrides] = useState(false);
+  const [overridesError, setOverridesError] = useState<string | null>(null);
+
+  const providerRegistry =
+    sharedProviderRegistry !== undefined
+      ? sharedProviderRegistry
+      : localProviderRegistry;
+  const providersLoaded =
+    sharedProviderRegistry !== undefined
+      ? Boolean(sharedProvidersLoaded)
+      : localProvidersLoaded;
+  const providersLoadFailed =
+    sharedProviderRegistry !== undefined
+      ? Boolean(sharedProvidersLoadFailed)
+      : localProvidersLoadFailed;
 
   // Setting & Scenario inline edit state
   const [editingScenario, setEditingScenario] = useState(false);
@@ -100,6 +145,64 @@ export function JournalStoryContextCard({
     };
   }, [playthrough.id, lorebooksRevision]);
 
+  useEffect(() => {
+    if (sharedProviderRegistry !== undefined) return;
+    let cancelled = false;
+    listProviderConnections()
+      .then((reg) => {
+        if (!cancelled) {
+          setLocalProviderRegistry(reg);
+          setLocalProvidersLoaded(true);
+          setLocalProvidersLoadFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalProviderRegistry(null);
+          setLocalProvidersLoaded(false);
+          setLocalProvidersLoadFailed(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [playthrough.id, providersRevision, sharedProviderRegistry]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      listPresets().catch(() => null),
+      getPromptConfig().catch(() => null),
+    ]).then(([presetList, promptCfg]) => {
+      if (cancelled) return;
+      if (presetList !== null) {
+        setPresets(presetList);
+        setPresetsLoaded(true);
+        setPresetsLoadFailed(false);
+      } else {
+        setPresetsLoaded(false);
+        setPresetsLoadFailed(true);
+      }
+      if (promptCfg?.activePresetId) {
+        setActiveGlobalPresetId(promptCfg.activePresetId);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [playthrough.id, presetsRevision]);
+
+  // Surface a non-destructive notice if loading providers/presets fails transiently
+  // (never mark pins as deleted when the list itself could not be fetched).
+  const overridesLoadNotice =
+    providersLoadFailed && presetsLoadFailed
+      ? "Could not load saved providers or presets — pin status could not be verified."
+      : providersLoadFailed
+        ? "Could not load saved text providers — provider pin status could not be verified."
+        : presetsLoadFailed
+          ? "Could not load saved prompt presets — preset pin status could not be verified."
+          : null;
+
   // Reset inline edit states whenever switching playthroughs.
   useEffect(() => {
     setEditingScenario(false);
@@ -115,7 +218,108 @@ export function JournalStoryContextCard({
     setNoteDepth(String(playthrough.authorNote?.depth ?? 4));
     setNoteRole(playthrough.authorNote?.role ?? "system");
     setAuthorNoteError(null);
+    setOverridesError(null);
   }, [playthrough.id]);
+
+  const textConnections = useMemo(
+    () =>
+      (providerRegistry?.connections ?? []).filter((c) => c.kind === "text"),
+    [providerRegistry],
+  );
+
+  const activeGlobalTextConnection = useMemo(() => {
+    if (!providerRegistry) return null;
+    return (
+      textConnections.find(
+        (c) => c.id === providerRegistry.activeTextProviderId,
+      ) ??
+      textConnections[0] ??
+      null
+    );
+  }, [providerRegistry, textConnections]);
+
+  const pinnedTextProviderId = playthrough.textProviderId?.trim() || null;
+  const isMissingTextProvider =
+    providersLoaded &&
+    Boolean(pinnedTextProviderId) &&
+    !textConnections.some((c) => c.id === pinnedTextProviderId);
+
+  const textProviderOptions = useMemo<SimpleSelectOption[]>(() => {
+    const activeLabel = activeGlobalTextConnection?.label ?? "None";
+    const opts: SimpleSelectOption[] = [
+      {
+        value: "",
+        label: `Follow Global (${activeLabel})`,
+        description: activeGlobalTextConnection?.model,
+      },
+      ...textConnections.map((conn) => ({
+        value: conn.id,
+        label: conn.label,
+        description: conn.model,
+      })),
+    ];
+    if (isMissingTextProvider && pinnedTextProviderId) {
+      opts.push({
+        value: pinnedTextProviderId,
+        label: "Deleted provider (using global)",
+        disabled: true,
+      });
+    }
+    return opts;
+  }, [
+    activeGlobalTextConnection,
+    textConnections,
+    isMissingTextProvider,
+    pinnedTextProviderId,
+  ]);
+
+  const activeGlobalPresetName = useMemo(() => {
+    const match = presets.find((p) => p.id === activeGlobalPresetId);
+    return match?.name ?? "Default";
+  }, [presets, activeGlobalPresetId]);
+
+  const pinnedPresetId = playthrough.presetId?.trim() || null;
+  const isMissingPreset =
+    presetsLoaded &&
+    Boolean(pinnedPresetId) &&
+    !presets.some((p) => p.id === pinnedPresetId);
+
+  const presetOptions = useMemo<SimpleSelectOption[]>(() => {
+    const opts: SimpleSelectOption[] = [
+      {
+        value: "",
+        label: `Follow Global (Working Config — ${activeGlobalPresetName})`,
+      },
+      ...presets.map((preset) => ({
+        value: preset.id,
+        label: preset.name,
+      })),
+    ];
+    if (isMissingPreset && pinnedPresetId) {
+      opts.push({
+        value: pinnedPresetId,
+        label: "Deleted preset (using global)",
+        disabled: true,
+      });
+    }
+    return opts;
+  }, [activeGlobalPresetName, presets, isMissingPreset, pinnedPresetId]);
+
+  async function handleUpdateOverride(patch: {
+    textProviderId?: string | null;
+    presetId?: string | null;
+  }) {
+    setSavingOverrides(true);
+    setOverridesError(null);
+    try {
+      const updated = await updatePlaythroughContext(playthrough.id, patch);
+      onPlaythroughChange(updated);
+    } catch (e) {
+      setOverridesError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingOverrides(false);
+    }
+  }
 
   const attachedLorebooks = useMemo(
     () =>
@@ -356,6 +560,150 @@ export function JournalStoryContextCard({
             live prompt
           </StatusMessage>
         )}
+      </Card>
+
+      {/* Story Model & Preset (Per-playthrough text provider & prompt preset overrides) */}
+      <Card
+        as="section"
+        variant="elevated"
+        padding="md"
+        layout="column"
+        fullWidth
+      >
+        <Stack
+          direction="row"
+          align="center"
+          justify="between"
+          gap="xs"
+          fullWidth
+        >
+          <Stack direction="row" align="center" gap="xs">
+            <Icon name="SlidersHorizontal" size={15} />
+            <Text
+              as="h3"
+              variant="label"
+              size="xs"
+              weight="semibold"
+              tone="secondary"
+              uppercase
+            >
+              Story Model &amp; Preset
+            </Text>
+          </Stack>
+          {pinnedTextProviderId || pinnedPresetId ? (
+            <Badge
+              variant={
+                isMissingTextProvider || isMissingPreset ? "warning" : "accent"
+              }
+              size="xs"
+              pill
+            >
+              {isMissingTextProvider || isMissingPreset
+                ? "Deleted Pin"
+                : "Pinned"}
+            </Badge>
+          ) : null}
+        </Stack>
+
+        {overridesError ? (
+          <StatusMessage
+            variant="banner"
+            tone="err"
+            onDismiss={() => setOverridesError(null)}
+          >
+            {overridesError}
+          </StatusMessage>
+        ) : overridesLoadNotice ? (
+          <StatusMessage variant="banner" tone="warn">
+            {overridesLoadNotice}
+          </StatusMessage>
+        ) : null}
+
+        <Stack direction="column" align="stretch" gap="sm" fullWidth>
+          <Stack direction="column" align="stretch" gap="2xs" fullWidth>
+            <SimpleSelect
+              size="sm"
+              variant="filled"
+              fullWidth
+              label="Text Provider"
+              aria-label="Story Text Provider"
+              value={pinnedTextProviderId ?? ""}
+              options={textProviderOptions}
+              disabled={savingOverrides || actionLoading}
+              onChange={(val) =>
+                void handleUpdateOverride({
+                  textProviderId: val || null,
+                })
+              }
+            />
+            {isMissingTextProvider && (
+              <Stack
+                direction="row"
+                align="center"
+                justify="between"
+                gap="xs"
+                wrap
+                fullWidth
+              >
+                <Badge variant="warning" size="xs" leftIcon="AlertTriangle">
+                  Pinned provider deleted — using global
+                </Badge>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Reset text provider to global"
+                  disabled={savingOverrides || actionLoading}
+                  onClick={() =>
+                    void handleUpdateOverride({ textProviderId: null })
+                  }
+                >
+                  Reset to Global
+                </Button>
+              </Stack>
+            )}
+          </Stack>
+
+          <Stack direction="column" align="stretch" gap="2xs" fullWidth>
+            <SimpleSelect
+              size="sm"
+              variant="filled"
+              fullWidth
+              label="Prompt Preset"
+              aria-label="Story Prompt Preset"
+              value={pinnedPresetId ?? ""}
+              options={presetOptions}
+              disabled={savingOverrides || actionLoading}
+              onChange={(val) =>
+                void handleUpdateOverride({
+                  presetId: val || null,
+                })
+              }
+            />
+            {isMissingPreset && (
+              <Stack
+                direction="row"
+                align="center"
+                justify="between"
+                gap="xs"
+                wrap
+                fullWidth
+              >
+                <Badge variant="warning" size="xs" leftIcon="AlertTriangle">
+                  Pinned preset deleted — using global
+                </Badge>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Reset prompt preset to global"
+                  disabled={savingOverrides || actionLoading}
+                  onClick={() => void handleUpdateOverride({ presetId: null })}
+                >
+                  Reset to Global
+                </Button>
+              </Stack>
+            )}
+          </Stack>
+        </Stack>
       </Card>
 
       {/* Author's Note (Per-playthrough depth-injected steering note) */}

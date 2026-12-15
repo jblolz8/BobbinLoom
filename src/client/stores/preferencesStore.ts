@@ -9,6 +9,7 @@ import {
   CHAT_PREFERENCE_DEFAULTS,
   getTagTaxonomy,
   getViewPreferences,
+  onPresetsUpdated,
   onTagTaxonomyUpdated,
   onThemeApplied,
   onViewPreferencesUpdated,
@@ -45,6 +46,7 @@ export interface PreferencesState {
   lastStoragePatch: NonNullable<ViewPreferences["storage"]> | null;
   storagePrefsRevision: number;
   providersRevision: number;
+  presetsRevision: number;
   lorebooksRevision: number;
   charactersRevision: number;
   themeRevision: number;
@@ -58,6 +60,7 @@ export interface PreferencesState {
   setTagTaxonomy: (config: TagTaxonomyConfig) => void;
   applyViewPreferencesPatch: (patch: ViewPreferences) => void;
   bumpProvidersRevision: () => void;
+  bumpPresetsRevision: () => void;
   bumpLorebooksRevision: () => void;
   bumpCharactersRevision: () => void;
   bumpThemeRevision: () => void;
@@ -85,6 +88,7 @@ export function createPreferencesStore(
     lastStoragePatch: null,
     storagePrefsRevision: 0,
     providersRevision: 0,
+    presetsRevision: 0,
     lorebooksRevision: 0,
     charactersRevision: 0,
     themeRevision: 0,
@@ -253,6 +257,10 @@ export function createPreferencesStore(
       set((prev) => ({ providersRevision: prev.providersRevision + 1 }));
     },
 
+    bumpPresetsRevision() {
+      set((prev) => ({ presetsRevision: prev.presetsRevision + 1 }));
+    },
+
     bumpLorebooksRevision() {
       set((prev) => ({ lorebooksRevision: prev.lorebooksRevision + 1 }));
     },
@@ -287,6 +295,7 @@ export function createPreferencesStore(
         lastStoragePatch: null,
         storagePrefsRevision: 0,
         providersRevision: 0,
+        presetsRevision: 0,
         lorebooksRevision: 0,
         charactersRevision: 0,
         themeRevision: 0,
@@ -310,6 +319,9 @@ onThemeApplied(() => {
 });
 onProvidersUpdated(() => {
   preferencesStore.getState().bumpProvidersRevision();
+});
+onPresetsUpdated(() => {
+  preferencesStore.getState().bumpPresetsRevision();
 });
 onLorebooksUpdated(() => {
   preferencesStore.getState().bumpLorebooksRevision();

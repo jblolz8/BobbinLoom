@@ -26,13 +26,14 @@ import { hasNonActiveSwipeImages } from "../../engine/engine";
 import { sweepOrphansInDataDir } from "../imageStore";
 import type { RevertAnchor } from "../../engine/chapterRevert";
 import type { Playthrough } from "../../schemas";
-import { loadPromptConfig } from "../promptConfigStore";
+import { resolvePlaythroughPromptConfig } from "../promptConfigStore";
 import {
   NonRetryableHttpError,
   TimeoutError,
 } from "../provider/openaiClient";
 import { impersonatePlayerTurn } from "../provider/impersonate";
 import type { TurnStreamEvent } from "../provider";
+import { resolveConnectionConfig } from "../providerConfig";
 import type { ProviderManager } from "../providerManager";
 import {
   abortOnClientDisconnect,
@@ -216,6 +217,35 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     ? (id: string) => getLorebook(id, lorebooksDir)
     : undefined;
 
+  function resolveTurnProviders(playthrough: Playthrough) {
+    const provider =
+      typeof providerManager.getPlaythroughProvider === "function"
+        ? providerManager.getPlaythroughProvider(playthrough.textProviderId)
+        : providerManager.getProvider(playthrough.textProviderId ?? undefined);
+    const contextWindow =
+      typeof providerManager.getPlaythroughContextWindow === "function"
+        ? providerManager.getPlaythroughContextWindow(
+            playthrough.textProviderId,
+          )
+        : providerManager.getContextWindow(
+            playthrough.textProviderId ?? undefined,
+          );
+    const characterProvider =
+      typeof providerManager.resolvePlaythroughTaskProvider === "function"
+        ? providerManager.resolvePlaythroughTaskProvider(
+            "character",
+            playthrough.textProviderId,
+          )
+        : providerManager.getProvider(
+            providerManager.characterTextProviderId() ?? undefined,
+          );
+    const promptConfig = resolvePlaythroughPromptConfig(
+      settingsDir,
+      playthrough.presetId,
+    ).promptConfig;
+    return { provider, contextWindow, characterProvider, promptConfig };
+  }
+
   app.post("/api/turn", async (request, reply) => {
     const body = parseRouteBody(
       TurnBody,
@@ -232,6 +262,8 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
 
+    const { provider, contextWindow, characterProvider, promptConfig } =
+      resolveTurnProviders(playthrough);
     const controller = abortOnClientDisconnect(reply);
     const oocDirective = body.oocDirective?.trim() || undefined;
 
@@ -240,21 +272,19 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       result = await executeTurn(
         playthrough,
         body.input,
-        providerManager.getProvider(),
+        provider,
         body.suggestedChoicesEnabled,
-        providerManager.getContextWindow(),
+        contextWindow,
         {
           signal: controller.signal,
           hideUserMessage: body.hideUserMessage,
           ...(oocDirective ? { oocDirective } : {}),
-          characterProvider: providerManager.getProvider(
-            providerManager.characterTextProviderId() ?? undefined,
-          ),
+          characterProvider,
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: providerManager.getEmbeddingProvider(),
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
         },
-        loadPromptConfig(settingsDir).promptConfig,
+        promptConfig,
       );
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -295,14 +325,10 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       return reply.code(404).send({ error: "Playthrough not found" });
     }
 
-    const provider = providerManager.getProvider();
-    const contextWindow = providerManager.getContextWindow();
-    const characterProvider = providerManager.getProvider(
-      providerManager.characterTextProviderId() ?? undefined,
-    );
+    const { provider, contextWindow, characterProvider, promptConfig } =
+      resolveTurnProviders(playthrough);
     const embeddingProvider = providerManager.getEmbeddingProvider();
     const globalRegexScripts = loadAppSettings(settingsDir).globalRegexScripts;
-    const promptConfig = loadPromptConfig(settingsDir).promptConfig;
 
     const controller = abortOnClientDisconnect(reply);
     const oocDirective = body.oocDirective?.trim() || undefined;
@@ -359,25 +385,40 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       "retry request",
     );
     if (!body) return;
+    const playthrough = await getPlaythroughRecordAsync(dataDir, params.id);
+    if (!playthrough) {
+      return reply.code(404).send({ error: "Playthrough not found" });
+    }
+    const validated = validateRetryTarget(playthrough, body.messageId);
+    if (!validated.ok) {
+      return reply.code(validated.status).send({ error: validated.error });
+    }
+
+    const { provider, contextWindow, characterProvider, promptConfig } =
+      resolveTurnProviders(playthrough);
     const controller = abortOnClientDisconnect(reply);
 
     const result = await retryAssistantTurn(
       dataDir,
       params.id,
       body.messageId,
-      providerManager.getProvider(),
+      provider,
       body.suggestedChoicesEnabled,
-      providerManager.getContextWindow(),
+      contextWindow,
       controller.signal,
-      loadPromptConfig(settingsDir).promptConfig,
+      promptConfig,
       imagesDir,
-      providerManager.getProvider(
-        providerManager.characterTextProviderId() ?? undefined,
-      ),
+      characterProvider,
       loadAppSettings(settingsDir).globalRegexScripts,
       providerManager.getEmbeddingProvider(),
       getLorebookLookup,
-      { mode: body.mode ?? "replace" },
+      {
+        mode: body.mode ?? "replace",
+        preloaded: {
+          playthrough,
+          validated: validated.target,
+        },
+      },
     );
 
     if (controller.signal.aborted) return;
@@ -411,14 +452,10 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     const resolvedMode =
       body.mode ?? (validated.target.isHead ? "swipe" : "replace");
 
-    const provider = providerManager.getProvider();
-    const contextWindow = providerManager.getContextWindow();
-    const characterProvider = providerManager.getProvider(
-      providerManager.characterTextProviderId() ?? undefined,
-    );
+    const { provider, contextWindow, characterProvider, promptConfig } =
+      resolveTurnProviders(playthrough);
     const embeddingProvider = providerManager.getEmbeddingProvider();
     const globalRegexScripts = loadAppSettings(settingsDir).globalRegexScripts;
-    const promptConfig = loadPromptConfig(settingsDir).promptConfig;
 
     const controller = abortOnClientDisconnect(reply);
     await runSseTurnStream(reply, controller, async (onStreamEvent, sendEvent) => {
@@ -522,10 +559,30 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     }
 
     const controller = abortOnClientDisconnect(reply);
+    const validPinnedProviderId =
+      typeof providerManager.resolvePlaythroughTextProviderId === "function"
+        ? providerManager.resolvePlaythroughTextProviderId(
+            playthrough.textProviderId,
+          )
+        : undefined;
     const resolvedConfig =
-      typeof providerManager.resolveTaskProviderConfig === "function"
-        ? providerManager.resolveTaskProviderConfig("generation")
-        : null;
+      validPinnedProviderId &&
+      typeof providerManager.getPlaythroughProviderConfig === "function"
+        ? providerManager.getPlaythroughProviderConfig(validPinnedProviderId)
+        : typeof providerManager.resolveTaskProviderConfig === "function"
+          ? providerManager.resolveTaskProviderConfig("generation")
+          : typeof providerManager.getPlaythroughProviderConfig === "function"
+            ? providerManager.getPlaythroughProviderConfig(
+                playthrough.textProviderId,
+              )
+            : typeof providerManager.textConnection === "function"
+              ? (() => {
+                  const conn = providerManager.textConnection(
+                    playthrough.textProviderId ?? undefined,
+                  );
+                  return conn ? resolveConnectionConfig(conn) : null;
+                })()
+              : null;
     const fetchImpl =
       typeof providerManager.getFetchImpl === "function"
         ? providerManager.getFetchImpl()

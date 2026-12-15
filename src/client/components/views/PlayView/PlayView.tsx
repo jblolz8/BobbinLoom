@@ -1,12 +1,20 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ChatMessage, RegexScript } from "../../../../schemas";
 import {
   buildImageUrl,
   getAppearanceSettings,
   getGlobalRegexScripts,
-  getPromptConfig,
   listProviderConnections,
   resolveActiveImageConnection,
+  resolveEffectivePlaythroughPromptConfig,
 } from "../../../api";
 import { resolveContinueTurn } from "../../../engine/playthroughSession";
 import { usePlaythroughStore } from "../../../stores/playthroughStore";
@@ -174,6 +182,7 @@ export function PlayView({
   // ── Preferences store (atomic selectors) ──
   const chatPrefs = usePreferencesStore((s) => s.chat);
   const providersRevision = usePreferencesStore((s) => s.providersRevision);
+  const presetsRevision = usePreferencesStore((s) => s.presetsRevision);
   const settingsSavedRevision = usePreferencesStore(
     (s) => s.settingsSavedRevision,
   );
@@ -228,20 +237,7 @@ export function PlayView({
     [],
   );
 
-  const refreshImageCharacterLimit = useCallback(() => {
-    void Promise.all([
-      getPromptConfig().catch(() => null),
-      getGlobalRegexScripts().catch(() => ({ scripts: [] as RegexScript[] })),
-    ]).then(([promptState, globalRes]) => {
-      setImageCharacterLimit(
-        promptState?.promptConfig.imageGeneration?.promptCharacterLimit,
-      );
-      setDisplayRegexScripts([
-        ...globalRes.scripts,
-        ...(promptState?.promptConfig.regexScripts ?? []),
-      ]);
-    });
-  }, []);
+  const pinnedPresetId = playthrough?.presetId?.trim() || null;
 
   // Hydrate PlayView-scoped server metadata on mount and whenever providers or Settings change.
   useEffect(() => {
@@ -251,17 +247,63 @@ export function PlayView({
 
   useEffect(() => {
     if (settingsSavedRevision < 0) return;
-    refreshImageCharacterLimit();
     refreshPaneSwipe();
-  }, [refreshImageCharacterLimit, refreshPaneSwipe, settingsSavedRevision]);
+  }, [refreshPaneSwipe, settingsSavedRevision]);
+
+  // Resolve effective Display-Only regex scripts & image character limit:
+  // pinned preset wins when present on disk; unpinned or deleted pins fall back
+  // cleanly to the live global Working Prompt Config (ADR-0003).
+  useEffect(() => {
+    if (settingsSavedRevision < 0 || presetsRevision < 0) return;
+    let cancelled = false;
+    void Promise.all([
+      resolveEffectivePlaythroughPromptConfig(pinnedPresetId),
+      getGlobalRegexScripts().catch(() => ({ scripts: [] as RegexScript[] })),
+    ]).then(([effectiveConfig, globalRes]) => {
+      if (cancelled) return;
+      setImageCharacterLimit(
+        effectiveConfig?.imageGeneration?.promptCharacterLimit,
+      );
+      setDisplayRegexScripts([
+        ...globalRes.scripts,
+        ...(effectiveConfig?.regexScripts ?? []),
+      ]);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pinnedPresetId, presetsRevision, settingsSavedRevision]);
 
   const activePlaythroughId = playthrough?.id ?? null;
   const attachedLorebookCount = playthrough?.lorebookIds?.length ?? 0;
+  const lastMeterRevisionsRef = useRef<{
+    playthroughId: string | null;
+    settingsSavedRevision: number;
+    providersRevision: number;
+    presetsRevision: number;
+  }>({
+    playthroughId: activePlaythroughId,
+    settingsSavedRevision,
+    providersRevision,
+    presetsRevision,
+  });
+
   useEffect(() => {
-    if (
-      !activePlaythroughId ||
-      (settingsSavedRevision === 0 && providersRevision === 0)
-    ) {
+    const prev = lastMeterRevisionsRef.current;
+    lastMeterRevisionsRef.current = {
+      playthroughId: activePlaythroughId,
+      settingsSavedRevision,
+      providersRevision,
+      presetsRevision,
+    };
+    if (!activePlaythroughId || prev.playthroughId !== activePlaythroughId) {
+      return;
+    }
+    const revisionChanged =
+      prev.settingsSavedRevision !== settingsSavedRevision ||
+      prev.providersRevision !== providersRevision ||
+      prev.presetsRevision !== presetsRevision;
+    if (!revisionChanged) {
       return;
     }
     // Prompt presets, regex scripts, or active text connection contextWindow may have changed
@@ -271,6 +313,7 @@ export function PlayView({
     activePlaythroughId,
     settingsSavedRevision,
     providersRevision,
+    presetsRevision,
     refreshContextUsage,
   ]);
 

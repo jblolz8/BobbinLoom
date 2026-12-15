@@ -392,6 +392,22 @@ export function mergeConcurrentPlaythroughEdits(
     }
   }
 
+  if ((onDisk.textProviderId ?? null) !== (baseline.textProviderId ?? null)) {
+    if (onDisk.textProviderId !== undefined) {
+      nextState.textProviderId = onDisk.textProviderId;
+    } else {
+      delete nextState.textProviderId;
+    }
+  }
+
+  if ((onDisk.presetId ?? null) !== (baseline.presetId ?? null)) {
+    if (onDisk.presetId !== undefined) {
+      nextState.presetId = onDisk.presetId;
+    } else {
+      delete nextState.presetId;
+    }
+  }
+
   if (
     JSON.stringify(onDisk.lorebookIds ?? []) !==
     JSON.stringify(baseline.lorebookIds ?? [])

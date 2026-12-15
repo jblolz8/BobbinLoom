@@ -28,6 +28,35 @@ import {
 } from "./playthroughTypes";
 
 /**
+ * Detects whether any mid-turn Journal Context or override field
+ * (`textProviderId`, `presetId`, `scenarioDescription`, `authorNote`, `lorebookIds`)
+ * changed between turn start and the committed server state (e.g. merged by
+ * `mergeConcurrentPlaythroughEdits`), meaning `response.tokenUsage` reflects
+ * pre-edit settings and `ContextMeter` must refresh.
+ */
+function didConcurrentJournalContextChange(
+  before: Playthrough,
+  after: Playthrough,
+): boolean {
+  if ((before.textProviderId ?? null) !== (after.textProviderId ?? null)) {
+    return true;
+  }
+  if ((before.presetId ?? null) !== (after.presetId ?? null)) {
+    return true;
+  }
+  if ((before.scenarioDescription ?? "") !== (after.scenarioDescription ?? "")) {
+    return true;
+  }
+  if (!isStructurallyEqual(before.authorNote ?? null, after.authorNote ?? null)) {
+    return true;
+  }
+  if (!isStructurallyEqual(before.lorebookIds ?? [], after.lorebookIds ?? [])) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Reuses existing `ChatMessage` object references from `prev` whenever an entry
  * in freshly deserialized `next.messages` has the same ID and identical fields,
  * keeping `React.memo` intact on historical `ChatMessageCard`s across swipe
@@ -155,6 +184,7 @@ export function createPlaythroughTurnActions(
       : (continueTurn?.instruction ?? "");
     const trimmedOoc = oocDirective.trim();
     const targetPlaythroughId = playthrough.id;
+    const turnStartPlaythrough = playthrough;
     const choicesEnabled = deps.getChatPreferences().choicesEnabled;
     const ticket = beginSlotRequest(runtime.session, "turn");
 
@@ -205,6 +235,11 @@ export function createPlaythroughTurnActions(
         oocDirective: "",
       });
       if (!isContinue) void persistDraft(deps, targetPlaythroughId, "");
+      if (
+        didConcurrentJournalContextChange(turnStartPlaythrough, response.state)
+      ) {
+        void get().refreshContextUsage(targetPlaythroughId);
+      }
       void get().maybeAutoGenerateImage(
         response.state.messages[response.state.messages.length - 1],
         targetPlaythroughId,
@@ -372,6 +407,7 @@ export function createPlaythroughTurnActions(
     const { playthrough, loading, actionLoading, impersonating } = get();
     if (!playthrough || loading || actionLoading || impersonating || isStoreImageBusy()) return;
     const targetPlaythroughId = playthrough.id;
+    const turnStartPlaythrough = playthrough;
     const choicesEnabled = deps.getChatPreferences().choicesEnabled;
     const beforeSwipeCount =
       playthrough.headSwipeState?.messageId === target.id
@@ -421,6 +457,11 @@ export function createPlaythroughTurnActions(
         editingMessageId: null,
         editDraft: "",
       });
+      if (
+        didConcurrentJournalContextChange(turnStartPlaythrough, response.state)
+      ) {
+        void get().refreshContextUsage(targetPlaythroughId);
+      }
       void get().maybeAutoGenerateImage(
         response.state.messages[response.state.messages.length - 1],
         targetPlaythroughId,

@@ -82,6 +82,8 @@ export type PlaythroughCreateDirOptions = {
 
 export type PlaythroughCreateOptions = PlaythroughCreateDirOptions & {
   cardGreeting?: CardGreetingOption;
+  textProviderId?: string | null;
+  presetId?: string | null;
 };
 
 export function createBlankPlaythroughRecord(
@@ -104,6 +106,12 @@ export function createBlankPlaythroughRecord(
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds.length > 0) playthrough.initialCastIds = castIds;
+  if (options?.textProviderId) {
+    playthrough.textProviderId = options.textProviderId;
+  }
+  if (options?.presetId) {
+    playthrough.presetId = options.presetId;
+  }
   if (options?.cardGreeting) {
     const applied = applyCardGreetingToPlaythrough(
       playthrough,
@@ -137,6 +145,12 @@ export function createPlaythroughRecord(
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds && castIds.length > 0) playthrough.initialCastIds = castIds;
+  if (options?.textProviderId) {
+    playthrough.textProviderId = options.textProviderId;
+  }
+  if (options?.presetId) {
+    playthrough.presetId = options.presetId;
+  }
   if (options?.cardGreeting) {
     const applied = applyCardGreetingToPlaythrough(
       playthrough,

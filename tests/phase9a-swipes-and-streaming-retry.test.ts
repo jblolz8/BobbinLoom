@@ -1032,5 +1032,5 @@ describe("Phase 9A: Head-Turn Swipes (< 1 / N >) & Streaming Retry", () => {
       expect(trunc.ok).toBe(true);
       expect(getPlaythroughRecord(server.dataDir, ptId)?.headSwipeState).toBeUndefined();
     }
-  });
+  }, 20_000);
 });

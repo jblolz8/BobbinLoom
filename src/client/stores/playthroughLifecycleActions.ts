@@ -26,6 +26,8 @@ import {
  * before traversing larger arrays (`memoryEvents`, `messages`).
  */
 const PROMPT_CONTEXT_KEYS = [
+  "textProviderId",
+  "presetId",
   "scenarioDescription",
   "authorNote",
   "lorebookIds",
@@ -104,6 +106,12 @@ export function didPromptContextChange(
     const prevVal = prev[key];
     const nextVal = next[key];
     if (prevVal === nextVal) continue;
+    if (
+      (key === "textProviderId" || key === "presetId") &&
+      (prevVal ?? null) === (nextVal ?? null)
+    ) {
+      continue;
+    }
     const ignored =
       key === "memoryEvents" || key === "memoryLayers"
         ? IGNORED_MEMORY_KEYS

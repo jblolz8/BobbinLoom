@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Playthrough } from "../../../../../schemas";
 import {
   buildImageUrl,
@@ -6,11 +6,14 @@ import {
   deleteCharacterPortrait,
   deleteGalleryImage,
   getCharacterAvatarUrl,
+  listProviderConnections,
   setOrUploadCharacterPortrait,
   setPlaythroughCover,
   uploadGalleryImage,
+  type ProviderRegistry,
   type TokenUsage,
 } from "../../../../api";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   AvatarBadge,
   Badge,
@@ -76,6 +79,36 @@ export function JournalTab({
     null,
   );
   const [coverError, setCoverError] = useState<string | null>(null);
+
+  // Shared provider registry for both Story Model & Preset and Event Log embeddings
+  // so JournalTab issues a single /api/settings/providers request per playthrough/revision.
+  const providersRevision = usePreferencesStore((s) => s.providersRevision);
+  const [providerRegistry, setProviderRegistry] =
+    useState<ProviderRegistry | null>(null);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
+  const [providersLoadFailed, setProvidersLoadFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    listProviderConnections()
+      .then((reg) => {
+        if (active) {
+          setProviderRegistry(reg);
+          setProvidersLoaded(true);
+          setProvidersLoadFailed(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setProviderRegistry(null);
+          setProvidersLoaded(false);
+          setProvidersLoadFailed(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [playthrough.id, providersRevision]);
 
   // Newest first, hidden messages skipped, one entry per file — see buildCoverMedia.
   const media = useMemo(() => buildCoverMedia(playthrough), [playthrough]);
@@ -203,12 +236,15 @@ export function JournalTab({
         }
       />
 
-      {/* Live Story Context: Setting & Scenario, Author's Note, Lorebooks */}
+      {/* Live Story Context: Setting & Scenario, Story Model & Preset, Author's Note, Lorebooks */}
       <JournalStoryContextCard
         playthrough={playthrough}
         actionLoading={actionLoading}
         onPlaythroughChange={onPlaythroughChange}
         onStartNewWithSameScenario={onStartNewWithSameScenario}
+        providerRegistry={providerRegistry}
+        providersLoaded={providersLoaded}
+        providersLoadFailed={providersLoadFailed}
       />
 
       {/* Chapters & Earlier Story */}
@@ -512,6 +548,7 @@ export function JournalTab({
         playthrough={playthrough}
         actionLoading={actionLoading}
         onPlaythroughChange={onPlaythroughChange}
+        providerRegistry={providerRegistry}
       />
     </Stack>
   );

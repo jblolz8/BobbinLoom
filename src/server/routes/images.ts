@@ -39,7 +39,7 @@ import {
   getPlaythroughRecordAsync,
   mutatePlaythroughAsync,
 } from "../store";
-import { loadPromptConfig } from "../promptConfigStore";
+import { resolvePlaythroughPromptConfig } from "../promptConfigStore";
 import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
@@ -167,14 +167,18 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             "No image provider configured — add one in Settings → Provider → Images.",
         });
 
-      const promptConfig = manager.resolveImagePromptConfig(imageConn);
+      const promptConfig = manager.resolveImagePromptConfig(
+        imageConn,
+        playthrough.textProviderId,
+      );
       if (!promptConfig)
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
         });
 
       const settings = resolveImageSettings(
-        loadPromptConfig(settingsDir).promptConfig.imageGeneration,
+        resolvePlaythroughPromptConfig(settingsDir, playthrough.presetId)
+          .promptConfig.imageGeneration,
       );
       const controller = abortOnClientDisconnect(reply);
       const promptContext = buildImagePromptInput(
@@ -728,14 +732,18 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       const hasBothOverrides =
         typeof body.promptOverride === "string" &&
         typeof body.negativeOverride === "string";
-      const promptConfig = manager.resolveImagePromptConfig(imageConn);
+      const promptConfig = manager.resolveImagePromptConfig(
+        imageConn,
+        playthrough.textProviderId,
+      );
       if (!rawCheck.hasRaw && !hasBothOverrides && !promptConfig)
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
         });
 
       const settings = resolveImageSettings(
-        loadPromptConfig(settingsDir).promptConfig.imageGeneration,
+        resolvePlaythroughPromptConfig(settingsDir, playthrough.presetId)
+          .promptConfig.imageGeneration,
       );
       const originSwipeIndex =
         playthrough.headSwipeState?.messageId === params.messageId
@@ -940,7 +948,10 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         });
       }
 
-      const promptConfig = manager.resolveImagePromptConfig(imageConn);
+      const promptConfig = manager.resolveImagePromptConfig(
+        imageConn,
+        playthrough.textProviderId,
+      );
       if (!promptConfig) {
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
@@ -948,7 +959,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       }
 
       const settings = resolveImageSettings(
-        loadPromptConfig(settingsDir).promptConfig.imageGeneration,
+        resolvePlaythroughPromptConfig(settingsDir, playthrough.presetId)
+          .promptConfig.imageGeneration,
       );
       const controller = abortOnClientDisconnect(reply);
       const promptContext = buildCharacterPortraitPromptContext(
@@ -1036,7 +1048,10 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       const hasBothOverrides =
         typeof body.promptOverride === "string" &&
         typeof body.negativeOverride === "string";
-      const promptConfig = manager.resolveImagePromptConfig(imageConn);
+      const promptConfig = manager.resolveImagePromptConfig(
+        imageConn,
+        playthrough.textProviderId,
+      );
       if (!rawCheck.hasRaw && !hasBothOverrides && !promptConfig) {
         return reply.code(400).send({
           error: "No text provider available to write the image prompt.",
@@ -1044,7 +1059,8 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       }
 
       const settings = resolveImageSettings(
-        loadPromptConfig(settingsDir).promptConfig.imageGeneration,
+        resolvePlaythroughPromptConfig(settingsDir, playthrough.presetId)
+          .promptConfig.imageGeneration,
       );
       const controller = abortOnClientDisconnect(reply);
       const rendered = await executeImagePromptAndRender({

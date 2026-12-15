@@ -326,6 +326,14 @@ export const PlaythroughSchema = z.object({
    *  Deliberately outside `TurnSnapshotSchema` so Retry/Revert never rewinds
    *  player-authored steering notes. Optional with no `.default()`. */
   authorNote: AuthorNoteSchema.optional(),
+  /** Optional per-playthrough text provider connection override (ADR-0003).
+   *  `null` / `undefined` = follow global active text connection.
+   *  Deliberately outside `TurnSnapshotSchema` so Retry/Revert/Swipe never rewind it. */
+  textProviderId: z.string().nullable().optional(),
+  /** Optional per-playthrough saved Prompt Preset override (ADR-0003).
+   *  `null` / `undefined` = follow live global Working Prompt Config.
+   *  Deliberately outside `TurnSnapshotSchema` so Retry/Revert/Swipe never rewind it. */
+  presetId: z.string().nullable().optional(),
   personaId: z.string().optional(),
   initialCastIds: z.array(z.string()).optional(),
   // Per-playthrough input draft (client syncs a debounced copy; newer-wins vs

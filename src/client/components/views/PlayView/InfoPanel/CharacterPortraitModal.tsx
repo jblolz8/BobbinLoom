@@ -10,13 +10,14 @@ import {
   buildImageUrl,
   deleteCharacterPortrait,
   generateCharacterPortrait,
-  getPromptConfig,
   listProviderConnections,
   previewCharacterPortraitPrompt,
   resolveActiveImageConnection,
+  resolveEffectivePlaythroughPromptConfig,
   setOrUploadCharacterPortrait,
   type ImagePromptPreview,
 } from "../../../../api";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   Badge,
   Button,
@@ -108,6 +109,8 @@ export function CharacterPortraitModal({
   const [confirmDeleteTarget, setConfirmDeleteTarget] =
     useState<CharacterPortrait | null>(null);
 
+  const presetsRevision = usePreferencesStore((s) => s.presetsRevision);
+
   useEffect(() => {
     let cancelled = false;
     void listProviderConnections()
@@ -127,20 +130,25 @@ export function CharacterPortraitModal({
       })
       .catch(() => {});
 
-    void getPromptConfig()
-      .then((state) => {
-        if (cancelled) return;
-        setCharacterLimit(
-          state.promptConfig.imageGeneration?.promptCharacterLimit,
-        );
-      })
-      .catch(() => {});
-
     return () => {
       cancelled = true;
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (presetsRevision < 0) return;
+    let cancelled = false;
+    void resolveEffectivePlaythroughPromptConfig(playthrough.presetId)
+      .then((config) => {
+        if (cancelled) return;
+        setCharacterLimit(config?.imageGeneration?.promptCharacterLimit);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [playthrough.presetId, presetsRevision]);
 
   const viewingIndex = useMemo(
     () =>

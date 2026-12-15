@@ -79,12 +79,16 @@ export type JournalEventLogCardProps = {
   playthrough: Playthrough;
   actionLoading?: boolean;
   onPlaythroughChange: (updated: Playthrough) => void;
+  /** Optional shared registry from JournalTab to avoid redundant fetches;
+   *  when omitted (standalone tests), this card fetches its own copy. */
+  providerRegistry?: ProviderRegistry | null;
 };
 
 export function JournalEventLogCard({
   playthrough,
   actionLoading,
   onPlaythroughChange,
+  providerRegistry: sharedProviderRegistry,
 }: JournalEventLogCardProps) {
   // Independent Event Log accordion state (Current Chapter defaults open).
   const [expandedEventGroups, setExpandedEventGroups] = useState<Set<string>>(
@@ -95,8 +99,12 @@ export function JournalEventLogCard({
   const [hoverImportance, setHoverImportance] = useState<number | null>(null);
 
   // Embeddings registry state for vectorized status pill & backfill button
-  const [providerRegistry, setProviderRegistry] =
+  const [localProviderRegistry, setLocalProviderRegistry] =
     useState<ProviderRegistry | null>(null);
+  const providerRegistry =
+    sharedProviderRegistry !== undefined
+      ? sharedProviderRegistry
+      : localProviderRegistry;
   const [backfilling, setBackfilling] = useState(false);
 
   // Add / Edit / Delete / Pin state
@@ -119,18 +127,19 @@ export function JournalEventLogCard({
   const providersRevision = usePreferencesStore((s) => s.providersRevision);
 
   useEffect(() => {
+    if (sharedProviderRegistry !== undefined) return;
     let active = true;
     listProviderConnections()
       .then((reg) => {
-        if (active) setProviderRegistry(reg);
+        if (active) setLocalProviderRegistry(reg);
       })
       .catch(() => {
-        if (active) setProviderRegistry(null);
+        if (active) setLocalProviderRegistry(null);
       });
     return () => {
       active = false;
     };
-  }, [playthrough.id, providersRevision]);
+  }, [playthrough.id, providersRevision, sharedProviderRegistry]);
 
   // Reset inline forms when switching playthroughs.
   useEffect(() => {

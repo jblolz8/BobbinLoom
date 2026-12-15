@@ -11,6 +11,7 @@ import type {
   Playthrough,
   PlaythroughCover,
   PlaythroughListResponse,
+  PromptConfig,
 } from "../../schemas";
 import type { RevertRequestAnchor } from "../../engine/chapterRevert";
 import { buildStoryExportFileName } from "../../engine/storyExport";
@@ -19,6 +20,7 @@ import {
   type TurnStreamEvent,
 } from "../../engine/turnStreamParser";
 import { ApiError, parseApiErrorMessage, request } from "./client";
+import { getPreset, getPromptConfig } from "./providers";
 import {
   downloadBlob,
   parseContentDispositionFilename,
@@ -990,6 +992,8 @@ export type PlaythroughContextPayload = {
   scenarioDescription?: string;
   lorebookIds?: string[];
   authorNote?: AuthorNote | null;
+  textProviderId?: string | null;
+  presetId?: string | null;
 };
 
 export function updatePlaythroughContext(
@@ -1000,6 +1004,23 @@ export function updatePlaythroughContext(
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+/**
+ * Resolve the effective `PromptConfig` for a playthrough client-side (ADR-0003):
+ * when `presetId` is pinned to an existing saved preset, return that saved preset's
+ * config; otherwise (unpinned or deleted pin) fall back to the live global
+ * Working Prompt Config.
+ */
+export async function resolveEffectivePlaythroughPromptConfig(
+  presetId?: string | null,
+): Promise<PromptConfig | null> {
+  const trimmed = presetId?.trim() || null;
+  const [pinnedPreset, promptState] = await Promise.all([
+    trimmed ? getPreset(trimmed).catch(() => null) : Promise.resolve(null),
+    getPromptConfig().catch(() => null),
+  ]);
+  return pinnedPreset ?? promptState?.promptConfig ?? null;
 }
 
 export type CreateMemoryEventPayload = {

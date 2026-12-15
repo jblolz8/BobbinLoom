@@ -71,17 +71,159 @@ export class ProviderManager {
     return activeConnectionOfKind(getRegistry(this.dataDir), "image");
   }
 
+  /** Single-snapshot text connection lookup (avoids re-reading/decrypting
+   *  `providers.json` multiple times within one resolution chain). */
+  private findTextConnectionIn(
+    reg: ReturnType<typeof getRegistry>,
+    id?: string | null,
+  ): ProviderConnection | null {
+    const trimmed = id?.trim();
+    if (!trimmed) return null;
+    return (
+      reg.connections.find((c) => c.id === trimmed && c.kind === "text") ?? null
+    );
+  }
+
+  private turnProviderForConnection(
+    conn: ProviderConnection | null,
+  ): TurnProvider {
+    if (!conn) return new MockProvider(); // no text connection configured yet
+    return new OpenAICompatibleProvider(
+      resolveConnectionConfig(conn, this.env),
+      this.fetchImpl,
+    );
+  }
+
+  private resolvePlaythroughTextConn(
+    playthroughTextProviderId?: string | null,
+  ): ProviderConnection | null {
+    const reg = getRegistry(this.dataDir);
+    return (
+      this.findTextConnectionIn(reg, playthroughTextProviderId) ??
+      activeConnectionOfKind(reg, "text")
+    );
+  }
+
+  private resolvePlaythroughTaskConn(
+    task: AiTaskKey,
+    playthroughTextProviderId?: string | null,
+    explicitOverrideId?: string | null,
+  ): ProviderConnection | null {
+    const reg = getRegistry(this.dataDir);
+    return (
+      this.findTextConnectionIn(reg, explicitOverrideId) ??
+      this.findTextConnectionIn(reg, reg.taskProviders?.[task]) ??
+      this.findTextConnectionIn(reg, playthroughTextProviderId) ??
+      activeConnectionOfKind(reg, "text")
+    );
+  }
+
+  /** Exact text connection lookup without active-connection fallback.
+   *  Null when the id is unknown or names an image connection. */
+  textConnectionById(id: string): ProviderConnection | null {
+    return this.findTextConnectionIn(getRegistry(this.dataDir), id);
+  }
+
   /** The text connection a request should use: an explicit id when given (and it
    *  really is a text connection), else the active text connection. Same rule as
    *  `imageConnection`, and the reason a deleted choice degrades instead of failing. */
   textConnection(id?: string): ProviderConnection | null {
-    if (id) {
-      const explicit = getRegistry(this.dataDir).connections.find(
-        (c) => c.id === id && c.kind === "text",
-      );
-      if (explicit) return explicit;
-    }
-    return this.activeTextConnection();
+    const reg = getRegistry(this.dataDir);
+    return (
+      this.findTextConnectionIn(reg, id) ?? activeConnectionOfKind(reg, "text")
+    );
+  }
+
+  /** Resolve a playthrough's pinned text provider ID (`playthrough.textProviderId > active`).
+   *  Returns `undefined` when unset, blank, deleted, or non-text so downstream
+   *  `getProvider` / `getContextWindow` / `getMaxTokens` gracefully fall back to global active. */
+  resolvePlaythroughTextProviderId(
+    playthroughTextProviderId?: string | null,
+  ): string | undefined {
+    const trimmed = playthroughTextProviderId?.trim();
+    if (!trimmed) return undefined;
+    return this.findTextConnectionIn(getRegistry(this.dataDir), trimmed)?.id;
+  }
+
+  /** Resolve a story-turn `TurnProvider` honoring `playthrough.textProviderId > active`. */
+  getPlaythroughProvider(
+    playthroughTextProviderId?: string | null,
+  ): TurnProvider {
+    return this.turnProviderForConnection(
+      this.resolvePlaythroughTextConn(playthroughTextProviderId),
+    );
+  }
+
+  /** Resolve a standalone ADR-0003 `ResolvedProviderConfig` for story-scoped
+   *  calls like `/impersonate` (`playthrough.textProviderId > active`). */
+  getPlaythroughProviderConfig(
+    playthroughTextProviderId?: string | null,
+  ): ResolvedProviderConfig | null {
+    const conn = this.resolvePlaythroughTextConn(playthroughTextProviderId);
+    return conn ? resolveConnectionConfig(conn, this.env) : null;
+  }
+
+  /** Context window matching `getPlaythroughProvider` so metering & budgeting
+   *  always reflect the pinned model's window (or global active when unpinned/deleted). */
+  getPlaythroughContextWindow(
+    playthroughTextProviderId?: string | null,
+  ): number {
+    return (
+      this.resolvePlaythroughTextConn(playthroughTextProviderId)
+        ?.contextWindow ?? 32768
+    );
+  }
+
+  /** Max output tokens matching `getPlaythroughProvider`. */
+  getPlaythroughMaxTokens(playthroughTextProviderId?: string | null): number {
+    return (
+      this.resolvePlaythroughTextConn(playthroughTextProviderId)?.maxTokens ??
+      1200
+    );
+  }
+
+  /** Resolve an auxiliary story-scoped task provider ID (ADR-0003 / Decision #10):
+   *  `explicitOverrideId (if valid) > taskProviders[task] (if valid) > playthrough.textProviderId (if valid) > active`. */
+  resolvePlaythroughTaskProviderId(
+    task: AiTaskKey,
+    playthroughTextProviderId?: string | null,
+    explicitOverrideId?: string | null,
+  ): string | undefined {
+    const reg = getRegistry(this.dataDir);
+    const conn =
+      this.findTextConnectionIn(reg, explicitOverrideId) ??
+      this.findTextConnectionIn(reg, reg.taskProviders?.[task]) ??
+      this.findTextConnectionIn(reg, playthroughTextProviderId);
+    return conn?.id;
+  }
+
+  /** Resolve an auxiliary story-scoped task `TurnProvider`. */
+  resolvePlaythroughTaskProvider(
+    task: AiTaskKey,
+    playthroughTextProviderId?: string | null,
+    explicitOverrideId?: string | null,
+  ): TurnProvider {
+    return this.turnProviderForConnection(
+      this.resolvePlaythroughTaskConn(
+        task,
+        playthroughTextProviderId,
+        explicitOverrideId,
+      ),
+    );
+  }
+
+  /** Resolve an auxiliary story-scoped task `ResolvedProviderConfig`. */
+  resolvePlaythroughTaskProviderConfig(
+    task: AiTaskKey,
+    playthroughTextProviderId?: string | null,
+    explicitOverrideId?: string | null,
+  ): ResolvedProviderConfig | null {
+    const conn = this.resolvePlaythroughTaskConn(
+      task,
+      playthroughTextProviderId,
+      explicitOverrideId,
+    );
+    return conn ? resolveConnectionConfig(conn, this.env) : null;
   }
 
   /** Unified per-task text-provider lookup (ADR-0003). `null` means follow active. */
@@ -282,10 +424,11 @@ export class ProviderManager {
 
   /** The config used to WRITE image prompts: the image connection's
    *  promptProviderId when it still resolves to a text connection, else the
-   *  active text connection. null ⇒ no text provider available (the route turns
-   *  that into a 400). */
+   *  playthrough's pinned textProviderId (if valid), else the active text
+   *  connection. null ⇒ no text provider available (the route turns that into a 400). */
   resolveImagePromptConfig(
     imageConn: ProviderConnection | null,
+    playthroughTextProviderId?: string | null,
   ): ResolvedProviderConfig | null {
     const reg = getRegistry(this.dataDir);
     if (imageConn?.promptProviderId) {
@@ -293,6 +436,13 @@ export class ProviderManager {
         (c) => c.id === imageConn.promptProviderId && c.kind === "text",
       );
       if (writer) return resolveConnectionConfig(writer, this.env);
+    }
+    const pinnedId = playthroughTextProviderId?.trim();
+    if (pinnedId) {
+      const pinned = reg.connections.find(
+        (c) => c.id === pinnedId && c.kind === "text",
+      );
+      if (pinned) return resolveConnectionConfig(pinned, this.env);
     }
     const active = activeConnectionOfKind(reg, "text");
     return active ? resolveConnectionConfig(active, this.env) : null;
