@@ -27,6 +27,10 @@ import type {
 } from "../../../stores/playthroughTypes";
 import { usePlaythroughStore } from "../../../stores/playthroughStore";
 import { findPreviousChapterForOpening } from "../../../../engine/chapterLifecycle";
+import {
+  isHeadAssistantMessage,
+  retryAnchorMessageId,
+} from "../../../../engine/chapterRevert";
 import { isVisibleStoryMessage } from "../../../../engine/storyExport";
 import { triggerHaptic } from "../../../utils/haptics";
 import { Button, Icon, Stack, StatusMessage } from "../../base";
@@ -76,6 +80,8 @@ export type ChatPanelProps = {
   onRetryRequest: (msg: ChatMessage) => void;
   /** The response a retry is replacing while the turn runs inline, so its bubble can dim. */
   retryingTargetId?: string | null;
+  onSelectSwipe?: (messageId: string, index: number) => void;
+  onGenerateNextSwipe?: (msg: ChatMessage) => void;
   onRequestTruncate: (msg: ChatMessage) => void;
   onRevertRequest: (msg: ChatMessage) => void;
   onBranchRequest?: (msg: ChatMessage) => void;
@@ -218,6 +224,8 @@ export function ChatPanel(props: ChatPanelProps) {
     onCancelEdit,
     onRetryRequest,
     retryingTargetId = null,
+    onSelectSwipe,
+    onGenerateNextSwipe,
     onRequestTruncate,
     onRevertRequest,
     onBranchRequest,
@@ -292,25 +300,25 @@ export function ChatPanel(props: ChatPanelProps) {
     [activeDisplayScripts],
   );
 
-  const regexMacroContext = useMemo(() => {
+  const activeCharNamesKey = useMemo(() => {
     const activeSet = new Set(playthrough.activeCharacters ?? []);
     const activeNames = playthrough.characters
       .filter((c) => activeSet.has(c.id))
       .map((c) => c.name);
-    return {
+    return activeNames.length === 1
+      ? activeNames[0]
+      : activeNames.length > 1
+        ? activeNames.join(", ")
+        : "";
+  }, [playthrough.characters, playthrough.activeCharacters]);
+
+  const regexMacroContext = useMemo(
+    () => ({
       userName: playthrough.playerCharacter.name,
-      charName:
-        activeNames.length === 1
-          ? activeNames[0]
-          : activeNames.length > 1
-            ? activeNames.join(", ")
-            : undefined,
-    };
-  }, [
-    playthrough.playerCharacter.name,
-    playthrough.characters,
-    playthrough.activeCharacters,
-  ]);
+      charName: activeCharNamesKey || undefined,
+    }),
+    [playthrough.playerCharacter.name, activeCharNamesKey],
+  );
 
   const [viewerImage, setViewerImage] = useState<ImageViewerImage | null>(null);
   const [attachTarget, setAttachTarget] = useState<ChatMessage | null>(null);
@@ -608,6 +616,37 @@ export function ChatPanel(props: ChatPanelProps) {
     };
   }, [playthrough.messages]);
 
+  const { headAssistantId, headSwipeIndex, headSwipeCount, canGenerateHeadSwipe } =
+    useMemo(() => {
+      if (isViewingArchive) {
+        return {
+          headAssistantId: null as string | null,
+          headSwipeIndex: 0,
+          headSwipeCount: 1,
+          canGenerateHeadSwipe: false,
+        };
+      }
+      const last = playthrough.messages[playthrough.messages.length - 1];
+      if (!last || last.hidden || !isHeadAssistantMessage(playthrough, last.id)) {
+        return {
+          headAssistantId: null as string | null,
+          headSwipeIndex: 0,
+          headSwipeCount: 1,
+          canGenerateHeadSwipe: false,
+        };
+      }
+      const swipeState =
+        playthrough.headSwipeState?.messageId === last.id
+          ? playthrough.headSwipeState
+          : undefined;
+      return {
+        headAssistantId: last.id,
+        headSwipeIndex: swipeState?.activeIndex ?? 0,
+        headSwipeCount: swipeState?.candidates.length ?? 1,
+        canGenerateHeadSwipe: retryAnchorMessageId(playthrough, last.id) !== null,
+      };
+    }, [isViewingArchive, playthrough]);
+
   const { doomedIds, firstDoomedId } = useMemo(() => {
     if (!retryingTargetId)
       return {
@@ -685,6 +724,7 @@ export function ChatPanel(props: ChatPanelProps) {
             const isResummarizing = previousChapter
               ? resummarizingChapterId === previousChapter.id
               : false;
+            const isHead = headAssistantId === msg.id;
             return (
               <Fragment key={msg.id}>
                 {msg.id === firstDoomedId && doomedIds ? (
@@ -751,6 +791,12 @@ export function ChatPanel(props: ChatPanelProps) {
                       : 0
                   }
                   regexMacroContext={regexMacroContext}
+                  isHeadAssistant={isHead}
+                  swipeIndex={isHead ? headSwipeIndex : 0}
+                  swipeCount={isHead ? headSwipeCount : 1}
+                  canGenerateSwipe={isHead ? canGenerateHeadSwipe : false}
+                  onSelectSwipe={onSelectSwipe}
+                  onGenerateNextSwipe={onGenerateNextSwipe}
                 />
               </Fragment>
             );

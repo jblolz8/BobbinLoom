@@ -199,29 +199,23 @@ function parseValidatedTurnResponse(
   return parsed as TurnResponse;
 }
 
-async function sendTurnStream(
-  playthroughId: string,
-  input: string,
-  suggestedChoicesEnabled: boolean,
-  hideUserMessage: boolean,
+export type RetryMode = "swipe" | "replace";
+
+export type RetryTurnOptions = {
+  mode?: RetryMode;
+  onStreamEvent?: (event: TurnStreamEvent) => void;
+};
+
+export type SelectHeadSwipeResponse = {
+  state: Playthrough;
+  choices?: string[];
+};
+
+async function consumeTurnSseStream(
+  response: Response,
   onStreamEvent: (event: TurnStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<TurnResponse> {
-  const response = await fetch("/api/turn/stream", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify({
-      playthroughId,
-      input,
-      suggestedChoicesEnabled,
-      hideUserMessage,
-    }),
-    signal,
-  });
-
   if (!response.ok) {
     const text = await response.text();
     throw new ApiError(
@@ -355,6 +349,69 @@ async function sendTurnStream(
   return finalResponse;
 }
 
+async function sendTurnStream(
+  playthroughId: string,
+  input: string,
+  suggestedChoicesEnabled: boolean,
+  hideUserMessage: boolean,
+  onStreamEvent: (event: TurnStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<TurnResponse> {
+  const response = await fetch("/api/turn/stream", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({
+      playthroughId,
+      input,
+      suggestedChoicesEnabled,
+      hideUserMessage,
+    }),
+    signal,
+  });
+  return consumeTurnSseStream(response, onStreamEvent, signal);
+}
+
+export async function retryTurnStream(
+  playthroughId: string,
+  messageId: string,
+  suggestedChoicesEnabled: boolean,
+  onStreamEvent: (event: TurnStreamEvent) => void,
+  signal?: AbortSignal,
+  mode?: RetryMode,
+): Promise<TurnResponse> {
+  const response = await fetch(`/api/playthroughs/${playthroughId}/retry/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({
+      messageId,
+      suggestedChoicesEnabled,
+      ...(mode ? { mode } : {}),
+    }),
+    signal,
+  });
+  return consumeTurnSseStream(response, onStreamEvent, signal);
+}
+
+export function selectHeadSwipe(
+  playthroughId: string,
+  messageId: string,
+  index: number,
+): Promise<SelectHeadSwipeResponse> {
+  return request<SelectHeadSwipeResponse>(
+    `/api/playthroughs/${playthroughId}/swipe`,
+    {
+      method: "POST",
+      body: JSON.stringify({ messageId, index }),
+    },
+  );
+}
+
 export function sendTurn(
   playthroughId: string,
   input: string,
@@ -389,10 +446,25 @@ export function retryTurn(
   messageId: string,
   suggestedChoicesEnabled: boolean,
   signal?: AbortSignal,
+  options?: RetryTurnOptions,
 ): Promise<TurnResponse> {
+  if (options?.onStreamEvent) {
+    return retryTurnStream(
+      playthroughId,
+      messageId,
+      suggestedChoicesEnabled,
+      options.onStreamEvent,
+      signal,
+      options.mode ?? "replace",
+    );
+  }
   return request<TurnResponse>(`/api/playthroughs/${playthroughId}/retry`, {
     method: "POST",
-    body: JSON.stringify({ messageId, suggestedChoicesEnabled }),
+    body: JSON.stringify({
+      messageId,
+      suggestedChoicesEnabled,
+      ...(options?.mode ? { mode: options.mode } : {}),
+    }),
     // Same as sendTurn: the retry runs inline, so it needs the same cancel path.
     signal,
   });

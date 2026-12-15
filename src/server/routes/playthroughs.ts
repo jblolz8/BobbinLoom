@@ -8,7 +8,11 @@ import {
   InventoryActionSchema,
 } from "../../schemas";
 import type { ScenarioPreferences } from "../../schemas";
-import { getAllMemoryEvents, parseUserInput } from "../../engine/engine";
+import {
+  commitHeadSwipeState,
+  getAllMemoryEvents,
+  parseUserInput,
+} from "../../engine/engine";
 import { assembleTurnPrompt } from "../openAiCompatibleProvider";
 import {
   CHARACTERS_DIR,
@@ -1030,6 +1034,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         if (body.clothing !== undefined)
           playthrough.playerCharacter.clothing = body.clothing;
 
+        commitHeadSwipeState(playthrough);
         playthrough.updatedAt = new Date().toISOString();
         return { state: playthrough, result: playthrough };
       },

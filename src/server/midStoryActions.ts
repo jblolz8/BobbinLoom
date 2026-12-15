@@ -1,4 +1,5 @@
 import { ITEMS } from "../engine/demoData";
+import { commitHeadSwipeState } from "../engine/headSwipes";
 import { instantiateTemplate } from "../engine/playthroughFactory";
 import type {
   CharacterTemplate,
@@ -101,6 +102,7 @@ export async function inventoryAction(
           itemId,
           quantity: stackable ? quantity : 1,
         });
+        commitHeadSwipeState(fresh);
         fresh.updatedAt = new Date().toISOString();
         return { state: fresh, result: { ok: true, state: fresh } };
       }
@@ -189,6 +191,7 @@ export async function inventoryAction(
           }
         }
 
+        commitHeadSwipeState(fresh);
         fresh.updatedAt = new Date().toISOString();
         return { state: fresh, result: { ok: true, state: fresh } };
       }
@@ -213,6 +216,7 @@ export async function inventoryAction(
         );
       }
 
+      commitHeadSwipeState(fresh);
       fresh.updatedAt = new Date().toISOString();
       return { state: fresh, result: { ok: true, state: fresh } };
     },
@@ -299,6 +303,7 @@ export async function addCharacterFromLibraryAction(
         active.add(instance.id);
         fresh.activeCharacters = Array.from(active);
       }
+      commitHeadSwipeState(fresh);
       fresh.updatedAt = new Date().toISOString();
 
       return { state: fresh, result: { ok: true, state: fresh } };

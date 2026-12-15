@@ -415,7 +415,40 @@ export function applyMemoryEmbeddings(
   const recentRes = stampLayer(playthrough.memoryLayers?.recent);
   const liveRes = stampLayer(playthrough.memoryEvents);
 
-  if (!compRes.changed && !recentRes.changed && !liveRes.changed) {
+  let swipeArtifactsChanged = false;
+  let nextHeadSwipeState = playthrough.headSwipeState;
+  if (playthrough.headSwipeState) {
+    const nextCandidates = playthrough.headSwipeState.candidates.map(
+      (candidate) => {
+        if (
+          !candidate.newEventArtifacts ||
+          candidate.newEventArtifacts.length === 0
+        ) {
+          return candidate;
+        }
+        const artRes = stampLayer(candidate.newEventArtifacts);
+        if (!artRes.changed) return candidate;
+        swipeArtifactsChanged = true;
+        return {
+          ...candidate,
+          newEventArtifacts: artRes.items ?? candidate.newEventArtifacts,
+        };
+      },
+    );
+    if (swipeArtifactsChanged) {
+      nextHeadSwipeState = {
+        ...playthrough.headSwipeState,
+        candidates: nextCandidates,
+      };
+    }
+  }
+
+  if (
+    !compRes.changed &&
+    !recentRes.changed &&
+    !liveRes.changed &&
+    !swipeArtifactsChanged
+  ) {
     return playthrough;
   }
 
@@ -432,6 +465,9 @@ export function applyMemoryEmbeddings(
     memoryEvents: liveRes.items ?? playthrough.memoryEvents,
     ...(nextMemoryLayers !== playthrough.memoryLayers
       ? { memoryLayers: nextMemoryLayers }
+      : {}),
+    ...(swipeArtifactsChanged && nextHeadSwipeState
+      ? { headSwipeState: nextHeadSwipeState }
       : {}),
     updatedAt: nowIso(),
   };

@@ -61,11 +61,34 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+export type ApplyStatePatchOptions = {
+  /** Pinned deterministic IDs for `worldStateAdd` entries during swipe replay (ADR-0002). */
+  pinnedWorldStateIds?: readonly string[];
+  /** Pinned deterministic IDs for `characterAddSimple` entries during swipe replay (ADR-0002). */
+  pinnedSimpleCharacterIds?: readonly string[];
+  /** Pinned deterministic timestamps for `characterAddSimple` entries during swipe replay. */
+  pinnedSimpleCharacterTimestamps?: readonly string[];
+  /** Fixed ISO timestamp used instead of wall-clock `nowIso()` during deterministic replay. */
+  timestamp?: string;
+  /** When true, skips creating memory events from `patch.memoryEvents` so callers
+   *  can re-attach pinned `newEventArtifacts` (including embeddings) directly. */
+  skipMemoryEvents?: boolean;
+  /** When true, mutates `state` in place instead of calling `structuredClone(state)`.
+   *  Only safe when the caller already cloned `state` (e.g. `applyHeadSwipe`). */
+  mutateInPlace?: boolean;
+};
+
 export type ApplyPatchResult = {
   state: Playthrough;
   applied: string[];
   rejected: string[];
   warnings: string[];
+  /** Validated/sanitized patch object after partial recovery (safe to persist in SwipeCandidate). */
+  appliedPatch?: StatePatch;
+  createdWorldStateIds?: string[];
+  createdSimpleCharacterIds?: string[];
+  createdSimpleCharacterTimestamps?: string[];
+  createdMemoryEventIds?: string[];
 };
 
 export function normalizeTag(str: string): string {
@@ -163,11 +186,17 @@ export function applyStatePatch(
   state: Playthrough,
   patchInput: unknown,
   characterFormat?: CharacterFormat,
+  options?: ApplyStatePatchOptions,
 ): ApplyPatchResult {
-  const next = clone(state);
+  const next = options?.mutateInPlace ? state : clone(state);
   const applied: string[] = [];
   const rejected: string[] = [];
   const warnings: string[] = [];
+  const createdWorldStateIds: string[] = [];
+  const createdSimpleCharacterIds: string[] = [];
+  const createdSimpleCharacterTimestamps: string[] = [];
+  const createdMemoryEventIds: string[] = [];
+  const resolveNow = () => options?.timestamp ?? nowIso();
 
   if (
     !patchInput ||
@@ -210,12 +239,17 @@ export function applyStatePatch(
     }
   }
 
+  let worldStateAddIndex = 0;
   for (const entry of patch.worldStateAdd ?? []) {
     const name = typeof entry === "string" ? entry : entry.name;
     const description =
       typeof entry === "string" ? "" : (entry.description ?? "");
+    const wsId =
+      options?.pinnedWorldStateIds?.[worldStateAddIndex] ?? newId("ws");
+    worldStateAddIndex += 1;
+    createdWorldStateIds.push(wsId);
     next.worldState.push({
-      id: newId("ws"),
+      id: wsId,
       name,
       description,
     });
@@ -993,12 +1027,20 @@ export function applyStatePatch(
       continue;
     }
     character.storyRole = entry.storyRole;
-    character.updatedAt = nowIso();
+    character.updatedAt = resolveNow();
     applied.push(`role updated: ${character.name} → ${entry.storyRole}`);
   }
 
+  let simpleCharAddIndex = 0;
   for (const simple of patch.characterAddSimple ?? []) {
-    const charId = newId("inst");
+    const charId =
+      options?.pinnedSimpleCharacterIds?.[simpleCharAddIndex] ?? newId("inst");
+    const charTs =
+      options?.pinnedSimpleCharacterTimestamps?.[simpleCharAddIndex] ??
+      resolveNow();
+    simpleCharAddIndex += 1;
+    createdSimpleCharacterIds.push(charId);
+    createdSimpleCharacterTimestamps.push(charTs);
     const newChar: CharacterInstance = {
       id: charId,
       playthroughId: next.id,
@@ -1012,8 +1054,8 @@ export function applyStatePatch(
       conditions: [],
       flags: [],
       clothing: [],
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
+      createdAt: charTs,
+      updatedAt: charTs,
     };
     next.characters.push(newChar);
     if (!next.activeCharacters.includes(charId)) {
@@ -1064,7 +1106,7 @@ export function applyStatePatch(
       if (!character.clothing || character.clothing.length === 0) {
         character.clothing = parseClothingFromContent(templateContent);
       }
-      character.updatedAt = nowIso();
+      character.updatedAt = resolveNow();
       next.characterTemplates.push(template);
       applied.push(`character fleshed out: ${character.name}`);
     }
@@ -1159,29 +1201,44 @@ export function applyStatePatch(
     }
   }
 
-  for (const memoryDraft of patch.memoryEvents ?? []) {
-    let charId = memoryDraft.characterInstanceId;
-    if (charId) {
-      const found = findCharacter(charId);
-      if (found) {
-        charId = found.id;
+  if (!options?.skipMemoryEvents) {
+    for (const memoryDraft of patch.memoryEvents ?? []) {
+      let charId = memoryDraft.characterInstanceId;
+      if (charId) {
+        const found = findCharacter(charId);
+        if (found) {
+          charId = found.id;
+        }
       }
+      const memId = newId("mem");
+      createdMemoryEventIds.push(memId);
+      next.memoryEvents.push({
+        id: memId,
+        playthroughId: next.id,
+        branchId: next.branchId,
+        characterInstanceId: charId,
+        turn: next.turn,
+        type: memoryDraft.type,
+        summary: memoryDraft.summary,
+        importance: memoryDraft.importance,
+        tags: memoryDraft.tags,
+        createdAt: resolveNow(),
+      });
+      applied.push(`memory event added: ${memoryDraft.summary}`);
     }
-    next.memoryEvents.push({
-      id: newId("mem"),
-      playthroughId: next.id,
-      branchId: next.branchId,
-      characterInstanceId: charId,
-      turn: next.turn,
-      type: memoryDraft.type,
-      summary: memoryDraft.summary,
-      importance: memoryDraft.importance,
-      tags: memoryDraft.tags,
-      createdAt: nowIso(),
-    });
-    applied.push(`memory event added: ${memoryDraft.summary}`);
   }
 
-  next.updatedAt = nowIso();
-  return { state: next, applied, rejected, warnings };
+  next.updatedAt = resolveNow();
+  return {
+    state: next,
+    applied,
+    rejected,
+    warnings,
+    appliedPatch: patch,
+    ...(createdWorldStateIds.length > 0 ? { createdWorldStateIds } : {}),
+    ...(createdSimpleCharacterIds.length > 0
+      ? { createdSimpleCharacterIds, createdSimpleCharacterTimestamps }
+      : {}),
+    ...(createdMemoryEventIds.length > 0 ? { createdMemoryEventIds } : {}),
+  };
 }

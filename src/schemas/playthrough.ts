@@ -13,10 +13,12 @@ import {
   PlayerCharacterSchema,
 } from "./characters";
 import {
+  CharacterFormatSchema,
   ImageApiStyleSchema,
   ImageGenerationSettingsSchema,
   ImageInstructionModeSchema,
 } from "./settings";
+import { StatePatchSchema } from "./turn";
 
 export const MemoryEventSchema = z.object({
   id: z.string(),
@@ -222,6 +224,74 @@ export const GalleryImageSchema = z.object({
 });
 export type GalleryImage = z.infer<typeof GalleryImageSchema>;
 
+/** Pinned deterministic IDs & timestamps captured when a swipe candidate's
+ *  `resolvedStatePatch` ran so replaying `< 1 / N >` never mints fresh IDs (ADR-0002). */
+export const SwipeDeterministicIdsSchema = z.object({
+  worldStateIds: z.array(z.string()).optional(),
+  simpleCharacterIds: z.array(z.string()).optional(),
+  simpleCharacterTimestamps: z.array(z.string()).optional(),
+  updatedAt: z.string().optional(),
+});
+export type SwipeDeterministicIds = z.infer<typeof SwipeDeterministicIdsSchema>;
+
+/** Sparse state delta used ONLY when retroactively capturing a pre-Phase-9 head
+ *  message whose original `statePatch` was never stored. Never clones unchanged
+ *  world state, characters, templates, or historical memory events (ADR-0002). */
+export const SwipeStateDeltaSchema = z.object({
+  worldStateAdded: z.array(WorldStateEntrySchema).optional(),
+  worldStateUpdated: z.array(WorldStateEntrySchema).optional(),
+  worldStateRemovedIds: z.array(z.string()).optional(),
+  playerCharacter: PlayerCharacterSchema.optional(),
+  activeCharacters: z.array(z.string()).optional(),
+  charactersAdded: z.array(CharacterInstanceSchema).optional(),
+  charactersUpdated: z.array(CharacterInstanceSchema).optional(),
+  charactersRemovedIds: z.array(z.string()).optional(),
+  characterTemplatesAdded: z.array(CharacterTemplateSchema).optional(),
+  characterTemplatesUpdated: z.array(CharacterTemplateSchema).optional(),
+  characterTemplatesRemovedIds: z.array(z.string()).optional(),
+  inventory: z.array(InventoryRefSchema).optional(),
+  itemCatalogAdded: z.array(ItemSchema).optional(),
+  itemCatalogUpdated: z.array(ItemSchema).optional(),
+  itemCatalogRemovedIds: z.array(z.string()).optional(),
+});
+export type SwipeStateDelta = z.infer<typeof SwipeStateDeltaSchema>;
+
+/** One lightweight deterministic head-turn swipe candidate (ADR-0002).
+ *  Re-applied onto the single pre-head `TurnSnapshot` when cycling `< 1 / N >`. */
+export const SwipeCandidateSchema = z.object({
+  message: ChatMessageSchema,
+  choices: z.array(z.string()).optional(),
+  resolvedStatePatch: StatePatchSchema.optional(),
+  deterministicIds: SwipeDeterministicIdsSchema.optional(),
+  newEventArtifacts: z.array(MemoryEventSchema).optional(),
+  nextLorebookTimingStates: z
+    .record(z.string(), EntryTimingStateSchema)
+    .optional(),
+  clearLorebookTimingStates: z.boolean().optional(),
+  retroactiveDelta: SwipeStateDeltaSchema.optional(),
+  characterFormat: CharacterFormatSchema.optional(),
+  turn: z.number().optional(),
+  metadata: z
+    .object({
+      applied: z.array(z.string()).optional(),
+      rejected: z.array(z.string()).optional(),
+      warnings: z.array(z.string()).optional(),
+      rawInput: z.string().optional(),
+      rawOutput: z.string().optional(),
+    })
+    .optional(),
+});
+export type SwipeCandidate = z.infer<typeof SwipeCandidateSchema>;
+
+/** Head-turn swipe state anchored to the latest assistant message (ADR-0002).
+ *  Optional with no `.default()` so pre-Phase-9 playthroughs parse untouched. */
+export const HeadSwipeStateSchema = z.object({
+  messageId: z.string(),
+  activeIndex: z.number().int().min(0),
+  candidates: z.array(SwipeCandidateSchema).min(1),
+});
+export type HeadSwipeState = z.infer<typeof HeadSwipeStateSchema>;
+
 export const PlaythroughSchema = z.object({
   schemaVersion: z.number().int().min(1).default(2),
   id: z.string(),
@@ -277,6 +347,10 @@ export const PlaythroughSchema = z.object({
   // next turn's budget. Deliberately NOT snapshotted (see TurnSnapshotSchema):
   // it measures the tokenizer, not world state, so a retry must not rewind it.
   tokenCalibration: z.number().optional(),
+  /** Lightweight deterministic head-turn swipe candidates anchored to the latest
+   *  assistant message (ADR-0002). Optional with no `.default()` so pre-Phase-9
+   *  playthroughs and typed literals parse untouched. */
+  headSwipeState: HeadSwipeStateSchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

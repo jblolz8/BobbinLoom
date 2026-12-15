@@ -8,6 +8,11 @@ import type {
   Playthrough,
 } from "../../schemas";
 import {
+  commitHeadSwipeState,
+  removeImageFromHeadSwipeCandidates,
+  syncHeadSwipeActiveMessage,
+} from "../../engine/engine";
+import {
   buildImagePromptInput,
   decodeBase64UploadToWebp,
   executeImagePromptAndRender,
@@ -288,6 +293,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           // Stored the way every other request on the record is: one line, serialized
           // from the parsed object.
           image.request = JSON.stringify(parsed);
+          syncHeadSwipeActiveMessage(playthrough, message);
           return {
             state: playthrough,
             result: { ok: true as const, playthrough },
@@ -344,6 +350,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           if (changed) {
             if (remaining.length) message.images = remaining;
             else delete message.images;
+            syncHeadSwipeActiveMessage(playthrough, message);
             // A cover is a SECOND kind of reference to these bytes. When this is the image the card
             // wears and nothing else in the playthrough (another message, gallery, portrait, or
             // snapshot) still holds it, the pointer goes in the same write that drops the ref.
@@ -476,6 +483,9 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             if (nextImages.length > 0) msg.images = nextImages;
             else delete msg.images;
           }
+        }
+        if (removeImageFromHeadSwipeCandidates(playthrough, params.file)) {
+          changed = true;
         }
 
         if (pruneOrphanedPlaythroughCover(playthrough, params.file)) {
@@ -656,6 +666,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           } else if (body.label !== undefined && resolvedLabel) {
             alreadyOnMessage.prompt = resolvedLabel;
           }
+          syncHeadSwipeActiveMessage(fresh, message);
 
           if (body.useAsCover) {
             fresh.cover = {
@@ -726,6 +737,11 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
       const settings = resolveImageSettings(
         loadPromptConfig(settingsDir).promptConfig.imageGeneration,
       );
+      const originSwipeIndex =
+        playthrough.headSwipeState?.messageId === params.messageId
+          ? playthrough.headSwipeState.activeIndex
+          : undefined;
+      const originContent = message.content;
       const controller = abortOnClientDisconnect(reply);
       const rendered = await executeImagePromptAndRender({
         body,
@@ -786,6 +802,23 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
               },
             };
           }
+          const currentSwipeIndex =
+            fresh.headSwipeState?.messageId === params.messageId
+              ? fresh.headSwipeState.activeIndex
+              : undefined;
+          if (
+            currentSwipeIndex !== originSwipeIndex ||
+            freshMessage.content !== originContent
+          ) {
+            return {
+              result: {
+                ok: false as const,
+                status: 409,
+                error:
+                  "Message changed or swiped while generating image; please retry",
+              },
+            };
+          }
 
           const refs: MessageImage[] = transcodedImages.map((transcoded) => {
             const file = saveAndPin(transcoded);
@@ -822,6 +855,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
           const next = [...kept, ...refs];
           if (next.length) freshMessage.images = next;
           else delete freshMessage.images;
+          syncHeadSwipeActiveMessage(fresh, freshMessage);
 
           if (body.replaceFile) {
             pruneOrphanedPlaythroughCover(fresh, body.replaceFile);
@@ -1162,6 +1196,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             targetCharacter.avatars,
             originTurn,
           );
+          commitHeadSwipeState(fresh);
           if (body.replaceFile) {
             pruneOrphanedPlaythroughCover(fresh, body.replaceFile);
           }
@@ -1375,6 +1410,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             character.avatars,
             fresh.turn,
           );
+          commitHeadSwipeState(fresh);
           return {
             state: fresh,
             result: {
@@ -1471,6 +1507,26 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
                 else delete snapChar.avatarFile;
               }
             }
+          }
+
+          // Collapse headSwipeState when a character portrait is deleted so
+          // inactive candidates' retroactiveDelta can neither pin deleted bytes
+          // nor resurrect the deleted portrait on swipe switch.
+          const hasDeltaPortraitRef = (
+            playthrough.headSwipeState?.candidates ?? []
+          ).some((cand) =>
+            [
+              ...(cand.retroactiveDelta?.charactersAdded ?? []),
+              ...(cand.retroactiveDelta?.charactersUpdated ?? []),
+            ].some(
+              (c) =>
+                c.id === character.id &&
+                (c.avatarFile === params.file ||
+                  (c.avatars ?? []).some((p) => p.file === params.file)),
+            ),
+          );
+          if ((changed || hasDeltaPortraitRef) && commitHeadSwipeState(playthrough)) {
+            changed = true;
           }
 
           if (pruneOrphanedPlaythroughCover(playthrough, params.file)) {

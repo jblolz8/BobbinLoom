@@ -945,6 +945,7 @@ export function branchPlaythroughRecord(
 
   delete clone.draft;
   delete clone.draftUpdatedAt;
+  delete clone.headSwipeState;
 
   updatePlaythroughRecord(dir, clone);
   copyPlaythroughImages(dir, original.id, clone);

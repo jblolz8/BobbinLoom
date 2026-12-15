@@ -167,6 +167,20 @@ export function collectPlaythroughImageRefs(
       }
     }
   }
+  for (const cand of playthrough.headSwipeState?.candidates ?? []) {
+    for (const image of cand.message?.images ?? []) {
+      if (image?.file) refs.add(image.file);
+    }
+    for (const char of [
+      ...(cand.retroactiveDelta?.charactersAdded ?? []),
+      ...(cand.retroactiveDelta?.charactersUpdated ?? []),
+    ]) {
+      if (char.avatarFile) refs.add(char.avatarFile);
+      for (const p of char.avatars ?? []) {
+        if (p?.file) refs.add(p.file);
+      }
+    }
+  }
   if (options?.includeCover !== false && playthrough.cover?.file) {
     refs.add(playthrough.cover.file);
   }

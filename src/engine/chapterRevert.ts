@@ -169,6 +169,24 @@ export function retryAnchorMessageId(
 }
 
 /**
+ * True iff `messageId` is the latest (head) live non-archived assistant message.
+ * Pure and zero-dependency so both server routes and the browser client share
+ * the exact same head-swipe eligibility rule without pulling Zod into the client bundle.
+ */
+export function isHeadAssistantMessage(
+  playthrough: Pick<Playthrough, "messages">,
+  messageId: string,
+): boolean {
+  const last = playthrough.messages[playthrough.messages.length - 1];
+  return Boolean(
+    last &&
+      last.id === messageId &&
+      last.role === "assistant" &&
+      !last.chapterId,
+  );
+}
+
+/**
  * What a revert from `anchor` would do, or null when the anchor is not a revertible one.
  *
  * Reverting means: discard the anchor's chapter and every chapter after it (the anchor chapter's

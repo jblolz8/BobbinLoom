@@ -561,6 +561,16 @@ export interface ChatMessageCardProps {
   messageDepth?: number;
   /** Macro context for Display-Only regex replacement/substitution. */
   regexMacroContext?: { userName?: string; charName?: string };
+  /** True only for the live head (latest) assistant message to render `< 1 / N >` swipes. */
+  isHeadAssistant?: boolean;
+  /** Zero-based active swipe candidate index on the head assistant message. */
+  swipeIndex?: number;
+  /** Total swipe candidate count on the head assistant message. */
+  swipeCount?: number;
+  /** True when clicking `>` past the last swipe can generate a new take. */
+  canGenerateSwipe?: boolean;
+  onSelectSwipe?: (messageId: string, index: number) => void;
+  onGenerateNextSwipe?: (msg: ChatMessage) => void;
 }
 
 function ChatMessageCardInner({
@@ -606,8 +616,17 @@ function ChatMessageCardInner({
   displayRegexScripts,
   messageDepth = 0,
   regexMacroContext,
+  isHeadAssistant = false,
+  swipeIndex = 0,
+  swipeCount = 1,
+  canGenerateSwipe = false,
+  onSelectSwipe,
+  onGenerateNextSwipe,
 }: ChatMessageCardProps) {
   const [showRawDisplay, setShowRawDisplay] = useState(false);
+  const imageBusy =
+    isGeneratingImage || isPreviewingImagePrompt || isDeletingImage;
+  const swipeBusy = loading || actionLoading || isEditing || imageBusy;
 
   const displayRegexResult = useMemo(() => {
     if (!displayRegexScripts || displayRegexScripts.length === 0) {
@@ -736,7 +755,7 @@ function ChatMessageCardInner({
                 variant="ghost"
                 className="message-action retry"
                 onClick={() => onRetryRequest(msg)}
-                disabled={actionLoading || loading}
+                disabled={actionLoading || loading || imageBusy}
                 leftIcon={<Icon name="RefreshCw" size={11} />}
               >
                 {isRetrying ? "Retrying…" : "Retry"}
@@ -1048,6 +1067,59 @@ function ChatMessageCardInner({
           >
             Attach Image
           </Button>
+        ) : null}
+
+        {isHeadAssistant &&
+        !isViewingArchive &&
+        (swipeCount > 1 || canGenerateSwipe) ? (
+          <div
+            className="ml-auto inline-flex items-center gap-0.5 rounded-control border border-border-subtle bg-panel/60 px-1 py-0.5 text-xs text-secondary"
+            role="group"
+            aria-label="Response swipes"
+          >
+            {swipeCount > 1 ? (
+              <>
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon="ChevronLeft"
+                  label="Previous swipe"
+                  title="Previous take"
+                  disabled={swipeBusy || swipeIndex <= 0}
+                  onClick={() => onSelectSwipe?.(msg.id, swipeIndex - 1)}
+                />
+                <span className="px-1 font-mono text-2xs tabular-nums select-none">
+                  {swipeIndex + 1} / {swipeCount}
+                </span>
+              </>
+            ) : null}
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="ChevronRight"
+              label={
+                swipeIndex < swipeCount - 1
+                  ? "Next swipe"
+                  : "Generate new swipe"
+              }
+              title={
+                swipeIndex < swipeCount - 1
+                  ? "Next take"
+                  : "Generate another take (swipe)"
+              }
+              disabled={
+                swipeBusy ||
+                (swipeIndex >= swipeCount - 1 && !canGenerateSwipe)
+              }
+              onClick={() => {
+                if (swipeIndex < swipeCount - 1) {
+                  onSelectSwipe?.(msg.id, swipeIndex + 1);
+                } else if (canGenerateSwipe) {
+                  onGenerateNextSwipe?.(msg);
+                }
+              }}
+            />
+          </div>
         ) : null}
       </div>
     </article>

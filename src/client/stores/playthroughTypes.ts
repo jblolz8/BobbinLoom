@@ -20,9 +20,11 @@ import type {
   previewImagePrompt,
   resummarizeChapter,
   retryTurn,
+  retryTurnStream,
   revertToAnchor,
   saveDraft,
   saveMessageImageRequest,
+  selectHeadSwipe,
   sendTurn,
   TokenUsage,
   truncatePlaythrough,
@@ -142,6 +144,8 @@ export interface PlaythroughStoreDeps {
   getPlaythrough: typeof getPlaythrough;
   sendTurn: typeof sendTurn;
   retryTurn: typeof retryTurn;
+  retryTurnStream?: typeof retryTurnStream;
+  selectHeadSwipe?: typeof selectHeadSwipe;
   editMessage: typeof editMessage;
   truncatePlaythrough: typeof truncatePlaythrough;
   revertToAnchor: typeof revertToAnchor;
@@ -163,6 +167,11 @@ export interface PlaythroughStoreDeps {
   imageProgressPollMs: number;
   now: () => number;
 }
+
+export type ResolvedPlaythroughStoreDeps = PlaythroughStoreDeps & {
+  retryTurnStream: typeof retryTurnStream;
+  selectHeadSwipe: typeof selectHeadSwipe;
+};
 
 export interface PlaythroughStoreData {
   playthrough: Playthrough | null;
@@ -264,6 +273,9 @@ export interface PlaythroughStoreActions {
   handleSend: () => Promise<void>;
   handleCancel: () => void;
   startRetry: () => Promise<void>;
+  handleRetryRequest: (msg: ChatMessage) => Promise<void>;
+  handleGenerateNextSwipe: (msg: ChatMessage) => Promise<void>;
+  handleSelectSwipe: (messageId: string, index: number) => Promise<void>;
 
   // Image actions
   handleGenerateImage: (

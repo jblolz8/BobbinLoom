@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
+  applyHeadSwipe,
   applyStatePatch,
   buildMemoryQueryText,
+  captureRetroactiveSwipeCandidate,
+  commitHeadSwipeState,
   getAllMemoryEvents,
+  isHeadAssistantMessage,
   parseUserInput,
   pruneLorebookTimingStates,
   reconcileChaptersAfterTruncation,
   restoreSnapshotState,
   rotateMemoryEvents,
+  syncHeadSwipeActiveMessage,
   takeTurnSnapshot,
 } from "../engine/engine";
 import {
@@ -25,6 +30,8 @@ import type {
   PromptConfig,
   RegexScript,
   ScenarioSeed,
+  StatePatch,
+  SwipeCandidate,
   TurnSnapshot,
 } from "../schemas";
 import type {
@@ -38,6 +45,7 @@ import type {
 import {
   getLorebook,
   getPlaythroughRecord,
+  getPlaythroughRecordAsync,
   mutatePlaythroughAsync,
   updatePlaythroughRecord,
 } from "./store";
@@ -119,7 +127,26 @@ export type TurnExecution = {
   rawOutput?: string;
   /** OpenAI finish_reason ("stop", "length", …) — surfaces truncation diagnostics. */
   finishReason?: string | null;
+  /** Lightweight deterministic swipe bundle for this turn (ADR-0002). */
+  swipeCandidate?: SwipeCandidate;
 };
+
+export type RetryMode = "swipe" | "replace";
+
+export type RetryAssistantTurnOptions = {
+  mode?: RetryMode;
+  onStreamEvent?: (event: TurnStreamEvent) => void;
+  /** Optional preloaded playthrough + validated target (used by `/retry/stream`
+   *  after pre-hijack validation to avoid a redundant synchronous disk read). */
+  preloaded?: {
+    playthrough: Playthrough;
+    validated: ValidatedRetryTarget;
+  };
+};
+
+export type SelectSwipeOutcome =
+  | { ok: true; state: Playthrough; choices?: string[] }
+  | ActionFailure;
 
 export type ActionFailure = {
   ok: false;
@@ -158,6 +185,9 @@ export type TurnOptions = {
   /** Optional incremental stream callback (`thinking` / `narrative` deltas) forwarded
    *  to `provider.generateTurn` during SSE streaming turns. */
   onStreamEvent?: (event: TurnStreamEvent) => void;
+  /** When true, builds and returns a lightweight deterministic `swipeCandidate`
+   *  bundle on `TurnExecution` (used by head-turn swipe generation). */
+  captureSwipeCandidate?: boolean;
 };
 
 function memoryEventsEqual(a: MemoryEvent, b: MemoryEvent): boolean {
@@ -504,7 +534,11 @@ export function mergeConcurrentPlaythroughEdits(
 
   const baseMsgMap = new Map(baseline.messages.map((m) => [m.id, m]));
   const diskMsgMap = new Map(onDisk.messages.map((m) => [m.id, m]));
+  const swipedHeadId = nextState.headSwipeState?.messageId;
   for (const nextMsg of nextState.messages) {
+    // Never graft concurrent edits/images from the previous take onto a newly
+    // generated swipe candidate sharing the anchored head message slot.
+    if (swipedHeadId && nextMsg.id === swipedHeadId) continue;
     const baseMsg = baseMsgMap.get(nextMsg.id);
     const diskMsg = diskMsgMap.get(nextMsg.id);
     if (!baseMsg || !diskMsg) continue;
@@ -676,6 +710,18 @@ export function hasConcurrentGameplayStateConflict(
     return true;
   }
 
+  // Detect concurrent head-turn swipe creation, switching, edits, image updates, or collapse.
+  const diskSwipe = onDisk.headSwipeState;
+  const baseSwipe = baseline.headSwipeState;
+  if (Boolean(diskSwipe) !== Boolean(baseSwipe)) {
+    return true;
+  }
+  if (diskSwipe && baseSwipe) {
+    if (JSON.stringify(diskSwipe) !== JSON.stringify(baseSwipe)) {
+      return true;
+    }
+  }
+
   for (let i = 0; i < onDisk.characters.length; i += 1) {
     const diskChar = onDisk.characters[i];
     const baseChar = baseline.characters[i];
@@ -742,6 +788,48 @@ export async function commitPlaythroughTwoPhase(
           error: `Playthrough state changed while ${actionLabel}; please retry`,
         },
       };
+    }
+    if (nextState.headSwipeState) {
+      const headId = nextState.headSwipeState.messageId;
+      const diskHead = onDisk.messages.find((m) => m.id === headId);
+      const baseHead = baseline.messages.find((m) => m.id === headId);
+      if (
+        diskHead &&
+        baseHead &&
+        (diskHead.content !== baseHead.content ||
+          diskHead.editedAt !== baseHead.editedAt ||
+          JSON.stringify(diskHead.images ?? []) !==
+            JSON.stringify(baseHead.images ?? []))
+      ) {
+        return {
+          result: {
+            ok: false as const,
+            status: 409,
+            error: `Playthrough state changed while ${actionLabel}; please retry`,
+          },
+        };
+      }
+      // Also reject concurrent character portrait writes during a head swipe:
+      // portrait writes collapse `headSwipeState` on disk and cannot be safely
+      // merged into a swipe baseline that predates the portrait.
+      const baseCharById = new Map(baseline.characters.map((c) => [c.id, c]));
+      for (const diskChar of onDisk.characters) {
+        const baseChar = baseCharById.get(diskChar.id);
+        if (!baseChar) continue;
+        if (
+          diskChar.avatarFile !== baseChar.avatarFile ||
+          JSON.stringify(diskChar.avatars ?? []) !==
+            JSON.stringify(baseChar.avatars ?? [])
+        ) {
+          return {
+            result: {
+              ok: false as const,
+              status: 409,
+              error: `Playthrough state changed while ${actionLabel}; please retry`,
+            },
+          };
+        }
+      }
     }
     mergeConcurrentPlaythroughEdits(onDisk, nextState, baseline);
     return {
@@ -912,12 +1000,14 @@ export async function executeTurn(
   const existingMemoryEventIds = new Set(
     playthrough.memoryEvents.map((e) => e.id),
   );
+  const now = new Date().toISOString();
 
   const patchResult = assistantTurn.statePatch
     ? applyStatePatch(
         playthrough,
         assistantTurn.statePatch,
         promptConfig?.characterFormat,
+        { timestamp: now },
       )
     : {
         state: structuredClone(playthrough),
@@ -927,11 +1017,12 @@ export async function executeTurn(
       };
 
   const next = patchResult.state;
-  const now = new Date().toISOString();
   const assistantMessageId = `msg_${randomUUID()}`;
 
   next.turn += 1;
   const currentTurn = next.turn;
+  // Sending any new turn (including Continue AI) commits the active head swipe.
+  commitHeadSwipeState(next);
 
   if (assistantTurn.statePatch?.characterFleshOut?.characterId) {
     const fleshedChar = next.characters.find(
@@ -1030,6 +1121,34 @@ export async function executeTurn(
 
   const hasPatchOrWarnings =
     Boolean(assistantTurn.statePatch) || combinedWarnings.length > 0;
+  const assistantMessage = {
+    id: assistantMessageId,
+    role: "assistant" as const,
+    content: narrative,
+    createdAt: now,
+    durationMs,
+    turn: currentTurn,
+    // What the patch actually did. Recorded whenever the model sent one, even when
+    // nothing was refused — "a patch was sent and none of it was rejected" is the
+    // fact a drift investigation needs. Patch feedback is never re-injected into the
+    // prompt (stateless by design), so without this the only view of it is the
+    // transient Debug panel.
+    ...(hasPatchOrWarnings
+      ? {
+          patchInfo: {
+            applied: patchResult.applied,
+            rejected: patchResult.rejected,
+            warnings: combinedWarnings,
+          },
+        }
+      : {}),
+    ...(activatedLorebookEntries && activatedLorebookEntries.length > 0
+      ? { lorebookActivations: activatedLorebookEntries }
+      : {}),
+    ...(model ? { model } : {}),
+    ...(finishReason ? { finishReason } : {}),
+    ...(options?.chapterOpening ? { chapterOpening: true } : {}),
+  };
   next.messages.push(
     {
       id: `msg_${randomUUID()}`,
@@ -1039,34 +1158,7 @@ export async function executeTurn(
       turn: currentTurn,
       ...(options?.hideUserMessage ? { hidden: true } : {}),
     },
-    {
-      id: assistantMessageId,
-      role: "assistant",
-      content: narrative,
-      createdAt: now,
-      durationMs,
-      turn: currentTurn,
-      // What the patch actually did. Recorded whenever the model sent one, even when
-      // nothing was refused — "a patch was sent and none of it was rejected" is the
-      // fact a drift investigation needs. Patch feedback is never re-injected into the
-      // prompt (stateless by design), so without this the only view of it is the
-      // transient Debug panel.
-      ...(hasPatchOrWarnings
-        ? {
-            patchInfo: {
-              applied: patchResult.applied,
-              rejected: patchResult.rejected,
-              warnings: combinedWarnings,
-            },
-          }
-        : {}),
-      ...(activatedLorebookEntries && activatedLorebookEntries.length > 0
-        ? { lorebookActivations: activatedLorebookEntries }
-        : {}),
-      ...(model ? { model } : {}),
-      ...(finishReason ? { finishReason } : {}),
-      ...(options?.chapterOpening ? { chapterOpening: true } : {}),
-    },
+    assistantMessage,
   );
   next.snapshots = {
     ...(next.snapshots ?? {}),
@@ -1075,11 +1167,17 @@ export async function executeTurn(
   next.updatedAt = now;
 
   // Commit exact single-pass lorebook timing states without re-scanning post-turn.
+  let clearLorebookTimingStates = false;
+  let nextTimingForCandidate:
+    | Playthrough["lorebookTimingStates"]
+    | undefined;
   if (resolvedNextTimingStates !== undefined) {
     if (Object.keys(resolvedNextTimingStates).length > 0) {
       next.lorebookTimingStates = resolvedNextTimingStates;
+      nextTimingForCandidate = structuredClone(resolvedNextTimingStates);
     } else {
       delete next.lorebookTimingStates;
+      clearLorebookTimingStates = true;
     }
   }
 
@@ -1092,6 +1190,70 @@ export async function executeTurn(
     memoryLayers: rotated.memoryLayers,
     updatedAt: rotated.updatedAt,
   });
+
+  // Build lightweight deterministic swipe bundle ONLY when requested by swipe generation (ADR-0002).
+  let swipeCandidate: SwipeCandidate | undefined;
+  if (options?.captureSwipeCandidate) {
+    let resolvedStatePatch: StatePatch | undefined;
+    if (patchResult.appliedPatch) {
+      const { memoryEvents: _omittedDrafts, ...restPatch } =
+        structuredClone(patchResult.appliedPatch);
+      if (Object.keys(restPatch).length > 0) {
+        resolvedStatePatch = restPatch;
+      }
+    }
+    const deterministicIds =
+      patchResult.createdWorldStateIds?.length ||
+      patchResult.createdSimpleCharacterIds?.length
+        ? {
+            ...(patchResult.createdWorldStateIds?.length
+              ? { worldStateIds: [...patchResult.createdWorldStateIds] }
+              : {}),
+            ...(patchResult.createdSimpleCharacterIds?.length
+              ? {
+                  simpleCharacterIds: [
+                    ...patchResult.createdSimpleCharacterIds,
+                  ],
+                  ...(patchResult.createdSimpleCharacterTimestamps?.length
+                    ? {
+                        simpleCharacterTimestamps: [
+                          ...patchResult.createdSimpleCharacterTimestamps,
+                        ],
+                      }
+                    : {}),
+                }
+              : {}),
+            updatedAt: now,
+          }
+        : { updatedAt: now };
+
+    swipeCandidate = {
+      message: structuredClone(assistantMessage),
+      ...(assistantTurn.choices ? { choices: [...assistantTurn.choices] } : {}),
+      ...(resolvedStatePatch ? { resolvedStatePatch } : {}),
+      ...(resolvedStatePatch ? { deterministicIds } : {}),
+      ...(newMemoryEvents.length > 0
+        ? { newEventArtifacts: structuredClone(newMemoryEvents) }
+        : {}),
+      ...(nextTimingForCandidate
+        ? { nextLorebookTimingStates: nextTimingForCandidate }
+        : {}),
+      ...(clearLorebookTimingStates ? { clearLorebookTimingStates: true } : {}),
+      ...(promptConfig?.characterFormat
+        ? { characterFormat: structuredClone(promptConfig.characterFormat) }
+        : {}),
+      turn: currentTurn,
+      ...(hasPatchOrWarnings
+        ? {
+            metadata: {
+              applied: [...patchResult.applied],
+              rejected: [...patchResult.rejected],
+              warnings: [...combinedWarnings],
+            },
+          }
+        : {}),
+    };
+  }
 
   const tokenUsage = buildTokenUsage(
     resolvedPromptUsage,
@@ -1122,21 +1284,82 @@ export async function executeTurn(
     rawInput,
     rawOutput,
     finishReason,
+    ...(swipeCandidate ? { swipeCandidate } : {}),
+  };
+}
+
+export type ValidatedRetryTarget = {
+  assistantIndex: number;
+  originalAssistant: Playthrough["messages"][number];
+  anchor: Playthrough["messages"][number];
+  plan: NonNullable<ReturnType<typeof planDeletion>>;
+  isHead: boolean;
+};
+
+/** Pre-flight retry validation shared by `retryAssistantTurn` and `POST /retry/stream`
+ *  so HTTP 400/404 errors return as clean JSON before hijacking an SSE stream. */
+export function validateRetryTarget(
+  playthrough: Playthrough,
+  assistantMessageId: string,
+): { ok: true; target: ValidatedRetryTarget } | ActionFailure {
+  const assistantIndex = playthrough.messages.findIndex(
+    (message) => message.id === assistantMessageId,
+  );
+  if (assistantIndex === -1) {
+    return { ok: false, status: 404, error: "Message not found" };
+  }
+  const originalAssistant = playthrough.messages[assistantIndex];
+  if (originalAssistant.role !== "assistant") {
+    return {
+      ok: false,
+      status: 400,
+      error: "Only assistant responses can be retried",
+    };
+  }
+  if (originalAssistant.chapterId) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "Archived chapter messages cannot be retried; revert to the chapter first",
+    };
+  }
+
+  const anchorId = retryAnchorMessageId(playthrough, assistantMessageId);
+  const anchor = anchorId
+    ? playthrough.messages.find((message) => message.id === anchorId)
+    : undefined;
+  const plan = anchorId ? planDeletion(playthrough, anchorId) : null;
+  if (!anchor || !plan) {
+    return {
+      ok: false,
+      status: 400,
+      error: "No user message exists before this response",
+    };
+  }
+
+  return {
+    ok: true,
+    target: {
+      assistantIndex,
+      originalAssistant,
+      anchor,
+      plan,
+      isHead: isHeadAssistantMessage(playthrough, assistantMessageId),
+    },
   };
 }
 
 /**
- * Retries an assistant response: deletes forward from the user message of that turn (the shared
- * delete-and-rewind rule, so the world returns to the snapshot of the response being replaced),
- * discards everything after it, then re-runs the turn.
+ * Retries an assistant response:
+ * - In `"replace"` mode (or on any non-head assistant message): deletes forward from the user
+ *   message of that turn, rewinds to its pre-turn snapshot, clears `headSwipeState`, and re-runs.
+ * - In `"swipe"` mode on the head assistant message: preserves the current take as Candidate 0
+ *   (retroactively capturing its deterministic delta if `headSwipeState` wasn't initialized yet),
+ *   runs the new take against the single pre-head snapshot, appends it as Candidate `N-1`,
+ *   activates it, and commits atomically via two-phase locking.
  *
- * Two properties callers rely on:
- *
- *  - **Nothing is written until the model answers.** The deletion happens on a COPY; the failure and
- *    aborted paths return before `updatePlaythroughRecord`, so a retry that does not land leaves the
- *    record byte-identical. That is what lets the chat keep the old response on screen until the new
- *    one arrives.
- *  - **The record first, the images second**, exactly as `truncateChat` and `revertAction` order it.
+ * Nothing is written until the model answers; aborted/failed runs leave the record byte-identical.
  */
 export async function retryAssistantTurn(
   dataDir: string,
@@ -1152,72 +1375,46 @@ export async function retryAssistantTurn(
   globalRegexScripts?: RegexScript[],
   embeddingProvider?: EmbeddingProvider | null,
   getLorebookLookup?: (id: string) => LorebookFile | null,
+  options?: RetryAssistantTurnOptions,
 ): Promise<RetryOutcome> {
-  const playthrough = getPlaythroughRecord(dataDir, playthroughId);
+  const playthrough =
+    options?.preloaded?.playthrough ??
+    (await getPlaythroughRecordAsync(dataDir, playthroughId));
   if (!playthrough) {
     return { ok: false, status: 404, error: "Playthrough not found" };
   }
 
-  const assistantIndex = playthrough.messages.findIndex(
-    (message) => message.id === assistantMessageId,
-  );
-  if (assistantIndex === -1) {
-    return { ok: false, status: 404, error: "Message not found" };
-  }
-  if (playthrough.messages[assistantIndex].role !== "assistant") {
-    return {
-      ok: false,
-      status: 400,
-      error: "Only assistant responses can be retried",
-    };
-  }
-  if (playthrough.messages[assistantIndex].chapterId) {
-    return {
-      ok: false,
-      status: 400,
-      error:
-        "Archived chapter messages cannot be retried; revert to the chapter first",
-    };
+  let validatedTarget: ValidatedRetryTarget;
+  if (options?.preloaded?.validated) {
+    validatedTarget = options.preloaded.validated;
+  } else {
+    const validated = validateRetryTarget(playthrough, assistantMessageId);
+    if (!validated.ok) return validated;
+    validatedTarget = validated.target;
   }
 
-  // The anchor and the plan come from the ENGINE rather than from a walk of this function's own: the
-  // confirmation dialog computes the same two things from the same record, and that is the only
-  // reason the count it shows can be trusted to be the count that goes.
-  const anchorId = retryAnchorMessageId(playthrough, assistantMessageId);
-  const anchor = anchorId
-    ? playthrough.messages.find((message) => message.id === anchorId)
-    : undefined;
-  const plan = anchorId ? planDeletion(playthrough, anchorId) : null;
-  if (!anchor || !plan) {
-    return {
-      ok: false,
-      status: 400,
-      error: "No user message exists before this response",
-    };
-  }
-
+  const { assistantIndex, originalAssistant, anchor, plan, isHead } =
+    validatedTarget;
+  const effectiveMode: RetryMode =
+    options?.mode === "swipe" && isHead ? "swipe" : "replace";
   const userInput = anchor.content;
 
   // Preserve chapter-opening flags on retry: if the original assistant message
   // was a chapter opening, the regenerated one must be too; likewise the
   // synthetic user instruction stays hidden.
-  const originalAssistant = playthrough.messages[assistantIndex];
-  const originalUser = anchor;
   const retryOptions: TurnOptions = {
     chapterOpening: originalAssistant.chapterOpening ?? false,
-    hideUserMessage: originalUser.hidden ?? false,
+    hideUserMessage: anchor.hidden ?? false,
     characterProvider,
     globalRegexScripts,
     embeddingProvider,
+    captureSwipeCandidate: effectiveMode === "swipe",
     ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+    ...(options?.onStreamEvent ? { onStreamEvent: options.onStreamEvent } : {}),
   };
 
-  // The SAME delete-and-rewind `truncateChat` and `revertAction` use: inclusive from the plan's cut,
-  // restoring the snapshot of the first assistant message in the deleted block — which, for a retry,
-  // is the response being replaced — and pruning the snapshots of everything that goes with it.
-  //
-  // On a copy, deliberately: persisting here would throw the tail away before the model has
-  // answered, and a retry that never landed would have destroyed a story.
+  // The SAME delete-and-rewind `truncateChat` and `revertAction` use, on an in-memory copy so
+  // a failed or cancelled retry destroys nothing.
   const base = deleteFrom(playthrough, plan.truncationIndex);
 
   let result: TurnExecution;
@@ -1243,28 +1440,124 @@ export async function retryAssistantTurn(
     return { ok: false, status: 499, error: "Request aborted by the client" };
   }
 
-  // No snapshot pruning here any more: `deleteFrom` already dropped the snapshots of the messages it
-  // deleted, and the regenerated turn brings its own.
+  let nextStateToCommit: Playthrough = result.state;
+  if (effectiveMode === "swipe") {
+    const headId = originalAssistant.id;
+    const preHeadSnapshot = playthrough.snapshots?.[headId];
+    const generatedAssistant =
+      result.state.messages[result.state.messages.length - 1];
+    const anchoredAssistant = {
+      ...structuredClone(generatedAssistant),
+      id: headId,
+    };
+
+    const existingCandidates =
+      playthrough.headSwipeState?.messageId === headId
+        ? structuredClone(playthrough.headSwipeState.candidates)
+        : [
+            captureRetroactiveSwipeCandidate(
+              playthrough,
+              preHeadSnapshot,
+              originalAssistant,
+            ),
+          ];
+
+    const generatedCandidate: SwipeCandidate = result.swipeCandidate
+      ? {
+          ...result.swipeCandidate,
+          message: structuredClone(anchoredAssistant),
+        }
+      : {
+          message: structuredClone(anchoredAssistant),
+          ...(result.choices ? { choices: [...result.choices] } : {}),
+          turn: result.state.turn,
+        };
+
+    const candidates = [...existingCandidates, generatedCandidate];
+    const preservedSnapshots: Record<string, TurnSnapshot> = {
+      ...(playthrough.snapshots ?? {}),
+    };
+    if (!preservedSnapshots[headId] && result.state.snapshots?.[generatedAssistant.id]) {
+      preservedSnapshots[headId] = structuredClone(
+        result.state.snapshots[generatedAssistant.id],
+      );
+    }
+
+    // Preserve all messages prior to the head assistant (keeps user message ID & attached images!)
+    // and anchor the head assistant slot to its stable `headId` with the single pre-head snapshot.
+    nextStateToCommit = {
+      ...result.state,
+      messages: [
+        ...structuredClone(playthrough.messages.slice(0, assistantIndex)),
+        anchoredAssistant,
+      ],
+      snapshots: preservedSnapshots,
+      headSwipeState: {
+        messageId: headId,
+        activeIndex: candidates.length - 1,
+        candidates,
+      },
+    };
+  }
+
   const commitOutcome = await commitPlaythroughTwoPhase(
     dataDir,
     playthroughId,
     playthrough,
-    result.state,
+    nextStateToCommit,
     "retrying",
   );
   if (!commitOutcome.ok) {
     return commitOutcome;
   }
 
-  // Same ordering rule as truncateChat and revertAction: record first, images second — and only on
-  // the success path, because a retry that never landed has deleted nothing to sweep.
-  sweepAfterDeleteForward(dataDir, playthroughId, imagesDir);
+  // Only sweep orphans on destructive replace; head swipes keep sibling candidates' images live.
+  if (effectiveMode === "replace") {
+    sweepAfterDeleteForward(dataDir, playthroughId, imagesDir);
+  }
   return { ok: true, ...result, state: commitOutcome.state };
+}
+
+/**
+ * Deterministically switches the active head-turn swipe candidate (`< 1 / N >`)
+ * under the per-playthrough mutex without minting new IDs or calling any LLM/embedding API.
+ */
+export async function selectHeadSwipeAction(
+  dataDir: string,
+  playthroughId: string,
+  messageId: string,
+  index: number,
+): Promise<SelectSwipeOutcome> {
+  return mutatePlaythroughAsync(dataDir, playthroughId, (fresh) => {
+    if (!fresh) {
+      return {
+        result: {
+          ok: false as const,
+          status: 404,
+          error: "Playthrough not found",
+        },
+      };
+    }
+    const applied = applyHeadSwipe(fresh, messageId, index);
+    if (!applied.ok) {
+      return { result: applied };
+    }
+    return {
+      state: applied.state,
+      result: {
+        ok: true as const,
+        state: applied.state,
+        choices: applied.choices,
+      },
+    };
+  });
 }
 
 /**
  * Rewrites a chat bubble in place. Editing never changes world state and
  * never invalidates snapshots — snapshots hold no message content.
+ * When editing the head assistant message with active swipes, updates ONLY
+ * the active candidate in `headSwipeState` so sibling takes remain intact.
  */
 export function editChatMessage(
   dataDir: string,
@@ -1286,6 +1579,7 @@ export function editChatMessage(
 
   message.content = content;
   message.editedAt = new Date().toISOString();
+  syncHeadSwipeActiveMessage(playthrough, message);
   playthrough.updatedAt = message.editedAt;
 
   updatePlaythroughRecord(dataDir, playthrough);
@@ -1297,7 +1591,7 @@ export function editChatMessage(
  *  so a caller handed a custom data dir sweeps its OWN store — which is what
  *  keeps a temp data dir in a test from sweeping the real `data/images` when a
  *  suite calls truncateChat directly. */
-function defaultImagesDir(dataDir: string): string {
+export function defaultImagesDir(dataDir: string): string {
   return join(dirname(dataDir), "images");
 }
 
@@ -1328,6 +1622,7 @@ function deleteFrom(playthrough: Playthrough, index: number): Playthrough {
     ...playthrough,
     messages: playthrough.messages.slice(0, index),
   };
+  commitHeadSwipeState(next);
   restoreSnapshotState(next, snapshot);
 
   // Permanently drop snapshots belonging to messages that no longer exist.

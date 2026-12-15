@@ -89,6 +89,14 @@ export function remapPlaythroughIdentity(
     }
   }
 
+  if (clone.headSwipeState) {
+    for (const cand of clone.headSwipeState.candidates) {
+      rewriteEvents(cand.newEventArtifacts);
+      rewriteCharacters(cand.retroactiveDelta?.charactersAdded);
+      rewriteCharacters(cand.retroactiveDelta?.charactersUpdated);
+    }
+  }
+
   if (options.timestamp) {
     clone.createdAt = options.timestamp;
     clone.updatedAt = options.timestamp;
@@ -130,6 +138,22 @@ export function remapPlaythroughImageRefs(
       if (char.avatarFile) char.avatarFile = mapFile(char.avatarFile);
       for (const av of char.avatars ?? []) {
         if (av?.file) av.file = mapFile(av.file)!;
+      }
+    }
+  }
+  if (next.headSwipeState) {
+    for (const cand of next.headSwipeState.candidates) {
+      for (const img of cand.message.images ?? []) {
+        if (img?.file) img.file = mapFile(img.file)!;
+      }
+      for (const char of [
+        ...(cand.retroactiveDelta?.charactersAdded ?? []),
+        ...(cand.retroactiveDelta?.charactersUpdated ?? []),
+      ]) {
+        if (char.avatarFile) char.avatarFile = mapFile(char.avatarFile);
+        for (const av of char.avatars ?? []) {
+          if (av?.file) av.file = mapFile(av.file)!;
+        }
       }
     }
   }

@@ -13,7 +13,19 @@ export {
 
 export { applyStatePatch } from "./stateMutations";
 
-export type { ApplyPatchResult } from "./stateMutations";
+export type { ApplyPatchResult, ApplyStatePatchOptions } from "./stateMutations";
+
+export {
+  isHeadAssistantMessage,
+  captureRetroactiveSwipeCandidate,
+  applyHeadSwipe,
+  commitHeadSwipeState,
+  syncHeadSwipeActiveMessage,
+  removeImageFromHeadSwipeCandidates,
+  hasNonActiveSwipeImages,
+} from "./headSwipes";
+
+export type { ApplyHeadSwipeResult } from "./headSwipes";
 
 export {
   DEFAULT_CHARACTER_FORMAT,

@@ -553,8 +553,12 @@ export function CharsTab({
             (c) => c.id === characterId,
           );
           if (!updatedChar) return res.playthrough;
+          const { headSwipeState: _staleSwipe, ...prevWithoutSwipe } = prev;
           return {
-            ...prev,
+            ...prevWithoutSwipe,
+            ...(res.playthrough.headSwipeState
+              ? { headSwipeState: res.playthrough.headSwipeState }
+              : {}),
             characters: prev.characters.map((c) =>
               c.id === characterId
                 ? {

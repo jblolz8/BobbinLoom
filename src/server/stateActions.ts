@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   applyStatePatch,
+  commitHeadSwipeState,
   compareChaptersChronologically,
   getAllMemoryEvents,
   pendingCompactionChapters,
@@ -119,6 +120,7 @@ export function worldStateAction(
       description: (description ?? "").trim(),
     };
     loaded.worldState.push(created);
+    commitHeadSwipeState(loaded);
     loaded.updatedAt = new Date().toISOString();
     updatePlaythroughRecord(dataDir, loaded);
     return {
@@ -142,6 +144,7 @@ export function worldStateAction(
     if (description !== undefined) entry.description = description;
   }
 
+  commitHeadSwipeState(loaded);
   loaded.updatedAt = new Date().toISOString();
   updatePlaythroughRecord(dataDir, loaded);
   return {
@@ -427,6 +430,7 @@ export async function fleshOutCharacterAction(
         result.state.characterTemplates,
       );
     }
+    commitHeadSwipeState(result.state);
     result.state.updatedAt = new Date().toISOString();
     return {
       state: result.state,
@@ -590,6 +594,7 @@ export function revertToSimpleCharacterAction(
 
   const now = new Date().toISOString();
   character.updatedAt = now;
+  commitHeadSwipeState(loaded);
   loaded.updatedAt = now;
 
   const snapshotsList = Object.values(loaded.snapshots ?? {});
@@ -771,6 +776,7 @@ export async function generateNewCharacterAction(
       fresh.activeCharacters.push(charId);
     }
 
+    commitHeadSwipeState(fresh);
     fresh.updatedAt = now;
     return {
       state: fresh,
@@ -1172,6 +1178,7 @@ export async function closeChapterAction(
   }
 
   // Append chapter and reset counter
+  commitHeadSwipeState(loaded);
   loaded.chapters.push(chapter);
   loaded.currentChapterStartedAtTurn = loaded.turn + 1;
   loaded.updatedAt = new Date().toISOString();

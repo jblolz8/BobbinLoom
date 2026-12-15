@@ -46,7 +46,7 @@ const PROMPT_CONTEXT_KEYS = [
 const IGNORED_MEMORY_KEYS = new Set(["embedding", "embeddingModel"]);
 const IGNORED_MESSAGE_KEYS = new Set(["images"]);
 
-function isStructurallyEqual(
+export function isStructurallyEqual(
   a: unknown,
   b: unknown,
   ignoredKeys?: ReadonlySet<string>,
@@ -265,10 +265,17 @@ export function createPlaythroughLifecycleActions(
       }
     }
 
+    const hydratedChoices =
+      initialChoices.length > 0
+        ? initialChoices
+        : (newPlaythrough?.headSwipeState?.candidates[
+            newPlaythrough.headSwipeState.activeIndex
+          ]?.choices ?? []);
+
     set({
       playthrough: newPlaythrough,
       loadingPlaythrough: false,
-      choices: initialChoices,
+      choices: hydratedChoices,
       error: null,
       lastPatchInfo: lastPatched?.patchInfo ?? EMPTY_PATCH_INFO,
       input: nextInput,

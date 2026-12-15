@@ -20,6 +20,7 @@ import {
   withPlaythroughLock,
 } from "../store";
 import { displayTitle, normalizeCreator } from "../../engine/characterCards";
+import { commitHeadSwipeState } from "../../engine/engine";
 import { parseCard } from "../characterCards/parseCard";
 import {
   exportCharacterPackage,
@@ -833,6 +834,7 @@ export const characterRoutes: FastifyPluginAsync<
             playthrough.activeCharacters = Array.from(activeSet);
           }
 
+          commitHeadSwipeState(playthrough);
           playthrough.updatedAt = updated.updatedAt;
           return {
             state: playthrough,

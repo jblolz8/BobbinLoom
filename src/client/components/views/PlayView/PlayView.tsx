@@ -116,6 +116,11 @@ export function PlayView({
   const cancelEdit = usePlaythroughStore((s) => s.cancelEdit);
   const saveEdit = usePlaythroughStore((s) => s.saveEdit);
   const startRetry = usePlaythroughStore((s) => s.startRetry);
+  const handleRetryRequest = usePlaythroughStore((s) => s.handleRetryRequest);
+  const handleGenerateNextSwipe = usePlaythroughStore(
+    (s) => s.handleGenerateNextSwipe,
+  );
+  const handleSelectSwipe = usePlaythroughStore((s) => s.handleSelectSwipe);
   const confirmTruncate = usePlaythroughStore((s) => s.confirmTruncate);
   const confirmRevert = usePlaythroughStore((s) => s.confirmRevert);
   const confirmBranch = usePlaythroughStore((s) => s.confirmBranch);
@@ -316,6 +321,24 @@ export function PlayView({
     },
     [openImageRequestEditor],
   );
+  const handleRetryRequestAction = useCallback(
+    (msg: ChatMessage) => {
+      void handleRetryRequest(msg);
+    },
+    [handleRetryRequest],
+  );
+  const handleGenerateNextSwipeAction = useCallback(
+    (msg: ChatMessage) => {
+      void handleGenerateNextSwipe(msg);
+    },
+    [handleGenerateNextSwipe],
+  );
+  const handleSelectSwipeAction = useCallback(
+    (messageId: string, index: number) => {
+      void handleSelectSwipe(messageId, index);
+    },
+    [handleSelectSwipe],
+  );
   const handleReturnToCurrentChapter = useCallback(
     () => setViewingChapterId(null),
     [setViewingChapterId],
@@ -382,8 +405,10 @@ export function PlayView({
           onStartEdit={startEdit}
           onSaveEdit={handleSaveEditAction}
           onCancelEdit={cancelEdit}
-          onRetryRequest={setRetryTarget}
+          onRetryRequest={handleRetryRequestAction}
           retryingTargetId={retryingTarget?.messageId ?? null}
+          onSelectSwipe={handleSelectSwipeAction}
+          onGenerateNextSwipe={handleGenerateNextSwipeAction}
           onRequestTruncate={setTruncateTarget}
           onRevertRequest={handleRevertRequest}
           onBranchRequest={setBranchTarget}

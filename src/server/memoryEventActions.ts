@@ -1,6 +1,7 @@
 import {
   addMemoryEvent,
   applyMemoryEmbeddings,
+  commitHeadSwipeState,
   deleteMemoryEvent,
   findMemoryEventById,
   getAllMemoryEvents,
@@ -113,6 +114,7 @@ export async function createMemoryEventAction(
       summary,
       ...(embedding ? { embedding, embeddingModel } : {}),
     });
+    commitHeadSwipeState(next);
     return { state: next, result: { ok: true as const, state: next, event } };
   });
 }
@@ -198,6 +200,7 @@ export async function updateMemoryEventAction(
         },
       };
     }
+    commitHeadSwipeState(result.playthrough);
     return {
       state: result.playthrough,
       result: {
@@ -224,6 +227,7 @@ export function deleteMemoryEventAction(
     return { ok: false, status: 404, error: "Memory event not found" };
   }
 
+  commitHeadSwipeState(next);
   updatePlaythroughRecord(dataDir, next);
   return { ok: true, state: next };
 }

@@ -12,9 +12,11 @@ import {
   previewImagePrompt,
   resummarizeChapter,
   retryTurn,
+  retryTurnStream,
   revertToAnchor,
   saveDraft,
   saveMessageImageRequest,
+  selectHeadSwipe,
   sendTurn,
   truncatePlaythrough,
   worldStateAction,
@@ -37,6 +39,7 @@ import {
   type PlaythroughStoreDeps,
   type PlaythroughStoreRuntime,
   type PlaythroughStoreState,
+  type ResolvedPlaythroughStoreDeps,
 } from "./playthroughTypes";
 import { preferencesStore } from "./preferencesStore";
 
@@ -82,11 +85,13 @@ const DEFAULT_DATA: PlaythroughStoreData = {
   imageSaving: false,
 };
 
-function createDefaultDeps(): PlaythroughStoreDeps {
+function createDefaultDeps(): ResolvedPlaythroughStoreDeps {
   return {
     getPlaythrough,
     sendTurn,
     retryTurn,
+    retryTurnStream,
+    selectHeadSwipe,
     editMessage,
     truncatePlaythrough,
     revertToAnchor,
@@ -116,9 +121,21 @@ function createDefaultDeps(): PlaythroughStoreDeps {
 export function createPlaythroughStore(
   overrides?: Partial<PlaythroughStoreDeps>,
 ): StoreApi<PlaythroughStoreState> {
-  const deps: PlaythroughStoreDeps = {
-    ...createDefaultDeps(),
+  const defaultDeps = createDefaultDeps();
+  const deps: ResolvedPlaythroughStoreDeps = {
+    ...defaultDeps,
     ...overrides,
+    // Backward compatibility for tests that stub only `retryTurn` without `retryTurnStream`.
+    retryTurnStream:
+      overrides?.retryTurnStream ??
+      (overrides?.retryTurn
+        ? (playthroughId, messageId, choicesEnabled, onStreamEvent, signal, mode) =>
+            overrides.retryTurn!(playthroughId, messageId, choicesEnabled, signal, {
+              onStreamEvent,
+              mode,
+            })
+        : defaultDeps.retryTurnStream),
+    selectHeadSwipe: overrides?.selectHeadSwipe ?? defaultDeps.selectHeadSwipe,
   };
   const runtime: PlaythroughStoreRuntime = {
     session: createPlaythroughSession(null),
@@ -184,6 +201,9 @@ export function createPlaythroughStore(
       handleSend: turns.handleSend,
       handleCancel: turns.handleCancel,
       startRetry: turns.startRetry,
+      handleRetryRequest: turns.handleRetryRequest,
+      handleGenerateNextSwipe: turns.handleGenerateNextSwipe,
+      handleSelectSwipe: turns.handleSelectSwipe,
 
       // Image actions
       handleGenerateImage: images.handleGenerateImage,

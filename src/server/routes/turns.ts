@@ -1,4 +1,8 @@
-import type { FastifyPluginAsync, FastifyPluginOptions } from "fastify";
+import type {
+  FastifyPluginAsync,
+  FastifyPluginOptions,
+  FastifyReply,
+} from "fastify";
 import { z } from "zod";
 import {
   getLorebook,
@@ -7,13 +11,18 @@ import {
 } from "../store";
 import {
   commitPlaythroughTwoPhase,
+  defaultImagesDir,
   editChatMessage,
   executeTurn,
   retryAssistantTurn,
   revertAction,
+  selectHeadSwipeAction,
   truncateChat,
+  validateRetryTarget,
   type TurnExecution,
 } from "../turnActions";
+import { hasNonActiveSwipeImages } from "../../engine/engine";
+import { sweepOrphansInDataDir } from "../imageStore";
 import type { RevertAnchor } from "../../engine/chapterRevert";
 import type { Playthrough } from "../../schemas";
 import { loadPromptConfig } from "../promptConfigStore";
@@ -21,6 +30,7 @@ import {
   NonRetryableHttpError,
   TimeoutError,
 } from "../provider/openaiClient";
+import type { TurnStreamEvent } from "../provider";
 import type { ProviderManager } from "../providerManager";
 import {
   abortOnClientDisconnect,
@@ -44,6 +54,12 @@ const TurnBody = z.object({
 const RetryBody = z.object({
   messageId: z.string(),
   suggestedChoicesEnabled: z.boolean().default(true),
+  mode: z.enum(["swipe", "replace"]).optional(),
+});
+
+const SwipeBody = z.object({
+  messageId: z.string().min(1),
+  index: z.number().int().min(0),
 });
 
 const EditMessageBody = z.object({
@@ -80,14 +96,81 @@ async function commitTurnExecution(
   playthroughId: string,
   baseline: Playthrough,
   result: TurnExecution,
+  imagesDir?: string,
 ) {
-  return commitPlaythroughTwoPhase(
+  const commitOutcome = await commitPlaythroughTwoPhase(
     dataDir,
     playthroughId,
     baseline,
     result.state,
     "generating",
   );
+  if (commitOutcome.ok && hasNonActiveSwipeImages(baseline)) {
+    try {
+      sweepOrphansInDataDir(dataDir, imagesDir ?? defaultImagesDir(dataDir));
+    } catch {
+      /* best-effort orphan sweep after committing head swipe */
+    }
+  }
+  return commitOutcome;
+}
+
+/** Shared SSE hijack/header/frame/error runner used by `/api/turn/stream` and
+ *  `/api/playthroughs/:id/retry/stream` so SSE wire behavior never drifts. */
+async function runSseTurnStream(
+  reply: FastifyReply,
+  controller: AbortController,
+  run: (
+    onStreamEvent: (streamEvent: TurnStreamEvent) => void,
+    sendEvent: (event: string, payload: unknown) => void,
+  ) => Promise<void>,
+): Promise<void> {
+  const sseHeaders: Record<string, string | number | string[]> = {};
+  for (const [key, value] of Object.entries(reply.getHeaders())) {
+    if (value !== undefined) {
+      sseHeaders[key] = value;
+    }
+  }
+  sseHeaders["Content-Type"] = "text/event-stream; charset=utf-8";
+  sseHeaders["Cache-Control"] = "no-cache, no-transform";
+  sseHeaders.Connection = "keep-alive";
+  sseHeaders["X-Accel-Buffering"] = "no";
+
+  reply.hijack();
+  reply.raw.writeHead(200, sseHeaders);
+  reply.raw.flushHeaders?.();
+
+  const sendEvent = (event: string, payload: unknown) => {
+    if (reply.raw.writableEnded || reply.raw.destroyed) return;
+    reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  const onStreamEvent = (streamEvent: TurnStreamEvent) => {
+    if (controller.signal.aborted) return;
+    if (streamEvent.type === "thinking") {
+      sendEvent("thinking", {});
+    } else {
+      sendEvent("narrative", { delta: streamEvent.delta });
+    }
+  };
+
+  try {
+    await run(onStreamEvent, sendEvent);
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    const status =
+      error instanceof TimeoutError
+        ? 504
+        : error instanceof NonRetryableHttpError
+          ? error.status
+          : 502;
+    const message = error instanceof Error ? error.message : String(error);
+    sendEvent("error", { error: message, status });
+  } finally {
+    if (!reply.raw.writableEnded) {
+      reply.raw.end();
+    }
+  }
 }
 
 function formatTurnResponse(result: TurnExecution, state: Playthrough) {
@@ -168,6 +251,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       body.playthroughId,
       playthrough,
       result,
+      imagesDir,
     );
     if (!commitOutcome.ok) {
       return reply
@@ -204,27 +288,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     const promptConfig = loadPromptConfig(settingsDir).promptConfig;
 
     const controller = abortOnClientDisconnect(reply);
-    const sseHeaders: Record<string, string | number | string[]> = {};
-    for (const [key, value] of Object.entries(reply.getHeaders())) {
-      if (value !== undefined) {
-        sseHeaders[key] = value;
-      }
-    }
-    sseHeaders["Content-Type"] = "text/event-stream; charset=utf-8";
-    sseHeaders["Cache-Control"] = "no-cache, no-transform";
-    sseHeaders.Connection = "keep-alive";
-    sseHeaders["X-Accel-Buffering"] = "no";
-
-    reply.hijack();
-    reply.raw.writeHead(200, sseHeaders);
-    reply.raw.flushHeaders?.();
-
-    const sendEvent = (event: string, payload: unknown) => {
-      if (reply.raw.writableEnded || reply.raw.destroyed) return;
-      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    try {
+    await runSseTurnStream(reply, controller, async (onStreamEvent, sendEvent) => {
       const result = await executeTurn(
         playthrough,
         body.input,
@@ -238,14 +302,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           globalRegexScripts,
           embeddingProvider,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
-          onStreamEvent: (streamEvent) => {
-            if (controller.signal.aborted) return;
-            if (streamEvent.type === "thinking") {
-              sendEvent("thinking", {});
-            } else {
-              sendEvent("narrative", { delta: streamEvent.delta });
-            }
-          },
+          onStreamEvent,
         },
         promptConfig,
       );
@@ -257,6 +314,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         body.playthroughId,
         playthrough,
         result,
+        imagesDir,
       );
 
       if (controller.signal.aborted) return;
@@ -270,21 +328,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       }
 
       sendEvent("done", formatTurnResponse(result, commitOutcome.state));
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      const status =
-        error instanceof TimeoutError
-          ? 504
-          : error instanceof NonRetryableHttpError
-            ? error.status
-            : 502;
-      const message = error instanceof Error ? error.message : String(error);
-      sendEvent("error", { error: message, status });
-    } finally {
-      if (!reply.raw.writableEnded) {
-        reply.raw.end();
-      }
-    }
+    });
   });
 
   app.post("/api/playthroughs/:id/retry", async (request, reply) => {
@@ -314,6 +358,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       loadAppSettings(settingsDir).globalRegexScripts,
       providerManager.getEmbeddingProvider(),
       getLorebookLookup,
+      { mode: body.mode ?? "replace" },
     );
 
     if (controller.signal.aborted) return;
@@ -322,6 +367,100 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       return reply.code(result.status).send({ error: result.error });
 
     return formatTurnResponse(result, result.state);
+  });
+
+  app.post("/api/playthroughs/:id/retry/stream", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      RetryBody,
+      request.body ?? {},
+      reply,
+      "retry stream request",
+    );
+    if (!body) return;
+
+    const playthrough = await getPlaythroughRecordAsync(dataDir, params.id);
+    if (!playthrough) {
+      return reply.code(404).send({ error: "Playthrough not found" });
+    }
+
+    const validated = validateRetryTarget(playthrough, body.messageId);
+    if (!validated.ok) {
+      return reply.code(validated.status).send({ error: validated.error });
+    }
+
+    const resolvedMode =
+      body.mode ?? (validated.target.isHead ? "swipe" : "replace");
+
+    const provider = providerManager.getProvider();
+    const contextWindow = providerManager.getContextWindow();
+    const characterProvider = providerManager.getProvider(
+      providerManager.characterTextProviderId() ?? undefined,
+    );
+    const embeddingProvider = providerManager.getEmbeddingProvider();
+    const globalRegexScripts = loadAppSettings(settingsDir).globalRegexScripts;
+    const promptConfig = loadPromptConfig(settingsDir).promptConfig;
+
+    const controller = abortOnClientDisconnect(reply);
+    await runSseTurnStream(reply, controller, async (onStreamEvent, sendEvent) => {
+      const result = await retryAssistantTurn(
+        dataDir,
+        params.id,
+        body.messageId,
+        provider,
+        body.suggestedChoicesEnabled,
+        contextWindow,
+        controller.signal,
+        promptConfig,
+        imagesDir,
+        characterProvider,
+        globalRegexScripts,
+        embeddingProvider,
+        getLorebookLookup,
+        {
+          mode: resolvedMode,
+          onStreamEvent,
+          preloaded: {
+            playthrough,
+            validated: validated.target,
+          },
+        },
+      );
+
+      if (controller.signal.aborted) return;
+
+      if (!result.ok) {
+        sendEvent("error", { error: result.error, status: result.status });
+        return;
+      }
+
+      sendEvent("done", formatTurnResponse(result, result.state));
+    });
+  });
+
+  app.post("/api/playthroughs/:id/swipe", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      SwipeBody,
+      request.body ?? {},
+      reply,
+      "swipe request",
+    );
+    if (!body) return;
+
+    const result = await selectHeadSwipeAction(
+      dataDir,
+      params.id,
+      body.messageId,
+      body.index,
+    );
+    if (!result.ok) {
+      return reply.code(result.status).send({ error: result.error });
+    }
+    return {
+      state: result.state,
+      ...(result.choices ? { choices: result.choices } : {}),
+    };
   });
 
   app.put(
