@@ -125,6 +125,51 @@ export function compileCharacterDescriptions(state: Playthrough): string {
     .join("\n\n");
 }
 
+function compileActiveCastTemplateField(
+  state: Playthrough,
+  selector: (tpl: CharacterTemplate) => string | undefined,
+): string {
+  const activeSet = new Set(state.activeCharacters ?? []);
+  const activeChars = state.characters.filter((c) => activeSet.has(c.id));
+  if (activeChars.length === 0) return "";
+
+  const playerName = state.playerCharacter.name;
+  const blocks: Array<{ name: string; text: string }> = [];
+  for (const character of activeChars) {
+    if (!character.templateId) continue;
+    const tpl = state.characterTemplates.find(
+      (t) => t.id === character.templateId,
+    );
+    const raw = (tpl ? selector(tpl) : undefined)?.trim() ?? "";
+    if (!raw) continue;
+    blocks.push({
+      name: character.name,
+      text: expandMacros(raw, character.name, playerName),
+    });
+  }
+  if (blocks.length === 0) return "";
+  if (blocks.length === 1) return blocks[0].text;
+  return blocks.map((b) => `${b.name}:\n${b.text}`).join("\n\n");
+}
+
+/**
+ * Compile all active (in-scene) characters' `personality` fields in ST Group Chat
+ * `APPEND` order, resolving each character's own `{{char}}` and `{{user}}` macros.
+ * Returns `""` when no active character has a non-empty `personality`.
+ */
+export function compileCharacterPersonalities(state: Playthrough): string {
+  return compileActiveCastTemplateField(state, (tpl) => tpl.personality);
+}
+
+/**
+ * Compile all active (in-scene) characters' `mesExample` fields in ST Group Chat
+ * `APPEND` order, resolving each character's own `{{char}}` and `{{user}}` macros.
+ * Returns `""` when no active character has a non-empty `mesExample`.
+ */
+export function compileDialogueExamples(state: Playthrough): string {
+  return compileActiveCastTemplateField(state, (tpl) => tpl.mesExample);
+}
+
 /**
  * Compile the player character's static persona profile (`personaDescription` / `{{persona}}`).
  */
@@ -885,6 +930,8 @@ export function assembleTurnPrompt(
 
   // ── Compile ST-compatible static surfaces & run sequential macro bus ──
   const compiledCharDescription = compileCharacterDescriptions(state);
+  const compiledCharPersonality = compileCharacterPersonalities(state);
+  const compiledMesExamples = compileDialogueExamples(state);
   const compiledPersonaDescription = compilePlayerPersona(state);
   const compiledScenario = state.scenarioDescription?.trim() ?? "";
 
@@ -907,12 +954,12 @@ export function assembleTurnPrompt(
     groupNames: compiledGroupNames,
     playthroughTags: state.tags,
     charDescription: compiledCharDescription,
-    charPersonality: "",
+    charPersonality: compiledCharPersonality,
     personaDescription: compiledPersonaDescription,
     scenario: compiledScenario,
     worldInfoBefore: lorebookBefore,
     worldInfoAfter: lorebookAfter,
-    mesExamples: "",
+    mesExamples: compiledMesExamples,
     maxContext: budget.contextWindow,
     maxResponse: budget.reserveOutputTokens,
     lastMessage: effectiveInputRaw || lastVisibleMsg?.content || "",
@@ -952,9 +999,21 @@ export function assembleTurnPrompt(
   const omitPlayerProfile =
     macroResult.emittedSurfaces.has("personaDescription");
   const omitScenarioInRuntime = macroResult.emittedSurfaces.has("scenario");
+  const omitPersonalityInRuntime =
+    macroResult.emittedSurfaces.has("charPersonality");
+  const omitMesExamplesInRuntime =
+    macroResult.emittedSurfaces.has("mesExamples");
   const scenarioRuntimeBlock =
     compiledScenario && !omitScenarioInRuntime
       ? `SCENARIO\n${compiledScenario}`
+      : "";
+  const personalityRuntimeBlock =
+    compiledCharPersonality && !omitPersonalityInRuntime
+      ? `CHARACTER PERSONALITY\n${compiledCharPersonality}`
+      : "";
+  const mesExamplesRuntimeBlock =
+    compiledMesExamples && !omitMesExamplesInRuntime
+      ? `DIALOGUE EXAMPLES\n${compiledMesExamples}`
       : "";
 
   const memoryQueryText = buildMemoryQueryText(
@@ -980,6 +1039,8 @@ export function assembleTurnPrompt(
     memories,
     storySoFarSection,
     scenarioRuntimeBlock,
+    personalityRuntimeBlock,
+    mesExamplesRuntimeBlock,
     "CURRENT STATE",
     stateSummary,
     "PARSED INPUT",
@@ -997,10 +1058,14 @@ export function assembleTurnPrompt(
         return lorebookAfter;
       case ENGINE_MARKER_IDS.CHAR_DESCRIPTION:
         return compiledCharDescription;
+      case ENGINE_MARKER_IDS.CHAR_PERSONALITY:
+        return compiledCharPersonality;
       case ENGINE_MARKER_IDS.PERSONA_DESCRIPTION:
         return compiledPersonaDescription;
       case ENGINE_MARKER_IDS.SCENARIO:
         return compiledScenario;
+      case ENGINE_MARKER_IDS.DIALOGUE_EXAMPLES:
+        return compiledMesExamples;
       case ENGINE_MARKER_IDS.WORLD_RUNTIME_STATE:
         return worldRuntimeBlock;
       case ENGINE_MARKER_IDS.OUTPUT_FORMAT:
@@ -1038,15 +1103,17 @@ export function assembleTurnPrompt(
       authoredModulesChars += content.length;
     } else if (
       entry.id === ENGINE_MARKER_IDS.CHAR_DESCRIPTION ||
+      entry.id === ENGINE_MARKER_IDS.CHAR_PERSONALITY ||
+      entry.id === ENGINE_MARKER_IDS.DIALOGUE_EXAMPLES ||
       entry.id === ENGINE_MARKER_IDS.PERSONA_DESCRIPTION ||
       entry.id === ENGINE_MARKER_IDS.SCENARIO
     ) {
       emittedMarkerStateChars += content.length;
-    } else if (
-      entry.id === ENGINE_MARKER_IDS.WORLD_RUNTIME_STATE &&
-      scenarioRuntimeBlock
-    ) {
-      emittedMarkerStateChars += scenarioRuntimeBlock.length;
+    } else if (entry.id === ENGINE_MARKER_IDS.WORLD_RUNTIME_STATE) {
+      emittedMarkerStateChars +=
+        scenarioRuntimeBlock.length +
+        personalityRuntimeBlock.length +
+        mesExamplesRuntimeBlock.length;
     }
 
     if (!marker && entry.injectionPosition === 1) {

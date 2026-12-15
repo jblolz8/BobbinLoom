@@ -4,12 +4,15 @@ export {
   createInitialPlaythrough,
   createPlaythroughFromSeed,
   createBlankPlaythrough,
+  applyCardGreetingToPlaythrough,
   stripSnapshotEmbeddings,
   takeTurnSnapshot,
   restoreSnapshotState,
   ensureMessageTurns,
   buildMockAssistantTurn,
 } from "./playthroughFactory";
+
+export type { CardGreetingOption } from "./playthroughFactory";
 
 export { applyStatePatch } from "./stateMutations";
 
@@ -117,3 +120,20 @@ export {
 } from "./playthroughIdentity";
 
 export type { RemapPlaythroughIdentityOptions } from "./playthroughIdentity";
+
+export {
+  normalizeStringList,
+  normalizeIdList,
+  convertCharacterBookToLorebook,
+  convertLorebooksToCharacterBook,
+  collectCharacterGreetings,
+  expandCharacterGreetings,
+  buildCardGreetingOpening,
+  buildCcv2CardPayload,
+} from "./ccv2Interop";
+
+export type {
+  RawCharacterBook,
+  RawCharacterBookEntry,
+  Ccv2CardV2Payload,
+} from "./ccv2Interop";

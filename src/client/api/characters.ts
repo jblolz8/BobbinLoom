@@ -5,6 +5,7 @@ import type {
   Playthrough,
 } from "../../schemas";
 import { ApiError, parseApiErrorMessage, request } from "./client";
+import { notifyLorebooksUpdated } from "./lorebooks";
 import {
   downloadBlob,
   parseContentDispositionFilename,
@@ -32,7 +33,23 @@ function notifyCharactersUpdated() {
 }
 
 export type CharacterTemplateUpdate = Partial<
-  Pick<CharacterTemplate, "name" | "title" | "creator" | "cardVersion" | "parentId" | "content" | "creatorNotes" | "tags">
+  Pick<
+    CharacterTemplate,
+    | "name"
+    | "title"
+    | "creator"
+    | "cardVersion"
+    | "parentId"
+    | "content"
+    | "creatorNotes"
+    | "scenario"
+    | "personality"
+    | "mesExample"
+    | "firstMes"
+    | "alternateGreetings"
+    | "linkedLorebookIds"
+    | "tags"
+  >
 >;
 
 export type SaveToLibraryResult = {
@@ -40,13 +57,21 @@ export type SaveToLibraryResult = {
   created: boolean;
 };
 
+export type ImportedLorebookSummary = {
+  id: string;
+  name: string;
+  entryCount: number;
+};
+
 export type ImportCharacterResult = {
   record: CharacterTemplate;
   records?: CharacterTemplate[];
   created: boolean;
+  importedLorebook?: ImportedLorebookSummary;
 };
 
-/** Import a CCv2 card (PNG with embedded `chara` JSON, or standalone JSON).
+/** Import a CCv2/CCv3 card (PNG with embedded `ccv3`/`chara` JSON, or standalone JSON)
+ *  or a BobbinLoom character package.
  *  `dataBase64` is the raw file content base64-encoded (no data: prefix). */
 export async function importCharacter(
   fileName: string,
@@ -57,6 +82,9 @@ export async function importCharacter(
     body: JSON.stringify({ fileName, dataBase64 }),
   });
   notifyCharactersUpdated();
+  if (res.importedLorebook) {
+    notifyLorebooksUpdated();
+  }
   return res;
 }
 
@@ -206,6 +234,49 @@ export async function downloadCharacterExport(
     `${fallbackSlug}.chara.${actualFormat}`,
   );
 
+  const blob = await res.blob();
+  downloadBlob(blob, filename);
+  return actualFormat;
+}
+
+export type CharacterCcv2ExportOptions = {
+  format: "png" | "json";
+  includeLorebooks?: boolean;
+};
+
+export async function downloadCharacterCcv2Export(
+  id: string,
+  name: string,
+  options: CharacterCcv2ExportOptions,
+): Promise<"png" | "json"> {
+  const res = await fetch(
+    `/api/characters/${encodeURIComponent(id)}/export-ccv2`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        format: options.format,
+        includeLorebooks: options.includeLorebooks ?? true,
+      }),
+    },
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      parseApiErrorMessage(
+        text,
+        res.status,
+        "Failed to export CCv2 character card.",
+      ),
+    );
+  }
+  const actualFormat = (res.headers.get("X-Export-Format") ||
+    options.format) as "png" | "json";
+  const fallbackSlug = sanitizeFilenameSlug(name, "character");
+  const filename = parseContentDispositionFilename(
+    res.headers.get("Content-Disposition"),
+    `${fallbackSlug}.ccv2.${actualFormat}`,
+  );
   const blob = await res.blob();
   downloadBlob(blob, filename);
   return actualFormat;

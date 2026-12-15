@@ -17,6 +17,10 @@ import {
 } from "../schemas";
 import { parseClothingFromContent } from "./characterSections";
 import {
+  buildCardGreetingOpening,
+  expandCharacterGreetings,
+} from "./ccv2Interop";
+import {
   DEMO_TEMPLATE,
   ITEMS,
   STARTER_INVENTORY,
@@ -289,6 +293,57 @@ export function createPlaythroughFromSeed(
     createdAt,
     updatedAt: createdAt,
   };
+}
+
+export type CardGreetingOption = {
+  /** Template ID of the selected cast member whose greeting starts the playthrough. */
+  characterTemplateId: string;
+  /** 0-based index into that character's collected greetings (`firstMes` + `alternateGreetings`). */
+  greetingIndex?: number;
+};
+
+/**
+ * Seed a fresh turn-0 playthrough with an expanded Card Greeting (and Phase 9A
+ * turn-0 `headSwipeState` when the character has 2+ greetings).
+ * Returns `{ ok: true }` when applied, or `{ ok: false, error }` when the
+ * template is missing from the playthrough's cast or has no greetings.
+ */
+export function applyCardGreetingToPlaythrough(
+  playthrough: Playthrough,
+  option: CardGreetingOption,
+): { ok: true } | { ok: false; error: string } {
+  const template = playthrough.characterTemplates.find(
+    (t) => t.id === option.characterTemplateId,
+  );
+  if (!template) {
+    return {
+      ok: false,
+      error: "Selected greeting character is not part of this playthrough's cast.",
+    };
+  }
+  const greetings = expandCharacterGreetings(
+    template,
+    playthrough.playerCharacter.name,
+  );
+  if (greetings.length === 0) {
+    return {
+      ok: false,
+      error: `Character "${template.name}" has no greetings configured.`,
+    };
+  }
+  const { message, headSwipeState } = buildCardGreetingOpening(
+    greetings,
+    option.greetingIndex ?? 0,
+    playthrough.createdAt,
+    () => newId("msg"),
+  );
+  playthrough.messages = [message];
+  if (headSwipeState) {
+    playthrough.headSwipeState = headSwipeState;
+  } else {
+    delete playthrough.headSwipeState;
+  }
+  return { ok: true };
 }
 
 export function createBlankPlaythrough(

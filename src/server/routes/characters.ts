@@ -27,6 +27,7 @@ import {
   importCharacterPackage,
   tryExtractBobbinLoomCharacterPackage,
 } from "../characterCards/characterPackage";
+import { exportCharacterCcv2 } from "../characterCards/ccv2Export";
 import {
   CharacterFormatSchema,
   ClothingItemSchema,
@@ -69,6 +70,12 @@ const UpdateCharacterBody = z.object({
   parentId: z.string().nullable().optional(),
   content: z.string().optional(),
   creatorNotes: z.string().optional(),
+  scenario: z.string().optional(),
+  personality: z.string().optional(),
+  mesExample: z.string().optional(),
+  firstMes: z.string().optional(),
+  alternateGreetings: z.array(z.string()).optional(),
+  linkedLorebookIds: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional(),
   startingClothing: z.array(ClothingItemSchema).optional(),
 });
@@ -97,6 +104,7 @@ export type CharacterRoutesOptions = {
   dataDir?: string;
   imagesDir?: string;
   charactersDir?: string;
+  lorebooksDir?: string;
   settingsDir?: string;
   providerManager?: Pick<ProviderManager, "getProvider" | "getTagProvider"> &
     Partial<
@@ -113,6 +121,7 @@ export const characterRoutes: FastifyPluginAsync<
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir;
   const charactersDir = options.charactersDir;
+  const lorebooksDir = options.lorebooksDir;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const providerManager = options.providerManager ?? defaultProviderManager;
   app.get("/api/characters", async () => {
@@ -234,6 +243,40 @@ export const characterRoutes: FastifyPluginAsync<
       .send(exported.buffer);
   });
 
+  // Export any character card in standard `chara_card_v2` (.png or .json) format.
+  app.post("/api/characters/:id/export-ccv2", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      z.object({
+        format: z.enum(["png", "json"]).optional(),
+        includeLorebooks: z.boolean().optional(),
+      }),
+      request.body ?? {},
+      reply,
+      "character CCv2 export request",
+    );
+    if (!body) return;
+    const exported = await exportCharacterCcv2(
+      params.id,
+      {
+        format: body.format ?? "png",
+        includeLorebooks: body.includeLorebooks ?? true,
+      },
+      { charactersDir, lorebooksDir },
+    );
+    if (!exported) {
+      return reply.code(404).send({ error: "Character not found" });
+    }
+    return reply
+      .header(
+        "Content-Disposition",
+        `attachment; filename="${exported.fileName}"`,
+      )
+      .header("X-Export-Format", exported.actualFormat)
+      .type(exported.mimeType)
+      .send(exported.buffer);
+  });
+
   // Import a BobbinLoom character package (.webp, .png, .json) or a CCv2 card (PNG/JSON).
   // Route-level bodyLimit override: Fastify 4 only honors the TOP-LEVEL option,
   // so multi-MB card PNGs and multi-card family bundles are accepted here.
@@ -285,10 +328,16 @@ export const characterRoutes: FastifyPluginAsync<
           });
         }
 
-        const result = importCharacterCard(card, bytes, kind, charactersDir);
-        return reply
-          .code(result.created ? 201 : 200)
-          .send({ record: result.record, created: result.created });
+        const result = importCharacterCard(card, bytes, kind, charactersDir, {
+          lorebooksDir,
+        });
+        return reply.code(result.created ? 201 : 200).send({
+          record: result.record,
+          created: result.created,
+          ...(result.importedLorebook
+            ? { importedLorebook: result.importedLorebook }
+            : {}),
+        });
       } catch (e) {
         return reply
           .code(400)

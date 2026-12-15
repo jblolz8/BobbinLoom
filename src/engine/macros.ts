@@ -83,6 +83,7 @@ export type EmittedSurface =
   | "charDescription"
   | "personaDescription"
   | "charPersonality"
+  | "mesExamples"
   | "scenario"
   | "worldInfoBefore"
   | "worldInfoAfter";
@@ -233,7 +234,11 @@ function evaluateSingleMacro(
       return value;
     }
     case "mesexamples":
-      return ctx.mesExamples ?? "";
+    case "dialogueexamples": {
+      const value = ctx.mesExamples ?? "";
+      if (value.trim()) emittedSurfaces.add("mesExamples");
+      return value;
+    }
     case "maxcontext":
     case "maxprompt":
       return ctx.maxContext !== undefined ? String(ctx.maxContext) : "";
@@ -427,6 +432,11 @@ export function evaluatePromptMacros(
         (ctx.charPersonality ?? "").trim()
       ) {
         emittedSurfaces.add("charPersonality");
+      } else if (
+        entry.id === "dialogueExamples" &&
+        (ctx.mesExamples ?? "").trim()
+      ) {
+        emittedSurfaces.add("mesExamples");
       } else if (entry.id === "scenario" && (ctx.scenario ?? "").trim()) {
         emittedSurfaces.add("scenario");
       } else if (

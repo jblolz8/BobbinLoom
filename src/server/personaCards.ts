@@ -7,12 +7,12 @@ import {
   type PlayerPersona,
 } from "../schemas";
 import {
+  encodePngCharaChunk,
   extractCharaPayload,
   PNG_SIG,
   parseCharaJsonPayload,
 } from "./characterCards/pngText";
 import { transcodeToPng, transcodeToWebp } from "./imageTranscode";
-import { crc32 } from "./playthroughArchive/zip";
 import {
   createPersonaRecord,
   getPersona,
@@ -20,6 +20,8 @@ import {
   PERSONAS_DIR,
   savePersonaAvatar,
 } from "./store";
+
+export { encodePngCharaChunk };
 
 const WEBP_BLOM_FOURCC = "BLOM";
 
@@ -46,60 +48,6 @@ export type PersonaCardPayload = {
     profileBase64?: string;
   };
 };
-
-/** Inject a `tEXt` chunk (`chara\0<base64>`) immediately before `IEND` in a PNG buffer. */
-export function encodePngCharaChunk(
-  pngBytes: Buffer,
-  jsonPayload: string,
-): Buffer {
-  if (pngBytes.length < 8 || !pngBytes.subarray(0, 8).equals(PNG_SIG)) {
-    throw new Error("Invalid PNG buffer");
-  }
-  const keyword = Buffer.from("chara\0", "latin1");
-  const base64Text = Buffer.from(
-    Buffer.from(jsonPayload, "utf8").toString("base64"),
-    "latin1",
-  );
-  const chunkData = Buffer.concat([keyword, base64Text]);
-  const chunkType = Buffer.from("tEXt", "ascii");
-  const chunkLen = Buffer.alloc(4);
-  chunkLen.writeUInt32BE(chunkData.length, 0);
-  const chunkCrc = Buffer.alloc(4);
-  chunkCrc.writeUInt32BE(crc32(Buffer.concat([chunkType, chunkData])), 0);
-  const textChunk = Buffer.concat([chunkLen, chunkType, chunkData, chunkCrc]);
-
-  // Walk PNG chunks, stripping any existing `chara` tEXt/iTXt chunk and inserting before IEND
-  const chunks: Buffer[] = [pngBytes.subarray(0, 8)];
-  let offset = 8;
-  let inserted = false;
-  while (offset + 8 <= pngBytes.length) {
-    const len = pngBytes.readUInt32BE(offset);
-    const type = pngBytes.toString("ascii", offset + 4, offset + 8);
-    const totalChunkLen = 8 + len + 4;
-    if (offset + totalChunkLen > pngBytes.length) break;
-
-    if (type === "tEXt" || type === "iTXt") {
-      const data = pngBytes.subarray(offset + 8, offset + 8 + len);
-      const nul = data.indexOf(0);
-      if (nul > 0 && data.toString("latin1", 0, nul) === "chara") {
-        offset += totalChunkLen;
-        continue;
-      }
-    }
-
-    if (type === "IEND" && !inserted) {
-      chunks.push(textChunk);
-      inserted = true;
-    }
-    chunks.push(pngBytes.subarray(offset, offset + totalChunkLen));
-    offset += totalChunkLen;
-  }
-
-  if (!inserted) {
-    chunks.push(textChunk);
-  }
-  return Buffer.concat(chunks);
-}
 
 export function isWebpBuffer(bytes: Buffer): boolean {
   return (

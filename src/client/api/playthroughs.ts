@@ -138,6 +138,11 @@ export function getPlaythrough(id: string): Promise<Playthrough> {
   return request<Playthrough>(`/api/playthroughs/${id}`);
 }
 
+export type CardGreetingOption = {
+  characterTemplateId: string;
+  greetingIndex?: number;
+};
+
 export function createPlaythrough(
   name: string,
   personaId?: string,
@@ -145,6 +150,7 @@ export function createPlaythrough(
   blank?: boolean,
   lorebookIds?: string[],
   setting?: string,
+  cardGreeting?: CardGreetingOption,
 ): Promise<Playthrough> {
   return request<Playthrough>("/api/playthroughs", {
     method: "POST",
@@ -155,6 +161,7 @@ export function createPlaythrough(
       blank,
       lorebookIds,
       setting,
+      ...(cardGreeting ? { cardGreeting } : {}),
     }),
   });
 }

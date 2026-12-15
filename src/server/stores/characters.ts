@@ -17,6 +17,11 @@ import {
   normalizeCreator,
   normalizeTags,
 } from "../../engine/characterCards";
+import {
+  convertCharacterBookToLorebook,
+  normalizeIdList,
+  normalizeStringList,
+} from "../../engine/ccv2Interop";
 import { DEMO_TEMPLATE } from "../../engine/demoData";
 import { cleanTag } from "../../engine/tagTaxonomy";
 import type { CharacterTemplate } from "../../schemas";
@@ -32,6 +37,7 @@ import {
   readJsonFile,
 } from "../persistence";
 import { slugify, uniqueSlug } from "../slugs";
+import { getLorebook, saveLorebook, uniqueLorebookId } from "./lorebooks";
 import { ensureStoreDir, findFolderContainingId } from "./shared";
 
 export const CHARACTERS_DIR = join(process.cwd(), "data", "characters");
@@ -500,6 +506,12 @@ export type CreateCharacterInitial = Partial<
     | "parentId"
     | "content"
     | "creatorNotes"
+    | "scenario"
+    | "personality"
+    | "mesExample"
+    | "firstMes"
+    | "alternateGreetings"
+    | "linkedLorebookIds"
     | "tags"
     | "startingClothing"
   >
@@ -528,6 +540,24 @@ export function createCharacterTemplateRecord(
   const normalizedParentId = initial.parentId?.trim()
     ? initial.parentId.trim()
     : undefined;
+  const normalizedScenario = initial.scenario?.trim()
+    ? initial.scenario
+    : undefined;
+  const normalizedPersonality = initial.personality?.trim()
+    ? initial.personality
+    : undefined;
+  const normalizedMesExample = initial.mesExample?.trim()
+    ? initial.mesExample
+    : undefined;
+  const normalizedFirstMes = initial.firstMes?.trim()
+    ? initial.firstMes
+    : undefined;
+  const normalizedAlternateGreetings = normalizeStringList(
+    initial.alternateGreetings,
+  );
+  const normalizedLinkedLorebookIds = normalizeIdList(
+    initial.linkedLorebookIds,
+  );
   const template: CharacterTemplate = {
     id,
     name,
@@ -537,6 +567,16 @@ export function createCharacterTemplateRecord(
     ...(normalizedParentId ? { parentId: normalizedParentId } : {}),
     ...(initial.creatorNotes !== undefined
       ? { creatorNotes: initial.creatorNotes }
+      : {}),
+    ...(normalizedScenario ? { scenario: normalizedScenario } : {}),
+    ...(normalizedPersonality ? { personality: normalizedPersonality } : {}),
+    ...(normalizedMesExample ? { mesExample: normalizedMesExample } : {}),
+    ...(normalizedFirstMes ? { firstMes: normalizedFirstMes } : {}),
+    ...(normalizedAlternateGreetings
+      ? { alternateGreetings: normalizedAlternateGreetings }
+      : {}),
+    ...(normalizedLinkedLorebookIds
+      ? { linkedLorebookIds: normalizedLinkedLorebookIds }
       : {}),
     version: 1,
     summary: "",
@@ -611,6 +651,32 @@ export function updateCharacterTemplateRecord(
             ? updates.cardVersion.trim()
             : undefined,
         }
+      : {}),
+    ...("scenario" in updates
+      ? { scenario: updates.scenario?.trim() ? updates.scenario : undefined }
+      : {}),
+    ...("personality" in updates
+      ? {
+          personality: updates.personality?.trim()
+            ? updates.personality
+            : undefined,
+        }
+      : {}),
+    ...("mesExample" in updates
+      ? {
+          mesExample: updates.mesExample?.trim()
+            ? updates.mesExample
+            : undefined,
+        }
+      : {}),
+    ...("firstMes" in updates
+      ? { firstMes: updates.firstMes?.trim() ? updates.firstMes : undefined }
+      : {}),
+    ...("alternateGreetings" in updates
+      ? { alternateGreetings: normalizeStringList(updates.alternateGreetings) }
+      : {}),
+    ...("linkedLorebookIds" in updates
+      ? { linkedLorebookIds: normalizeIdList(updates.linkedLorebookIds) }
       : {}),
     ...resolvedParentPatch,
   };
@@ -1001,18 +1067,32 @@ export function saveCharacterTemplateRecord(
   return recordToSave;
 }
 
+export interface ImportedCardLorebookInfo {
+  id: string;
+  name: string;
+  entryCount: number;
+}
+
 export interface ImportResult {
   record: CharacterTemplate;
   created: boolean;
+  importedLorebook?: ImportedCardLorebookInfo;
 }
 
-/** Persist an imported CCv2 card: untouched original file + .bl.json record.
+export interface ImportCharacterCardOptions {
+  lorebooksDir?: string;
+}
+
+/** Persist an imported CCv2/CCv3 card: untouched original file + .bl.json record.
+ *  Auto-imports any bundled non-empty `character_book` into the Lorebook Library
+ *  and links its ID on `record.linkedLorebookIds`.
  *  Upserts when a record with the same name+creator exists (D11). */
 export function importCharacterCard(
   card: ParsedCard,
   originalBytes: Buffer,
   kind: "png" | "json",
   dir: string = CHARACTERS_DIR,
+  options?: ImportCharacterCardOptions,
 ): ImportResult {
   const templates = listCharacterTemplates(dir);
   const existing = templates.find(
@@ -1034,6 +1114,41 @@ export function importCharacterCard(
   const folder = characterFolderPath(dir, slug);
   const originalFile = kind === "png" ? `${slug}.png` : `${slug}.card.json`;
   atomicWriteFile(join(folder, originalFile), originalBytes); // raw, untouched
+
+  let importedLorebook: ImportedCardLorebookInfo | undefined;
+  const linkedIds = new Set<string>(existing?.linkedLorebookIds ?? []);
+  if (card.characterBook) {
+    const convertedBook = convertCharacterBookToLorebook(
+      card.characterBook,
+      card.name,
+    );
+    if (convertedBook) {
+      let existingLinkedMatchId: string | undefined;
+      if (existing?.linkedLorebookIds?.length) {
+        for (const candidateId of existing.linkedLorebookIds) {
+          const existingLb = getLorebook(candidateId, options?.lorebooksDir);
+          if (existingLb && existingLb.name === convertedBook.lorebook.name) {
+            existingLinkedMatchId = candidateId;
+            break;
+          }
+        }
+      }
+      const lbId =
+        existingLinkedMatchId ??
+        uniqueLorebookId(convertedBook.lorebook.name, options?.lorebooksDir);
+      saveLorebook(lbId, convertedBook.lorebook, options?.lorebooksDir);
+      linkedIds.add(lbId);
+      importedLorebook = {
+        id: lbId,
+        name: convertedBook.lorebook.name,
+        entryCount: convertedBook.entryCount,
+      };
+    }
+  }
+  const linkedLorebookIds =
+    linkedIds.size > 0 ? Array.from(linkedIds) : undefined;
+  const alternateGreetings = normalizeStringList(card.alternateGreetings);
+
   const now = new Date().toISOString();
   const record: CharacterTemplate = {
     id: existing?.id ?? nextUniqueCharacterId(templates),
@@ -1053,6 +1168,11 @@ export function importCharacterCard(
     cardRef: { file: originalFile, kind },
     cardVersion: card.characterVersion.trim() || undefined,
     scenario: card.scenario || undefined, // D7
+    ...(card.personality?.trim() ? { personality: card.personality } : {}),
+    ...(card.mesExample?.trim() ? { mesExample: card.mesExample } : {}),
+    ...(card.firstMes?.trim() ? { firstMes: card.firstMes } : {}),
+    ...(alternateGreetings ? { alternateGreetings } : {}),
+    ...(linkedLorebookIds ? { linkedLorebookIds } : {}),
     ...(existing?.customPortrait
       ? { customPortrait: existing.customPortrait }
       : {}),
@@ -1064,7 +1184,11 @@ export function importCharacterCard(
     updatedAt: now,
   };
   atomicWriteJson(join(folder, `${slug}.bl.json`), record);
-  return { record, created: !existing };
+  return {
+    record,
+    created: !existing,
+    ...(importedLorebook ? { importedLorebook } : {}),
+  };
 }
 
 /** Resolve castIds against the LIBRARY (CHARACTERS_DIR). Unknown ids are skipped; CCv2

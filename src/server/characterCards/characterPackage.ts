@@ -8,6 +8,10 @@ import {
   normalizeCreator,
   normalizeTags,
 } from "../../engine/characterCards";
+import {
+  normalizeIdList,
+  normalizeStringList,
+} from "../../engine/ccv2Interop";
 import { sanitizeFilenameSlug } from "../../engine/promptEditorState";
 import {
   ClothingItemSchema,
@@ -20,7 +24,6 @@ import {
   transcodeToWebp,
 } from "../imageTranscode";
 import {
-  encodePngCharaChunk,
   encodeWebpPersonaChunk,
   extractWebpPersonaChunk,
   isWebpBuffer,
@@ -36,6 +39,7 @@ import {
   updateCharacterTemplateRecord,
 } from "../store";
 import {
+  encodePngCharaChunk,
   extractCharaPayload,
   PNG_SIG,
   parseCharaJsonPayload,
@@ -67,6 +71,12 @@ const ExportedCharacterEntrySchema = z.object({
   creatorNotes: z.string().optional(),
   creator: z.string().optional(),
   cardVersion: z.string().optional(),
+  scenario: z.string().optional(),
+  personality: z.string().optional(),
+  mesExample: z.string().optional(),
+  firstMes: z.string().optional(),
+  alternateGreetings: z.array(z.string()).optional(),
+  linkedLorebookIds: z.array(z.string()).optional(),
   tags: z.array(z.string()).optional().default([]),
   extensions: z.record(z.string(), z.any()).optional().default({}),
   ccv2Source: Ccv2SourcePayloadSchema.optional(),
@@ -335,6 +345,16 @@ function buildExportEntry(
     ...(record.creator?.trim() ? { creator: record.creator.trim() } : {}),
     ...(record.cardVersion?.trim()
       ? { cardVersion: record.cardVersion.trim() }
+      : {}),
+    ...(record.scenario ? { scenario: record.scenario } : {}),
+    ...(record.personality ? { personality: record.personality } : {}),
+    ...(record.mesExample ? { mesExample: record.mesExample } : {}),
+    ...(record.firstMes ? { firstMes: record.firstMes } : {}),
+    ...(record.alternateGreetings?.length
+      ? { alternateGreetings: [...record.alternateGreetings] }
+      : {}),
+    ...(record.linkedLorebookIds?.length
+      ? { linkedLorebookIds: [...record.linkedLorebookIds] }
       : {}),
     tags: record.tags ?? [],
     extensions: record.extensions ?? {},
@@ -615,6 +635,12 @@ export async function importCharacterPackage(
 
     const now = new Date().toISOString();
     const ccv2 = entry.ccv2Source;
+    const normalizedAlternateGreetings = normalizeStringList(
+      entry.alternateGreetings,
+    );
+    const normalizedLinkedLorebookIds = normalizeIdList(
+      entry.linkedLorebookIds,
+    );
     const baseTemplate: CharacterTemplate = {
       id: newId,
       name: entry.name.trim(),
@@ -631,6 +657,16 @@ export async function importCharacterPackage(
         : {}),
       ...(entry.cardVersion?.trim()
         ? { cardVersion: entry.cardVersion.trim() }
+        : {}),
+      ...(entry.scenario !== undefined ? { scenario: entry.scenario } : {}),
+      ...(entry.personality ? { personality: entry.personality } : {}),
+      ...(entry.mesExample ? { mesExample: entry.mesExample } : {}),
+      ...(entry.firstMes ? { firstMes: entry.firstMes } : {}),
+      ...(normalizedAlternateGreetings
+        ? { alternateGreetings: normalizedAlternateGreetings }
+        : {}),
+      ...(normalizedLinkedLorebookIds
+        ? { linkedLorebookIds: normalizedLinkedLorebookIds }
         : {}),
       tags: normalizeTags(entry.tags ?? []),
       extensions: entry.extensions ?? {},

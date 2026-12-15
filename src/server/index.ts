@@ -73,6 +73,7 @@ export async function buildApp(
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
     ...(options.providerManager
       ? { providerManager: options.providerManager }

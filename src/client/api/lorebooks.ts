@@ -10,7 +10,7 @@ export function onLorebooksUpdated(listener: () => void): () => void {
   };
 }
 
-function notifyLorebooksUpdated() {
+export function notifyLorebooksUpdated() {
   for (const listener of lorebooksUpdatedListeners) {
     try {
       listener();

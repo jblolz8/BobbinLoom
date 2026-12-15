@@ -97,13 +97,23 @@ export interface ConvertApplyInput {
 export function convertCardApply(
   input: ConvertApplyInput,
 ): Partial<CharacterTemplate> {
+  const t = input.template;
   return {
     content: input.content,
     format: undefined, // drops the "ccv2" literal → becomes BL-native
-    ccv2Content: input.template.content, // cache original for comparison
-    ccv2CreatorNotes: input.template.creatorNotes, // cache original creator notes for comparison
-    ccv2Tags: input.template.ccv2Tags ?? input.template.tags, // cache original tags for comparison / restoration
+    ccv2Content: t.content, // cache original for comparison
+    ccv2CreatorNotes: t.creatorNotes, // cache original creator notes for comparison
+    ccv2Tags: t.ccv2Tags ?? t.tags, // cache original tags for comparison / restoration
     summary: "", // reset summary — BL-native re-derives it
-    // Preserve: name, tags, scenario, creator, cardRef, spec, specVersion, etc.
+    // Explicitly preserve CCv2/CCv3 interop fields & linked lorebooks across conversion
+    ...(t.personality !== undefined ? { personality: t.personality } : {}),
+    ...(t.mesExample !== undefined ? { mesExample: t.mesExample } : {}),
+    ...(t.firstMes !== undefined ? { firstMes: t.firstMes } : {}),
+    ...(t.alternateGreetings !== undefined
+      ? { alternateGreetings: [...t.alternateGreetings] }
+      : {}),
+    ...(t.linkedLorebookIds !== undefined
+      ? { linkedLorebookIds: [...t.linkedLorebookIds] }
+      : {}),
   };
 }

@@ -334,6 +334,8 @@ export default function App() {
   }) {
     setSetupForm({ ...defaultSetupForm, ...initial?.form });
     setGenError(null);
+    setSelectedCastIds(initial?.castIds ?? []);
+    setSelectedLorebookIds(initial?.lorebookIds ?? []);
     modalHook.openSetup();
     if (initial?.personaId) setSelectedPersonaId(initial.personaId);
     void loadPersonasForPicker(initial?.personaId);
@@ -491,6 +493,30 @@ export default function App() {
         true,
         selectedLorebookIds,
         setupForm.setting || undefined,
+      );
+      activateLoadedPlaythrough(created);
+      modalHook.closeModal();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setGenError(message);
+      playthroughStore.getState().setError(message);
+    }
+  }
+
+  async function handleStartFromCardGreeting(greeting: {
+    characterTemplateId: string;
+    greetingIndex?: number;
+  }) {
+    setGenError(null);
+    try {
+      const created = await createPlaythrough(
+        setupForm.name || "New Story",
+        selectedPersonaId || undefined,
+        selectedCastIds,
+        true,
+        selectedLorebookIds,
+        setupForm.setting || undefined,
+        greeting,
       );
       activateLoadedPlaythrough(created);
       modalHook.closeModal();
@@ -690,6 +716,9 @@ export default function App() {
               onCancelGenerate={handleCancelGenerate}
               onStartBlank={() => {
                 void handleStartBlank();
+              }}
+              onStartFromCardGreeting={(greeting) => {
+                void handleStartFromCardGreeting(greeting);
               }}
               onBack={modalHook.closeModal}
               onOpenPersonaManager={modalHook.openPersona}

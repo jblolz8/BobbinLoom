@@ -61,7 +61,7 @@ export const ENGINE_MARKER_DEFAULTS: Record<
   charPersonality: {
     name: "Character Personality",
     description:
-      "Optional SillyTavern marker (BobbinLoom folds personality into Character Description).",
+      "Compiled personality summaries of active (in-scene) characters in group-chat APPEND order.",
   },
   scenario: {
     name: "Scenario",
@@ -74,7 +74,8 @@ export const ENGINE_MARKER_DEFAULTS: Record<
   },
   dialogueExamples: {
     name: "Chat Examples",
-    description: "Optional SillyTavern dialogue-examples marker.",
+    description:
+      "Compiled dialogue examples (mes_example) of active (in-scene) characters in group-chat APPEND order.",
   },
   chatHistory: {
     name: "Chat History",

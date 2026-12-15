@@ -6,6 +6,7 @@ import type { ViewPreferences } from "../../../schemas";
 import {
   deleteCharacter,
   detachCharacterCcv2,
+  downloadCharacterCcv2Export,
   downloadCharacterExport,
   duplicateCharacter,
   importCharacter,
@@ -236,6 +237,7 @@ function CharacterLibraryInner({
     recordName: string;
     template: CharacterTemplate;
     extraCount?: number;
+    importedLorebook?: { id: string; name: string; entryCount: number };
   } | null>(null);
 
   // ── Export state ──
@@ -698,6 +700,9 @@ function CharacterLibraryInner({
         recordName: displayTitle(result.record),
         template: result.record,
         ...(extraCount > 0 ? { extraCount } : {}),
+        ...(result.importedLorebook
+          ? { importedLorebook: result.importedLorebook }
+          : {}),
       });
     } catch (e) {
       setLibraryError(e instanceof Error ? e.message : String(e));
@@ -1129,6 +1134,32 @@ function CharacterLibraryInner({
             onClick: () => void handleRequestExport(latest),
           }
         : null,
+      {
+        label: "Export CCv2 (.png)",
+        icon: "Image",
+        onClick: () => {
+          setLibraryError(null);
+          void downloadCharacterCcv2Export(latest.id, displayTitle(latest), {
+            format: "png",
+            includeLorebooks: true,
+          }).catch((e) => {
+            setLibraryError(e instanceof Error ? e.message : String(e));
+          });
+        },
+      },
+      {
+        label: "Export CCv2 (.json)",
+        icon: "FileJson",
+        onClick: () => {
+          setLibraryError(null);
+          void downloadCharacterCcv2Export(latest.id, displayTitle(latest), {
+            format: "json",
+            includeLorebooks: true,
+          }).catch((e) => {
+            setLibraryError(e instanceof Error ? e.message : String(e));
+          });
+        },
+      },
       entryKind(latest) === "ccv2"
         ? {
             label: isConverting ? "Converting…" : "Convert to BL",
@@ -1309,6 +1340,20 @@ function CharacterLibraryInner({
                 </>
               ) : null}{" "}
               into the library!
+              {importSuccess.importedLorebook ? (
+                <>
+                  {" "}
+                  Auto-imported linked lorebook{" "}
+                  <strong>
+                    &quot;{importSuccess.importedLorebook.name}&quot;
+                  </strong>{" "}
+                  ({importSuccess.importedLorebook.entryCount}{" "}
+                  {importSuccess.importedLorebook.entryCount === 1
+                    ? "entry"
+                    : "entries"}
+                  ).
+                </>
+              ) : null}
             </span>
             <Button
               type="button"

@@ -4,7 +4,11 @@ import type {
   LorebookSummary,
   ViewPreferences,
 } from "../../../../schemas";
-import type { Persona, ResolvedSetupPreferences } from "../../../api";
+import type {
+  CardGreetingOption,
+  Persona,
+  ResolvedSetupPreferences,
+} from "../../../api";
 import {
   SETUP_PREFERENCE_DEFAULTS,
   getViewPreferences,
@@ -27,6 +31,7 @@ import {
   type CharacterSortOption,
   type SortDirection,
 } from "../../../../engine/characterCards";
+import { collectCharacterGreetings } from "../../../../engine/ccv2Interop";
 import { PersonaStepPanel } from "./PersonaStepPanel";
 import { CastStepPanel } from "./CastStepPanel";
 import { SettingStepPanel } from "./SettingStepPanel";
@@ -63,6 +68,7 @@ export type CreateNewPlaythroughViewProps = {
   onGenerate: () => void;
   onCancelGenerate: () => void;
   onStartBlank: () => void;
+  onStartFromCardGreeting?: (greeting: CardGreetingOption) => void;
   onBack: () => void;
   onOpenPersonaManager: () => void;
   onOpenLorebookManager: () => void;
@@ -83,6 +89,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     lorebookLibrary,
     selectedLorebookIds,
     onToggleLorebookId,
+    setSelectedLorebookIds,
     cardSettings,
     setupForm,
     onSetupFormChange,
@@ -92,6 +99,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     onGenerate,
     onCancelGenerate,
     onStartBlank,
+    onStartFromCardGreeting,
     onOpenPersonaManager,
     onOpenLorebookManager,
     onOpenTagSettings,
@@ -381,6 +389,88 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     return castLibrary.filter((t) => selectedCastIds.includes(t.id));
   }, [castLibrary, selectedCastIds]);
 
+  // Auto-select linked lorebooks when cast member(s) with `linkedLorebookIds` are selected.
+  // Track processed cast IDs so manually unchecking a lorebook afterwards is always respected.
+  const autoLinkedCastIdsRef = useRef<Set<string>>(new Set());
+  const selectedLorebookIdsRef = useRef(selectedLorebookIds);
+  selectedLorebookIdsRef.current = selectedLorebookIds;
+  const setSelectedLorebookIdsRef = useRef(setSelectedLorebookIds);
+  setSelectedLorebookIdsRef.current = setSelectedLorebookIds;
+  const onToggleLorebookIdRef = useRef(onToggleLorebookId);
+  onToggleLorebookIdRef.current = onToggleLorebookId;
+
+  useEffect(() => {
+    if (!open) {
+      autoLinkedCastIdsRef.current.clear();
+      return;
+    }
+    const currentCastSet = new Set(selectedCastIds);
+    for (const prevId of autoLinkedCastIdsRef.current) {
+      if (!currentCastSet.has(prevId)) {
+        autoLinkedCastIdsRef.current.delete(prevId);
+      }
+    }
+    if (lorebookLibrary.length === 0) return;
+
+    const existingLorebookIds = new Set(lorebookLibrary.map((lb) => lb.id));
+    const currentSelectedLbs = selectedLorebookIdsRef.current;
+    const toAdd: string[] = [];
+
+    for (const castId of selectedCastIds) {
+      if (autoLinkedCastIdsRef.current.has(castId)) continue;
+      const tpl = castLibrary.find((t) => t.id === castId);
+      if (!tpl) continue;
+      autoLinkedCastIdsRef.current.add(castId);
+      for (const lbId of tpl.linkedLorebookIds ?? []) {
+        if (
+          existingLorebookIds.has(lbId) &&
+          !currentSelectedLbs.includes(lbId) &&
+          !toAdd.includes(lbId)
+        ) {
+          toAdd.push(lbId);
+        }
+      }
+    }
+
+    if (toAdd.length > 0) {
+      if (setSelectedLorebookIdsRef.current) {
+        setSelectedLorebookIdsRef.current([...currentSelectedLbs, ...toAdd]);
+      } else {
+        for (const id of toAdd) {
+          onToggleLorebookIdRef.current(id);
+        }
+      }
+    }
+  }, [open, selectedCastIds, castLibrary, lorebookLibrary]);
+
+  const greetingCastOptions = useMemo(() => {
+    return selectedCastTemplates
+      .map((template) => ({
+        template,
+        greetings: collectCharacterGreetings(template),
+      }))
+      .filter((item) => item.greetings.length > 0);
+  }, [selectedCastTemplates]);
+
+  const [selectedGreetingCastId, setSelectedGreetingCastId] = useState("");
+  const [selectedGreetingIndex, setSelectedGreetingIndex] = useState(0);
+
+  const effectiveGreetingCast = useMemo(() => {
+    if (greetingCastOptions.length === 0) return null;
+    return (
+      greetingCastOptions.find(
+        (opt) => opt.template.id === selectedGreetingCastId,
+      ) ?? greetingCastOptions[0]
+    );
+  }, [greetingCastOptions, selectedGreetingCastId]);
+
+  const effectiveGreetingIndex = effectiveGreetingCast
+    ? Math.min(
+        effectiveGreetingCast.greetings.length - 1,
+        Math.max(0, selectedGreetingIndex),
+      )
+    : 0;
+
   const selectedCastCount = selectedCastIds.length;
   const selectedLorebookCount = selectedLorebookIds.length;
 
@@ -602,6 +692,17 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                     genError={genError}
                     onGenerate={onGenerate}
                     onStartBlank={onStartBlank}
+                    greetingCastOptions={greetingCastOptions}
+                    selectedGreetingCastId={
+                      effectiveGreetingCast?.template.id ?? ""
+                    }
+                    onSelectGreetingCastId={(id) => {
+                      setSelectedGreetingCastId(id);
+                      setSelectedGreetingIndex(0);
+                    }}
+                    selectedGreetingIndex={effectiveGreetingIndex}
+                    onSelectGreetingIndex={setSelectedGreetingIndex}
+                    selectedPersonaName={selectedPersona?.name ?? "User"}
                   />
                 ) : null}
               </Tabs.Panel>
@@ -685,6 +786,24 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                   >
                     Start Blank
                   </Button>
+                  {effectiveGreetingCast && onStartFromCardGreeting ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon="MessageSquare"
+                      onClick={() =>
+                        onStartFromCardGreeting({
+                          characterTemplateId:
+                            effectiveGreetingCast.template.id,
+                          greetingIndex: effectiveGreetingIndex,
+                        })
+                      }
+                      disabled={generating}
+                      title="Start immediately with the selected character's card greeting (skips AI opening generation)"
+                    >
+                      Start from Card Greeting
+                    </Button>
+                  ) : null}
                   <Button
                     variant="primary"
                     size="sm"

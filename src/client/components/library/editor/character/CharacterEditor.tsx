@@ -6,11 +6,18 @@ import {
   useState,
   type MutableRefObject,
 } from "react";
-import type { CharacterFormat, CharacterTemplate } from "../../../../../schemas";
+import type {
+  CharacterFormat,
+  CharacterTemplate,
+  LorebookSummary,
+} from "../../../../../schemas";
 import {
   createCharacter,
   deleteCharacterProfileAvatar,
+  downloadCharacterCcv2Export,
   getCharacterAvatarUrl,
+  listLorebooks,
+  onLorebooksUpdated,
   restoreOriginalCharacterAvatar,
   suggestCharacterTags,
   updateCharacter,
@@ -28,12 +35,14 @@ import {
 } from "../../../../../engine/tagTaxonomy";
 import type { EditorStatus } from "../../../../engine/editorDrafts";
 import {
+  Accordion,
   Badge,
   Button,
   Card,
   FormGrid,
   Header,
   Icon,
+  IconButton,
   Separator,
   SimpleSelect,
   Stack,
@@ -63,6 +72,11 @@ export type CharacterForm = {
   creatorNotes: string;
   tags: string[];
   content: string;
+  personality: string;
+  mesExample: string;
+  firstMes: string;
+  alternateGreetings: string[];
+  linkedLorebookIds: string[];
 };
 
 export function blankCharacterForm(): CharacterForm {
@@ -74,6 +88,11 @@ export function blankCharacterForm(): CharacterForm {
     creatorNotes: "",
     tags: [],
     content: "",
+    personality: "",
+    mesExample: "",
+    firstMes: "",
+    alternateGreetings: [],
+    linkedLorebookIds: [],
   };
 }
 
@@ -90,7 +109,31 @@ export function templateToCharacterForm(t: CharacterTemplate): CharacterForm {
     creatorNotes: t.creatorNotes ?? "",
     tags: t.tags ?? [],
     content: t.content,
+    personality: t.personality ?? "",
+    mesExample: t.mesExample ?? "",
+    firstMes: t.firstMes ?? "",
+    alternateGreetings: [...(t.alternateGreetings ?? [])],
+    linkedLorebookIds: [...(t.linkedLorebookIds ?? [])],
   };
+}
+
+function buildTemplateSyncSignature(t: CharacterTemplate | null): string {
+  return t
+    ? JSON.stringify([
+        t.id,
+        t.version,
+        t.format ?? "",
+        t.content,
+        t.creator ?? "",
+        t.cardVersion ?? "",
+        t.updatedAt ?? "",
+        t.personality ?? "",
+        t.mesExample ?? "",
+        t.firstMes ?? "",
+        t.alternateGreetings ?? [],
+        t.linkedLorebookIds ?? [],
+      ])
+    : "new";
 }
 
 export function characterFormToUpdate(
@@ -109,6 +152,15 @@ export function characterFormToUpdate(
     creatorNotes: form.creatorNotes,
     tags: form.tags,
     content: form.content,
+    personality: form.personality,
+    mesExample: form.mesExample,
+    firstMes: form.firstMes,
+    alternateGreetings: form.alternateGreetings
+      .map((g) => g.trim())
+      .filter(Boolean),
+    linkedLorebookIds: Array.from(
+      new Set(form.linkedLorebookIds.map((id) => id.trim()).filter(Boolean)),
+    ),
   };
 }
 
@@ -287,6 +339,31 @@ export function CharacterEditor({
   );
   const [viewTab, setViewTab] = useState<"bl" | "original" | "both">("bl");
   const [discardConfirm, setDiscardConfirm] = useState<boolean>(false);
+  const [availableLorebooks, setAvailableLorebooks] = useState<
+    LorebookSummary[]
+  >([]);
+  const [ccv2Exporting, setCcv2Exporting] = useState<"png" | "json" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchLorebooks = () => {
+      void listLorebooks()
+        .then((lbs) => {
+          if (!cancelled) setAvailableLorebooks(lbs);
+        })
+        .catch(() => {
+          /* ignore transient lorebook list errors */
+        });
+    };
+    fetchLorebooks();
+    const unsubscribe = onLorebooksUpdated(fetchLorebooks);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
   /** Captures a newly created ID before `commitSession`/`onSaved` finishes so a
    *  retry after a secondary error updates the existing card instead of minting
    *  a duplicate stub (`BUG-062`). */
@@ -295,20 +372,18 @@ export function CharacterEditor({
   // Sync form when an external conversion or reformat updates the same character template.
   // Preserves any unrelated dirty draft fields (`form[k] !== initialForm[k]`) when updating content.
   const lastSyncedSignatureRef = useRef<string>(
-    template
-      ? `${template.id}:${template.version}:${template.format}:${template.content}:${template.creator ?? ""}:${template.cardVersion ?? ""}`
-      : "new",
+    buildTemplateSyncSignature(template),
   );
+  const lastSyncedIdRef = useRef<string>(template?.id ?? "new");
   const initialFormRef = useRef<CharacterForm>(initialForm);
   initialFormRef.current = initialForm;
 
   useEffect(() => {
-    const nextSig = template
-      ? `${template.id}:${template.version}:${template.format}:${template.content}:${template.creator ?? ""}:${template.cardVersion ?? ""}`
-      : "new";
+    const nextSig = buildTemplateSyncSignature(template);
     if (lastSyncedSignatureRef.current === nextSig) return;
-    const prevId = lastSyncedSignatureRef.current.split(":")[0];
+    const prevId = lastSyncedIdRef.current;
     lastSyncedSignatureRef.current = nextSig;
+    lastSyncedIdRef.current = template?.id ?? "new";
 
     if (template) {
       const next = templateToCharacterForm(template);
@@ -334,6 +409,32 @@ export function CharacterEditor({
             prev.tags.some((t, i) => t !== prevInit.tags[i])
               ? prev.tags
               : next.tags,
+          personality:
+            prev.personality !== prevInit.personality
+              ? prev.personality
+              : next.personality,
+          mesExample:
+            prev.mesExample !== prevInit.mesExample
+              ? prev.mesExample
+              : next.mesExample,
+          firstMes:
+            prev.firstMes !== prevInit.firstMes ? prev.firstMes : next.firstMes,
+          alternateGreetings:
+            prev.alternateGreetings.length !==
+              prevInit.alternateGreetings.length ||
+            prev.alternateGreetings.some(
+              (g, i) => g !== prevInit.alternateGreetings[i],
+            )
+              ? prev.alternateGreetings
+              : next.alternateGreetings,
+          linkedLorebookIds:
+            prev.linkedLorebookIds.length !==
+              prevInit.linkedLorebookIds.length ||
+            prev.linkedLorebookIds.some(
+              (id, i) => id !== prevInit.linkedLorebookIds[i],
+            )
+              ? prev.linkedLorebookIds
+              : next.linkedLorebookIds,
         }));
         setInitialForm(next);
         setViewTab("bl");
@@ -437,9 +538,32 @@ export function CharacterEditor({
     if (form.cardVersion !== initialForm.cardVersion) return true;
     if (form.creatorNotes !== initialForm.creatorNotes) return true;
     if (form.content !== initialForm.content) return true;
+    if (form.personality !== initialForm.personality) return true;
+    if (form.mesExample !== initialForm.mesExample) return true;
+    if (form.firstMes !== initialForm.firstMes) return true;
     if (form.tags.length !== initialForm.tags.length) return true;
     for (let i = 0; i < form.tags.length; i++) {
       if (form.tags[i] !== initialForm.tags[i]) return true;
+    }
+    if (
+      form.alternateGreetings.length !== initialForm.alternateGreetings.length
+    ) {
+      return true;
+    }
+    for (let i = 0; i < form.alternateGreetings.length; i++) {
+      if (form.alternateGreetings[i] !== initialForm.alternateGreetings[i]) {
+        return true;
+      }
+    }
+    if (
+      form.linkedLorebookIds.length !== initialForm.linkedLorebookIds.length
+    ) {
+      return true;
+    }
+    for (let i = 0; i < form.linkedLorebookIds.length; i++) {
+      if (form.linkedLorebookIds[i] !== initialForm.linkedLorebookIds[i]) {
+        return true;
+      }
     }
     return false;
   }, [form, initialForm]);
@@ -512,6 +636,11 @@ export function CharacterEditor({
           cardVersion: update.cardVersion,
           content: form.content,
           creatorNotes: form.creatorNotes,
+          personality: update.personality,
+          mesExample: update.mesExample,
+          firstMes: update.firstMes,
+          alternateGreetings: update.alternateGreetings,
+          linkedLorebookIds: update.linkedLorebookIds,
           tags: canonicalTags,
         });
         createdIdRef.current = created.id;
@@ -528,6 +657,8 @@ export function CharacterEditor({
         title: update.title ?? "",
         creator: update.creator ?? "",
         cardVersion: update.cardVersion ?? "",
+        alternateGreetings: update.alternateGreetings ?? [],
+        linkedLorebookIds: update.linkedLorebookIds ?? [],
         tags: canonicalTags,
       };
       await onSaved(savedId);
@@ -542,6 +673,45 @@ export function CharacterEditor({
       setSaving(false);
     }
   }
+
+  async function handleExportCcv2(format: "png" | "json") {
+    const targetId = editingId ?? createdIdRef.current;
+    if (!targetId) return;
+    setCcv2Exporting(format);
+    setStatus(null);
+    try {
+      const label =
+        form.title.trim() ||
+        form.name.trim() ||
+        (template ? displayTitle(template) : "character");
+      await downloadCharacterCcv2Export(targetId, label, {
+        format,
+        includeLorebooks: true,
+      });
+    } catch (e) {
+      setStatus({
+        text: e instanceof Error ? e.message : String(e),
+        isError: true,
+      });
+    } finally {
+      setCcv2Exporting(null);
+    }
+  }
+
+  const interopFieldCount =
+    (form.personality.trim() ? 1 : 0) +
+    (form.mesExample.trim() ? 1 : 0) +
+    (form.firstMes.trim() ? 1 : 0) +
+    form.alternateGreetings.filter((g) => g.trim()).length +
+    form.linkedLorebookIds.length;
+
+  const unlinkableLorebooks = useMemo(
+    () =>
+      availableLorebooks.filter(
+        (lb) => !form.linkedLorebookIds.includes(lb.id),
+      ),
+    [availableLorebooks, form.linkedLorebookIds],
+  );
 
   const hasOriginalCcv2 = template?.cardRef?.kind === "png";
   const updatedAt = template?.avatarUpdatedAt;
@@ -681,6 +851,35 @@ export function CharacterEditor({
                       </Badge>
                     ) : null}
                   </Button>
+                ) : null}
+
+                {editingId ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      leftIcon="Download"
+                      onClick={() => void handleExportCcv2("png")}
+                      disabled={saving || ccv2Exporting !== null}
+                      isLoading={ccv2Exporting === "png"}
+                      title="Export as standard SillyTavern chara_card_v2 PNG"
+                    >
+                      Export CCv2 (.png)
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      leftIcon="FileJson"
+                      onClick={() => void handleExportCcv2("json")}
+                      disabled={saving || ccv2Exporting !== null}
+                      isLoading={ccv2Exporting === "json"}
+                      title="Export as standard SillyTavern chara_card_v2 JSON"
+                    >
+                      Export CCv2 (.json)
+                    </Button>
+                  </>
                 ) : null}
 
                 <Tooltip
@@ -1099,6 +1298,233 @@ export function CharacterEditor({
                 )}
               </Stack>
             )}
+
+            <Accordion
+              variant="panel"
+              icon="Layers"
+              title="Card Interop & Greetings"
+              description="Optional CCv2/CCv3 personality, dialogue examples, opening/alternate greetings, and linked lorebooks."
+              badge={
+                interopFieldCount > 0 ? (
+                  <Badge variant="accent" size="xs" pill>
+                    {interopFieldCount} configured
+                  </Badge>
+                ) : undefined
+              }
+            >
+              <Stack direction="column" align="stretch" gap="md" fullWidth>
+                <TextArea
+                  label="Personality (CCv2)"
+                  rows={3}
+                  autoGrow
+                  value={form.personality}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, personality: e.target.value }))
+                  }
+                  placeholder="Optional concise personality summary injected via Character Personality marker / {{personality}}..."
+                  disabled={editingIsCcv2}
+                />
+
+                <TextArea
+                  label="Dialogue Examples (mes_example)"
+                  rows={4}
+                  autoGrow
+                  value={form.mesExample}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, mesExample: e.target.value }))
+                  }
+                  placeholder="<START>\n{{char}}: Example dialogue showing speech patterns..."
+                  disabled={editingIsCcv2}
+                />
+
+                <TextArea
+                  label="Opening Greeting (first_mes)"
+                  rows={4}
+                  autoGrow
+                  value={form.firstMes}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, firstMes: e.target.value }))
+                  }
+                  placeholder="First opening message for Start from Card Greeting (supports {{char}} and {{user}})..."
+                  disabled={editingIsCcv2}
+                />
+
+                <Stack direction="column" align="stretch" gap="xs" fullWidth>
+                  <Stack
+                    direction="row"
+                    align="center"
+                    justify="between"
+                    gap="sm"
+                    fullWidth
+                  >
+                    <Text as="span" size="xs" weight="semibold" tone="secondary">
+                      Alternate Greetings ({form.alternateGreetings.length})
+                    </Text>
+                    {!editingIsCcv2 ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        leftIcon="Plus"
+                        onClick={() =>
+                          setForm((f) => ({
+                            ...f,
+                            alternateGreetings: [...f.alternateGreetings, ""],
+                          }))
+                        }
+                      >
+                        Add Alternate Greeting
+                      </Button>
+                    ) : null}
+                  </Stack>
+
+                  {form.alternateGreetings.length === 0 ? (
+                    <Text as="span" size="xs" tone="muted" italic>
+                      No alternate greetings configured.
+                    </Text>
+                  ) : (
+                    form.alternateGreetings.map((alt, idx) => (
+                      <Stack
+                        key={`alt-greeting-${idx}`}
+                        direction="column"
+                        align="stretch"
+                        gap="2xs"
+                        fullWidth
+                      >
+                        <Stack
+                          direction="row"
+                          align="center"
+                          justify="between"
+                          gap="xs"
+                          fullWidth
+                        >
+                          <Text
+                            as="span"
+                            size="xs"
+                            weight="medium"
+                            tone="secondary"
+                          >
+                            Alternate Greeting {idx + 1}
+                          </Text>
+                          {!editingIsCcv2 ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              leftIcon="Trash2"
+                              onClick={() =>
+                                setForm((f) => ({
+                                  ...f,
+                                  alternateGreetings:
+                                    f.alternateGreetings.filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                }))
+                              }
+                            >
+                              Remove
+                            </Button>
+                          ) : null}
+                        </Stack>
+                        <TextArea
+                          aria-label={`Alternate Greeting ${idx + 1}`}
+                          rows={3}
+                          autoGrow
+                          value={alt}
+                          onChange={(e) =>
+                            setForm((f) => {
+                              const next = [...f.alternateGreetings];
+                              next[idx] = e.target.value;
+                              return { ...f, alternateGreetings: next };
+                            })
+                          }
+                          placeholder={`Alternate opening scene #${idx + 1}...`}
+                          disabled={editingIsCcv2}
+                        />
+                      </Stack>
+                    ))
+                  )}
+                </Stack>
+
+                <Stack direction="column" align="stretch" gap="xs" fullWidth>
+                  <Text as="span" size="xs" weight="semibold" tone="secondary">
+                    Linked Lorebooks ({form.linkedLorebookIds.length})
+                  </Text>
+                  {form.linkedLorebookIds.length > 0 ? (
+                    <Stack direction="row" align="center" gap="xs" wrap>
+                      {form.linkedLorebookIds.map((lbId) => {
+                        const match = availableLorebooks.find(
+                          (lb) => lb.id === lbId,
+                        );
+                        const label = match?.name ?? lbId;
+                        return (
+                          <Badge
+                            key={lbId}
+                            variant="accent"
+                            size="sm"
+                            pill
+                            leftIcon="BookOpen"
+                            rightIcon={
+                              !editingIsCcv2 ? (
+                                <IconButton
+                                  icon="X"
+                                  size="xs"
+                                  variant="ghost"
+                                  label={`Unlink ${label}`}
+                                  onClick={() =>
+                                    setForm((f) => ({
+                                      ...f,
+                                      linkedLorebookIds:
+                                        f.linkedLorebookIds.filter(
+                                          (id) => id !== lbId,
+                                        ),
+                                    }))
+                                  }
+                                />
+                              ) : undefined
+                            }
+                          >
+                            {label}
+                          </Badge>
+                        );
+                      })}
+                    </Stack>
+                  ) : (
+                    <Text as="span" size="xs" tone="muted" italic>
+                      No lorebooks linked to this character.
+                    </Text>
+                  )}
+
+                  {!editingIsCcv2 && unlinkableLorebooks.length > 0 ? (
+                    <SimpleSelect
+                      label="Link a Lorebook"
+                      size="sm"
+                      fullWidth
+                      value=""
+                      placeholder="Select a lorebook to link…"
+                      options={unlinkableLorebooks.map((lb) => ({
+                        value: lb.id,
+                        label: `${lb.name} (${lb.entryCount} ${lb.entryCount === 1 ? "entry" : "entries"})`,
+                      }))}
+                      onChange={(lbId) => {
+                        if (!lbId) return;
+                        setForm((f) =>
+                          f.linkedLorebookIds.includes(lbId)
+                            ? f
+                            : {
+                                ...f,
+                                linkedLorebookIds: [
+                                  ...f.linkedLorebookIds,
+                                  lbId,
+                                ],
+                              },
+                        );
+                      }}
+                    />
+                  ) : null}
+                </Stack>
+              </Stack>
+            </Accordion>
 
             <Separator />
 

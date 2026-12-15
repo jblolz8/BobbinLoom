@@ -15,6 +15,7 @@ import {
 } from "../../engine/engine";
 import { assembleTurnPrompt } from "../openAiCompatibleProvider";
 import {
+  CardGreetingValidationError,
   CHARACTERS_DIR,
   createBlankPlaythroughRecord,
   createPlaythroughFromSeedRecord,
@@ -104,6 +105,12 @@ const CreatePlaythroughBody = z.object({
   lorebookIds: z.array(z.string()).optional(),
   setting: z.string().optional(),
   presetId: z.string().nullable().optional(),
+  cardGreeting: z
+    .object({
+      characterTemplateId: z.string().min(1),
+      greetingIndex: z.number().int().min(0).optional(),
+    })
+    .optional(),
 });
 
 const RenameBody = z.object({ name: z.string().min(1) });
@@ -292,26 +299,38 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!body) return;
     // No preset is bound at creation: the prompt configuration is global and
     // read at generation time, so a playthrough carries none of its own.
-    const playthrough = body.blank
-      ? createBlankPlaythroughRecord(
-          dataDir,
-          body.name,
-          body.personaId,
-          body.castIds ?? [],
-          body.lorebookIds,
-          body.setting,
-          { personasDir, charactersDir },
-        )
-      : createPlaythroughRecord(
-          dataDir,
-          body.name,
-          body.personaId,
-          body.castIds,
-          body.lorebookIds,
-          body.setting,
-          { personasDir, charactersDir },
-        );
-    return reply.code(201).send(playthrough);
+    try {
+      const createOpts = {
+        personasDir,
+        charactersDir,
+        ...(body.cardGreeting ? { cardGreeting: body.cardGreeting } : {}),
+      };
+      const playthrough = body.blank
+        ? createBlankPlaythroughRecord(
+            dataDir,
+            body.name,
+            body.personaId,
+            body.castIds ?? [],
+            body.lorebookIds,
+            body.setting,
+            createOpts,
+          )
+        : createPlaythroughRecord(
+            dataDir,
+            body.name,
+            body.personaId,
+            body.castIds,
+            body.lorebookIds,
+            body.setting,
+            createOpts,
+          );
+      return reply.code(201).send(playthrough);
+    } catch (e) {
+      if (e instanceof CardGreetingValidationError) {
+        return reply.code(400).send({ error: e.message });
+      }
+      throw e;
+    }
   });
 
   app.delete("/api/playthroughs/:id", async (request, reply) => {

@@ -1,5 +1,7 @@
-import { useMemo, useState } from "react";
-import type { LorebookSummary } from "../../../../schemas";
+import { useId, useMemo, useState } from "react";
+import type { CharacterTemplate, LorebookSummary } from "../../../../schemas";
+import { displayTitle } from "../../../../engine/characterCards";
+import { expandMacros } from "../../../../engine/macros";
 import { usePagination } from "../../../hooks/usePagination";
 import {
   Accordion,
@@ -23,6 +25,11 @@ import {
 } from "../../base";
 import type { SetupFormState } from "./CreateNewPlaythroughView";
 
+export type GreetingCastOption = {
+  template: CharacterTemplate;
+  greetings: string[];
+};
+
 export type SettingStepPanelProps = {
   lorebookLibrary: LorebookSummary[];
   selectedLorebookIds: string[];
@@ -42,6 +49,12 @@ export type SettingStepPanelProps = {
   genError: string | null;
   onGenerate: () => void;
   onStartBlank: () => void;
+  greetingCastOptions?: GreetingCastOption[];
+  selectedGreetingCastId?: string;
+  onSelectGreetingCastId?: (id: string) => void;
+  selectedGreetingIndex?: number;
+  onSelectGreetingIndex?: (index: number) => void;
+  selectedPersonaName?: string;
 };
 
 export function SettingStepPanel({
@@ -63,8 +76,38 @@ export function SettingStepPanel({
   genError,
   onGenerate,
   onStartBlank,
+  greetingCastOptions = [],
+  selectedGreetingCastId = "",
+  onSelectGreetingCastId,
+  selectedGreetingIndex = 0,
+  onSelectGreetingIndex,
+  selectedPersonaName = "User",
 }: SettingStepPanelProps) {
   const [lorebookSearch, setLorebookSearch] = useState("");
+  const greetingCastSelectId = useId();
+  const greetingIndexSelectId = useId();
+
+  const activeGreetingOption = useMemo(() => {
+    if (greetingCastOptions.length === 0) return null;
+    return (
+      greetingCastOptions.find(
+        (opt) => opt.template.id === selectedGreetingCastId,
+      ) ?? greetingCastOptions[0]
+    );
+  }, [greetingCastOptions, selectedGreetingCastId]);
+
+  const activeGreetingPreview = useMemo(() => {
+    if (!activeGreetingOption) return "";
+    const raw =
+      activeGreetingOption.greetings[selectedGreetingIndex] ??
+      activeGreetingOption.greetings[0] ??
+      "";
+    return expandMacros(
+      raw,
+      activeGreetingOption.template.name,
+      selectedPersonaName,
+    );
+  }, [activeGreetingOption, selectedGreetingIndex, selectedPersonaName]);
 
   const selectedLorebooks = useMemo(
     () => lorebookLibrary.filter((lb) => selectedLorebookIds.includes(lb.id)),
@@ -352,6 +395,111 @@ export function SettingStepPanel({
               }}
               aria-label="Choose a card scenario"
             />
+          ) : null}
+
+          {activeGreetingOption ? (
+            <Card variant="panel" padding="sm" fullWidth>
+              <Stack direction="column" align="stretch" gap="xs" fullWidth>
+                <Stack
+                  direction="row"
+                  align="center"
+                  justify="between"
+                  gap="xs"
+                  wrap
+                  fullWidth
+                >
+                  <Stack direction="row" align="center" gap="xs">
+                    <Icon name="MessageSquare" size={14} />
+                    <Text size="xs" weight="semibold" tone="primary">
+                      Start from Card Greeting
+                    </Text>
+                  </Stack>
+                  <Badge variant="accent" size="xs" pill>
+                    {activeGreetingOption.greetings.length}{" "}
+                    {activeGreetingOption.greetings.length === 1
+                      ? "greeting"
+                      : "greetings"}
+                  </Badge>
+                </Stack>
+                <Text size="xs" tone="secondary">
+                  Skip AI opening generation and start turn 0 directly with a
+                  cast card&apos;s greeting.
+                  {activeGreetingOption.greetings.length > 1
+                    ? " All alternate greetings will be available as turn-0 swipes."
+                    : ""}
+                </Text>
+
+                <FormGrid
+                  cols={greetingCastOptions.length > 1 ? 2 : 1}
+                  gap="sm"
+                >
+                  {greetingCastOptions.length > 1 ? (
+                    <Stack direction="column" gap="2xs" fullWidth>
+                      <label
+                        htmlFor={greetingCastSelectId}
+                        className="text-xs font-medium text-secondary"
+                      >
+                        Greeting Character
+                      </label>
+                      <select
+                        id={greetingCastSelectId}
+                        value={activeGreetingOption.template.id}
+                        onChange={(e) =>
+                          onSelectGreetingCastId?.(e.target.value)
+                        }
+                        className="w-full rounded-control border border-border bg-input px-2.5 py-1.5 text-sm text-primary"
+                      >
+                        {greetingCastOptions.map((opt) => (
+                          <option
+                            key={opt.template.id}
+                            value={opt.template.id}
+                          >
+                            {displayTitle(opt.template)} ({opt.greetings.length}
+                            )
+                          </option>
+                        ))}
+                      </select>
+                    </Stack>
+                  ) : null}
+
+                  <Stack direction="column" gap="2xs" fullWidth>
+                    <label
+                      htmlFor={greetingIndexSelectId}
+                      className="text-xs font-medium text-secondary"
+                    >
+                      Card Greeting
+                    </label>
+                    <select
+                      id={greetingIndexSelectId}
+                      value={String(selectedGreetingIndex)}
+                      onChange={(e) =>
+                        onSelectGreetingIndex?.(Number(e.target.value))
+                      }
+                      className="w-full rounded-control border border-border bg-input px-2.5 py-1.5 text-sm text-primary"
+                    >
+                      {activeGreetingOption.greetings.map((greeting, idx) => (
+                        <option key={`greeting-${idx}`} value={String(idx)}>
+                          {idx === 0 ? "Greeting 1" : `Alternate ${idx + 1}`} —{" "}
+                          {greeting.slice(0, 48)}
+                          {greeting.length > 48 ? "…" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </Stack>
+                </FormGrid>
+
+                {activeGreetingPreview ? (
+                  <Text
+                    size="xs"
+                    tone="secondary"
+                    preWrap
+                    lineClamp={3}
+                  >
+                    {activeGreetingPreview}
+                  </Text>
+                ) : null}
+              </Stack>
+            </Card>
           ) : null}
 
           <Separator spacing="xs" />

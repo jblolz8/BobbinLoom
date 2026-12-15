@@ -1,16 +1,22 @@
+import type { RawCharacterBook } from "../../engine/ccv2Interop";
 import { extractCharaPayload, PNG_SIG, parseCharaJsonPayload } from "./pngText";
 
 export interface ParsedCard {
   name: string;
   description: string;
   personality: string;
+  mesExample?: string;
+  firstMes?: string;
+  alternateGreetings?: string[];
   scenario: string;
   creator: string;
   creatorNotes: string;
   tags: string[];
   characterVersion: string;
+  characterBook?: RawCharacterBook;
 }
-/** Parse a CCv2 card from raw bytes. Throws Error with a readable message on failure. */
+/** Parse a CCv2/CCv3/V1 card from raw bytes. Throws Error with a readable message on failure.
+ *  Security invariant: `system_prompt` and `post_history_instructions` are deliberately never extracted. */
 export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
   const isPng = bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIG);
   let raw: unknown;
@@ -20,7 +26,7 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
       throw new Error(
         "PNG has no embedded `chara` card data (or is not a valid PNG).",
       );
-    // Real CCv2 cards base64-encode the card JSON inside the `chara` chunk.
+    // Real CCv2/CCv3 cards base64-encode the card JSON inside the `ccv3`/`chara` chunk.
     // Try base64 first, then fall back to raw JSON for non-conforming cards.
     raw = parseCharaJsonPayload(payload);
     if (raw === undefined) throw new Error("Card data is not valid JSON.");
@@ -38,7 +44,7 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
   let data: Record<string, unknown>;
 
   if (spec !== undefined) {
-    // Spec'd card: V2/V3 (and future) nest fields under `data`.
+    // Spec'd card: V2/V3 nest fields under `data`.
     const nested = (raw as { data?: unknown }).data;
     if (!nested || typeof nested !== "object") {
       throw new Error("Card JSON has no `data` object.");
@@ -65,7 +71,7 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
     str(data.creator_notes) ||
     str((data as { creatorcomment?: unknown }).creatorcomment);
 
-  // V1 allowed tags as a comma-separated string; V2 uses an array.
+  // V1 allowed tags as a comma-separated string; V2/V3 use an array.
   const rawTags = data.tags;
   const tags = Array.isArray(rawTags)
     ? rawTags.filter((t): t is string => typeof t === "string")
@@ -76,14 +82,32 @@ export function parseCard(fileName: string, bytes: Buffer): ParsedCard {
           .filter(Boolean)
       : [];
 
+  const rawAlts = data.alternate_greetings;
+  const alternateGreetings = Array.isArray(rawAlts)
+    ? rawAlts
+        .filter((g): g is string => typeof g === "string")
+        .map((g) => g.trim())
+        .filter(Boolean)
+    : [];
+
+  const rawBook = data.character_book;
+  const characterBook: RawCharacterBook | undefined =
+    rawBook && typeof rawBook === "object" && !Array.isArray(rawBook)
+      ? (rawBook as RawCharacterBook)
+      : undefined;
+
   return {
     name,
     description: str(data.description),
     personality: str(data.personality),
+    mesExample: str(data.mes_example),
+    firstMes: str(data.first_mes),
+    alternateGreetings,
     scenario: str(data.scenario),
     creator: str(data.creator),
     creatorNotes,
     tags,
     characterVersion: str(data.character_version).trim(),
+    ...(characterBook ? { characterBook } : {}),
   };
 }

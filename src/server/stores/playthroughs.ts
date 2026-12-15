@@ -11,6 +11,7 @@ import {
 import { mkdir, rm, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  applyCardGreetingToPlaythrough,
   createBlankPlaythrough,
   createInitialPlaythrough,
   createPlaythroughFromSeed,
@@ -21,6 +22,7 @@ import {
   resolveTimelineLineage,
   restoreSnapshotState,
   stripSnapshotEmbeddings,
+  type CardGreetingOption,
 } from "../../engine/engine";
 import {
   canonicalizePlaythroughTag,
@@ -66,9 +68,20 @@ import {
   syncPlaythroughImagesFromLegacyDir,
 } from "./shared";
 
+export class CardGreetingValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CardGreetingValidationError";
+  }
+}
+
 export type PlaythroughCreateDirOptions = {
   personasDir?: string;
   charactersDir?: string;
+};
+
+export type PlaythroughCreateOptions = PlaythroughCreateDirOptions & {
+  cardGreeting?: CardGreetingOption;
 };
 
 export function createBlankPlaythroughRecord(
@@ -78,19 +91,28 @@ export function createBlankPlaythroughRecord(
   castIds: string[] = [],
   lorebookIds?: string[],
   scenarioDescription?: string,
-  dirs?: PlaythroughCreateDirOptions,
+  options?: PlaythroughCreateOptions,
 ): Playthrough {
   const persona = personaId
-    ? (getPersona(personaId, dirs?.personasDir) ??
-      loadDefaultPersona(dirs?.personasDir))
-    : loadDefaultPersona(dirs?.personasDir);
-  const cast = resolveCast(castIds, dirs?.charactersDir) ?? [];
+    ? (getPersona(personaId, options?.personasDir) ??
+      loadDefaultPersona(options?.personasDir))
+    : loadDefaultPersona(options?.personasDir);
+  const cast = resolveCast(castIds, options?.charactersDir) ?? [];
   const playthrough = createBlankPlaythrough(name, persona, cast);
   if (lorebookIds) playthrough.lorebookIds = lorebookIds;
   if (scenarioDescription)
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds.length > 0) playthrough.initialCastIds = castIds;
+  if (options?.cardGreeting) {
+    const applied = applyCardGreetingToPlaythrough(
+      playthrough,
+      options.cardGreeting,
+    );
+    if (!applied.ok) {
+      throw new CardGreetingValidationError(applied.error);
+    }
+  }
   updatePlaythroughRecord(dir, playthrough);
   return playthrough;
 }
@@ -102,19 +124,28 @@ export function createPlaythroughRecord(
   castIds?: string[],
   lorebookIds?: string[],
   scenarioDescription?: string,
-  dirs?: PlaythroughCreateDirOptions,
+  options?: PlaythroughCreateOptions,
 ): Playthrough {
   const persona = personaId
-    ? (getPersona(personaId, dirs?.personasDir) ??
-      loadDefaultPersona(dirs?.personasDir))
-    : loadDefaultPersona(dirs?.personasDir);
-  const cast = resolveCast(castIds, dirs?.charactersDir);
+    ? (getPersona(personaId, options?.personasDir) ??
+      loadDefaultPersona(options?.personasDir))
+    : loadDefaultPersona(options?.personasDir);
+  const cast = resolveCast(castIds, options?.charactersDir);
   const playthrough = createInitialPlaythrough(name, persona, cast);
   if (lorebookIds) playthrough.lorebookIds = lorebookIds;
   if (scenarioDescription)
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds && castIds.length > 0) playthrough.initialCastIds = castIds;
+  if (options?.cardGreeting) {
+    const applied = applyCardGreetingToPlaythrough(
+      playthrough,
+      options.cardGreeting,
+    );
+    if (!applied.ok) {
+      throw new CardGreetingValidationError(applied.error);
+    }
+  }
   updatePlaythroughRecord(dir, playthrough);
   return playthrough;
 }
