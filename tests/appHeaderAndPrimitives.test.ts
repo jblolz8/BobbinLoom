@@ -302,11 +302,13 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).toContain(
       "base-modal base-modal--wide base-modal--fullscreen-mobile",
     );
-    expect(html).toContain("base-modal__body base-modal__body--split");
-    expect(html).toContain("side-nav side-nav--sm");
-    expect(html).toContain("settings-category-nav");
-    expect(html).toContain("side-nav-toolbar");
-    expect(html).toContain("side-nav-trigger");
+    expect(html).toContain("base-tabs-scroll-shell");
+    expect(html).toContain("base-tabs base-tabs--underline");
+    expect(html).toContain('aria-label="Settings categories"');
+    expect(html).toContain("base-modal__body base-modal__body--stack");
+    expect(html).not.toContain("base-modal__body--split");
+    expect(html).not.toContain("side-nav");
+    expect(html).not.toContain("settings-category-nav");
     expect(html).toContain("base-modal__content");
     expect(html).toContain('role="tabpanel"');
     expect(html).toContain("base-tab-panel");

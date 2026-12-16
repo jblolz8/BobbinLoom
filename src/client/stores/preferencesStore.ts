@@ -17,6 +17,8 @@ import {
   type ResolvedViewPreferences,
   resolveChatPreferences,
   resolveViewPreferences,
+  type SettingsProviderKind,
+  type SettingsTab,
   updateViewPreferences,
 } from "../api/settings";
 
@@ -51,6 +53,9 @@ export interface PreferencesState {
   charactersRevision: number;
   themeRevision: number;
   settingsSavedRevision: number;
+  /** Transient in-memory Settings modal tab memory for the current session (ADR-0003: never written to disk). */
+  lastSettingsTab: SettingsTab;
+  lastSettingsProviderKind: SettingsProviderKind;
   hydratePreferences: () => Promise<void>;
   setChatPreference: <K extends ChatPreferenceKey>(
     key: K,
@@ -58,6 +63,8 @@ export interface PreferencesState {
   ) => void;
   ensureTagTaxonomyLoaded: () => Promise<TagTaxonomyConfig | null>;
   setTagTaxonomy: (config: TagTaxonomyConfig) => void;
+  setLastSettingsTab: (tab: SettingsTab) => void;
+  setLastSettingsProviderKind: (kind: SettingsProviderKind) => void;
   applyViewPreferencesPatch: (patch: ViewPreferences) => void;
   bumpProvidersRevision: () => void;
   bumpPresetsRevision: () => void;
@@ -93,6 +100,8 @@ export function createPreferencesStore(
     charactersRevision: 0,
     themeRevision: 0,
     settingsSavedRevision: 0,
+    lastSettingsTab: "provider",
+    lastSettingsProviderKind: "text",
 
     hydratePreferences() {
       if (get().hydrated) return Promise.resolve();
@@ -175,6 +184,20 @@ export function createPreferencesStore(
     setTagTaxonomy(config) {
       taxonomyVersion += 1;
       set({ tagTaxonomy: config });
+    },
+
+    setLastSettingsTab(tab) {
+      set((prev) =>
+        prev.lastSettingsTab === tab ? prev : { lastSettingsTab: tab },
+      );
+    },
+
+    setLastSettingsProviderKind(kind) {
+      set((prev) =>
+        prev.lastSettingsProviderKind === kind
+          ? prev
+          : { lastSettingsProviderKind: kind },
+      );
     },
 
     applyViewPreferencesPatch(patch) {
@@ -300,6 +323,8 @@ export function createPreferencesStore(
         charactersRevision: 0,
         themeRevision: 0,
         settingsSavedRevision: 0,
+        lastSettingsTab: "provider",
+        lastSettingsProviderKind: "text",
       });
     },
   }));

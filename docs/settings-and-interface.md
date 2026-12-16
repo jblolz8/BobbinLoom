@@ -7,19 +7,23 @@ order: 130
 # Settings & interface
 
 Settings opens from the header and is available from anywhere — the home screen and inside a
-playthrough alike. It has eight tabs in a split sidebar layout, and panels stay mounted after their
-first visit so switching tabs never discards an in-progress draft.
+playthrough alike. It uses a pinned header-anchored horizontal tab strip (with subtle edge-fade
+scroll arrows that appear only when tabs overflow on narrower viewports), and panels stay mounted
+after their first visit so switching tabs never discards an in-progress draft. The dialog remembers
+your last visited tab and provider sub-tab across reopens within the current session (kept in
+client memory rather than written to disk), while deep links such as a `TagSidebar` gear button
+jump straight to their target tab.
 
 | Tab | What it holds |
 |---|---|
-| **Providers** | *Text Providers*, *Image Providers*, and *Provider Overrides* (per-workflow connection routing) |
+| **Providers** | *Text Providers*, *Image Providers*, and *Provider Overrides* (per-workflow connection routing); displays a warning dot whenever a text or image connection draft has unsaved changes |
 | **Prompts** | The Working Prompt Config's unified turn timeline (with SillyTavern preset import), character-sheet format, and image prompt block |
 | **Regex** | Global and Preset Regex Scripts (Prompt-Only & Display-Only), SillyTavern regex suite JSON import/export, and a live test sandbox |
-| **Tags & Taxonomy** | Shared custom tag categories, colors, and tag overrides with **Characters** and **Playthroughs** built-in reference tabs, live dual-theme previews, and automatic library namespace discovery (reachable directly from any `TagSidebar` gear button) |
+| **Tags** *(Tags & Taxonomy)* | Shared custom tag categories, colors, and tag overrides with **Characters** and **Playthroughs** built-in reference tabs, live dual-theme previews, and automatic library namespace discovery (reachable directly from any `TagSidebar` gear button) |
 | **Chat** | The switches and auto-scroll behaviour that control what the chat displays and how turns run |
 | **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, card display density, and narrow-screen panel swipe |
 | **Appearance** | Theme mode, 5 paired Dark ↔ Light Theme Presets, Smart Light-Mode Adaptation for Display-Only HTML, live theme & typography preview, and the active token showcase |
-| **Files & Storage** | Default card export format (WebP / PNG / JSON), Always Ask Export Format toggle, data directory breakdown, manual orphaned image sweep, and `.bak` backup cleanup |
+| **Storage** *(Files & Storage)* | Default card export format (WebP / PNG / JSON), Always Ask Export Format toggle, data directory breakdown, manual orphaned image sweep, and `.bak` backup cleanup |
 
 ## Chat
 
@@ -99,12 +103,13 @@ Preferences on the PlayView's Chars tab are saved per profile and remembered acr
 
 Everything here applies immediately and is stored with your other runtime settings.
 
-## Prompts (Prompt Configuration) is global
+## Prompts (Working Prompt Config & pinned presets)
 
-There is one prompt configuration, not one per playthrough. The **Prompts** tab edits that single
-config; switching presets copies the preset over it. A playthrough does not keep its own snapshot,
-so an edit reaches every playthrough's next turn. The tab also works from the home screen, where
-there is no playthrough at all.
+The **Prompts** tab edits the global **Working Prompt Config**; switching presets copies the chosen
+preset into it. Unpinned playthroughs read this live Working Prompt Config on every turn, so
+tweaks take effect immediately — including from the home screen, where no playthrough is open.
+Playthroughs pinned to a saved named **Prompt Preset** (via per-playthrough overrides) read that
+saved preset directly instead, so global scratchpad edits never leak into pinned stories.
 
 Details of the modules themselves are in [Prompt modules](prompt-modules.md).
 

@@ -302,4 +302,97 @@
   .base-tab-panel[hidden] {
     display: none;
   }
+
+  /* Zero-Footprint Edge-Fade Overflow Shell (.base-tabs-scroll-shell) */
+  .base-tabs-scroll-shell {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    max-width: 100%;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .base-tabs-scroll-shell--full-width {
+    width: 100%;
+  }
+
+  .base-tabs-scroll-shell--sticky {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--bg-panel);
+  }
+
+  .base-tabs-scroll-shell > .base-tabs {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .base-tabs-scroll-arrow {
+    position: absolute;
+    top: 0;
+    bottom: 1px;
+    z-index: 2;
+    width: 36px;
+    padding: 0;
+    border: none;
+    display: inline-flex;
+    align-items: center;
+    background: transparent;
+    color: var(--text-primary);
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+  }
+
+  .base-tabs-scroll-arrow[data-visible="true"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .base-tabs-scroll-arrow--left {
+    left: 0;
+    justify-content: flex-start;
+    padding-left: 2px;
+    background: linear-gradient(
+      to right,
+      var(--bg-panel) 58%,
+      transparent 100%
+    );
+  }
+
+  .base-tabs-scroll-arrow--right {
+    right: 0;
+    justify-content: flex-end;
+    padding-right: 2px;
+    background: linear-gradient(
+      to left,
+      var(--bg-panel) 58%,
+      transparent 100%
+    );
+  }
+
+  .base-tabs-scroll-arrow__chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-main);
+    color: var(--text-primary);
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      color 0.15s ease;
+  }
+
+  .base-tabs-scroll-arrow:hover .base-tabs-scroll-arrow__chip {
+    background: var(--bg-surface-hover);
+    border-color: var(--accent-highlight);
+    color: var(--accent-highlight);
+  }
 }
