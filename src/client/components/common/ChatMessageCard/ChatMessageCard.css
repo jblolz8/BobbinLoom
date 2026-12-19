@@ -296,6 +296,52 @@
     opacity: 0.4;
   }
 
+  .message.message-outside-context {
+    opacity: 0.62;
+  }
+
+  .message.message-outside-context:hover {
+    opacity: 0.92;
+  }
+
+  .messages-horizon-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+    user-select: none;
+  }
+
+  .messages-horizon-line {
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--status-warning) 55%, var(--border-main)) 20%,
+      color-mix(in srgb, var(--status-warning) 55%, var(--border-main)) 80%,
+      transparent
+    );
+  }
+
+  .messages-horizon-pill {
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--status-warning) 40%, transparent);
+    background: var(--status-warning-bg);
+    color: var(--status-warning);
+    font-size: 0.7rem;
+    font-weight: 500;
+    line-height: 1.3;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+
+  button.messages-horizon-pill:hover {
+    background: color-mix(in srgb, var(--status-warning) 22%, transparent);
+  }
+
   .messages-doomed-note {
     display: flex;
     align-items: center;

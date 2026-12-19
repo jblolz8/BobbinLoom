@@ -520,6 +520,8 @@ export interface ChatMessageCardProps {
   messageIndex: number;
   isRetrying: boolean;
   isDoomed: boolean;
+  /** True when this visible message sits above the estimated next-turn prompt cutoff. */
+  isOutsideContext?: boolean;
   isViewingArchive: boolean;
   previousChapterId?: string;
   isResummarizing: boolean;
@@ -580,6 +582,7 @@ function ChatMessageCardInner({
   messageIndex,
   isRetrying,
   isDoomed,
+  isOutsideContext = false,
   isViewingArchive,
   previousChapterId,
   isResummarizing,
@@ -657,7 +660,7 @@ function ChatMessageCardInner({
       id={`message-${msg.id}`}
       className={`message ${msg.role}${isRetrying ? " message-retrying" : ""}${
         isDoomed ? " message-doomed" : ""
-      }`}
+      }${isOutsideContext ? " message-outside-context" : ""}`}
     >
       <div className="message-header">
         <div className="message-header-info">

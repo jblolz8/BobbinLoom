@@ -7,13 +7,17 @@ import {
   ClothingItemSchema,
   InventoryActionSchema,
 } from "../../schemas";
-import type { ScenarioPreferences } from "../../schemas";
+import type { Playthrough, ScenarioPreferences } from "../../schemas";
 import {
   commitHeadSwipeState,
   getAllMemoryEvents,
   parseUserInput,
 } from "../../engine/engine";
 import { assembleTurnPrompt } from "../openAiCompatibleProvider";
+import {
+  formatCalibrationKey,
+  resolveEffectiveCalibration,
+} from "../provider/promptBuilder";
 import {
   CardGreetingValidationError,
   CHARACTERS_DIR,
@@ -94,6 +98,7 @@ import {
   loadAppSettings,
   parseRouteBody,
   providerManager,
+  resolveStoryMeteringConfig,
   sendAiRouteError,
   settingsDir as defaultSettingsDir,
 } from "./helpers";
@@ -185,6 +190,8 @@ const CloseChapterBody = z.object({
   /** The text connection to close the chapter with (the summary AND the opening turn). Absent =
    *  the stored chapter preference, then the active connection. */
   providerId: z.string().optional(),
+  /** Active suggested-choices toggle so post-close metering matches the user's preference. */
+  choicesEnabled: z.boolean().optional(),
 });
 
 /** Injectable seams (all defaulted) so the delete sweep can be exercised against
@@ -291,6 +298,57 @@ export const playthroughRoutes: FastifyPluginAsync<
       contextWindow: manager.getContextWindow(providerId),
       maxTokens: manager.getMaxTokens(providerId),
     };
+  }
+
+  function meterPlaythroughPrompt(
+    playthrough: Playthrough,
+    choicesEnabled: boolean,
+  ) {
+    const metering = resolveStoryMeteringConfig(
+      manager,
+      playthrough.textProviderId,
+    );
+    const promptConfig = resolvePlaythroughPromptConfig(
+      settingsDir,
+      playthrough.presetId,
+    ).promptConfig;
+
+    // Skip live `/embeddings` network calls on read-only metering paths so
+    // refreshing the meter stays instant and never stalls on chat-only providers
+    // that lack an `/embeddings` endpoint (BUG-003). Keyword retrieval still runs.
+    const { promptUsage, budgetMeta } = assembleTurnPrompt(
+      parseUserInput(""),
+      playthrough,
+      choicesEnabled,
+      [],
+      {
+        contextWindow: metering.contextWindow,
+        reserveOutputTokens: metering.reserveOutputTokens,
+        calibration: resolveEffectiveCalibration(
+          playthrough,
+          metering.calibrationKey,
+        ),
+      },
+      promptConfig,
+      {
+        ...(lorebooksDir
+          ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
+          : {}),
+        ...(metering.jsonMode !== undefined
+          ? { jsonMode: metering.jsonMode }
+          : {}),
+        globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
+        activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
+        lorebookRng: () => 0.5,
+      },
+    );
+    return buildTokenUsage(
+      promptUsage,
+      metering.contextWindow,
+      playthrough,
+      undefined,
+      budgetMeta,
+    );
   }
 
   app.get("/api/playthroughs/generate/progress", async (request, reply) => {
@@ -971,6 +1029,10 @@ export const playthroughRoutes: FastifyPluginAsync<
       }
       if (body.sessionId)
         publishGenerationProgress(body.sessionId, "Writing opening scene...");
+      const openingMetering = resolveStoryMeteringConfig(
+        manager,
+        providerId ?? null,
+      );
       const result = await executeTurn(
         fleshed,
         buildOpeningPrompt(body.setting, seed, allowAdditionalCharacters),
@@ -987,6 +1049,13 @@ export const playthroughRoutes: FastifyPluginAsync<
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          reserveOutputTokens: openingMetering.reserveOutputTokens,
+          ...(openingMetering.jsonMode !== undefined
+            ? { jsonMode: openingMetering.jsonMode }
+            : {}),
+          ...(openingMetering.calibrationKey
+            ? { calibrationKey: openingMetering.calibrationKey }
+            : {}),
         },
         promptConfig ?? loadPromptConfig(settingsDir).promptConfig,
       );
@@ -1030,43 +1099,7 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
 
-    const contextWindow =
-      typeof manager.getPlaythroughContextWindow === "function"
-        ? manager.getPlaythroughContextWindow(playthrough.textProviderId)
-        : manager.getContextWindow(playthrough.textProviderId ?? undefined);
-    const reserveOutputTokens =
-      typeof manager.getPlaythroughMaxTokens === "function"
-        ? manager.getPlaythroughMaxTokens(playthrough.textProviderId)
-        : manager.getMaxTokens(playthrough.textProviderId ?? undefined);
-    const promptConfig = resolvePlaythroughPromptConfig(
-      settingsDir,
-      playthrough.presetId,
-    ).promptConfig;
-
-    // Skip live `/embeddings` network calls on the read-only meter route so
-    // refreshing the meter stays instant and never stalls on chat-only providers
-    // that lack an `/embeddings` endpoint (BUG-003). Keyword retrieval still runs.
-    const { promptUsage } = assembleTurnPrompt(
-      parseUserInput(""),
-      playthrough,
-      query.choices !== "false",
-      [],
-      {
-        contextWindow,
-        reserveOutputTokens,
-        calibration: playthrough.tokenCalibration,
-      },
-      promptConfig,
-      {
-        ...(lorebooksDir
-          ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
-          : {}),
-        globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
-        activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
-        lorebookRng: () => 0.5,
-      },
-    );
-    return buildTokenUsage(promptUsage, contextWindow, playthrough);
+    return meterPlaythroughPrompt(playthrough, query.choices !== "false");
   });
 
   const UpdatePlaythroughContextBody = z
@@ -1407,14 +1440,44 @@ export const playthroughRoutes: FastifyPluginAsync<
       .map((m) => m.role.toUpperCase() + ": " + m.content)
       .join("\n");
 
-    // ONE resolution for the summary + opening turn; post-close metering re-resolves
-    // against `result.state` so concurrent mid-close `textProviderId`/`presetId` edits
-    // are immediately reflected in the returned `ContextMeter` usage.
-    const { provider, contextWindow, maxTokens } =
-      resolvePlaythroughChapterTask(
-        playthrough.textProviderId,
-        body.providerId,
-      );
+    // ONE resolution for the summary + opening turn; post-close metering ALWAYS
+    // resolves against the story-turn provider on `result.state` via
+    // `meterPlaythroughPrompt` so a dedicated chapter summarizer never skews
+    // `ContextMeter` or poisons story-turn `tokenCalibration`.
+    const {
+      providerId: chapterProviderId,
+      provider,
+      contextWindow,
+      maxTokens,
+    } = resolvePlaythroughChapterTask(
+      playthrough.textProviderId,
+      body.providerId,
+    );
+    const chapterConfig =
+      typeof manager.resolvePlaythroughTaskProviderConfig === "function"
+        ? manager.resolvePlaythroughTaskProviderConfig(
+            "chapter",
+            playthrough.textProviderId,
+            body.providerId,
+          )
+        : null;
+    const storyMeteringAtStart = resolveStoryMeteringConfig(
+      manager,
+      playthrough.textProviderId,
+    );
+    const storyProviderIdAtStart =
+      storyMeteringAtStart.providerId ??
+      (typeof manager.resolvePlaythroughTextProviderId === "function"
+        ? manager.resolvePlaythroughTextProviderId(playthrough.textProviderId)
+        : (playthrough.textProviderId ?? undefined));
+    const chapterProviderDiffersFromStory =
+      chapterConfig && storyMeteringAtStart.providerId
+        ? chapterConfig.providerId !== storyMeteringAtStart.providerId ||
+          chapterConfig.model !== storyMeteringAtStart.model
+        : chapterProviderId !== storyProviderIdAtStart;
+    const chapterCalibrationKey = chapterConfig
+      ? formatCalibrationKey(chapterConfig.providerId, chapterConfig.model)
+      : undefined;
     const promptConfig = resolvePlaythroughPromptConfig(
       settingsDir,
       playthrough.presetId,
@@ -1440,12 +1503,13 @@ export const playthroughRoutes: FastifyPluginAsync<
 
     if (controller.signal.aborted) return;
 
+    const choicesEnabled = body.choicesEnabled ?? true;
     const result = await closeChapterAction(
       dataDir,
       params.id,
       summary,
       provider,
-      true,
+      choicesEnabled,
       contextWindow,
       controller.signal,
       summaryDurationMs,
@@ -1459,6 +1523,17 @@ export const playthroughRoutes: FastifyPluginAsync<
         embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
         ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
         expectedMessages,
+        reserveOutputTokens: chapterConfig?.maxTokens ?? maxTokens,
+        ...(chapterConfig?.jsonMode !== undefined
+          ? { jsonMode: chapterConfig.jsonMode }
+          : {}),
+        ...(chapterCalibrationKey
+          ? { calibrationKey: chapterCalibrationKey }
+          : {}),
+        ...(chapterProviderDiffersFromStory
+          ? { skipCalibrationUpdate: true }
+          : {}),
+        expectedStoryTextProviderId: playthrough.textProviderId ?? null,
       },
     );
 
@@ -1467,58 +1542,9 @@ export const playthroughRoutes: FastifyPluginAsync<
     if (!result.ok)
       return reply.code(result.status).send({ error: result.error });
 
-    const postClosePromptConfig = resolvePlaythroughPromptConfig(
-      settingsDir,
-      result.state.presetId,
-    ).promptConfig;
-    const textPinChangedMidClose =
-      !body.providerId &&
-      (result.state.textProviderId ?? null) !==
-        (playthrough.textProviderId ?? null);
-    const postCloseProviderId = textPinChangedMidClose
-      ? typeof manager.resolvePlaythroughTaskProviderId === "function"
-        ? manager.resolvePlaythroughTaskProviderId(
-            "chapter",
-            result.state.textProviderId,
-          )
-        : (manager.chapterTextProviderId() ?? undefined)
-      : undefined;
-    const postCloseContextWindow = textPinChangedMidClose
-      ? manager.getContextWindow(postCloseProviderId)
-      : contextWindow;
-    const postCloseMaxTokens = textPinChangedMidClose
-      ? manager.getMaxTokens(postCloseProviderId)
-      : maxTokens;
-
-    // Measure the state AFTER the chapter closes without blocking on live
-    // `/embeddings` calls on chat-only providers (BUG-003).
-    const { promptUsage } = assembleTurnPrompt(
-      parseUserInput(""),
-      result.state,
-      true,
-      [],
-      {
-        contextWindow: postCloseContextWindow,
-        reserveOutputTokens: postCloseMaxTokens,
-        calibration: result.state.tokenCalibration,
-      },
-      postClosePromptConfig,
-      {
-        ...(lorebooksDir
-          ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
-          : {}),
-        globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
-        activeEmbeddingModel: manager.activeEmbeddingModel?.() ?? null,
-        lorebookRng: () => 0.5,
-      },
-    );
     return {
       state: result.state,
-      tokenUsage: buildTokenUsage(
-        promptUsage,
-        postCloseContextWindow,
-        result.state,
-      ),
+      tokenUsage: meterPlaythroughPrompt(result.state, choicesEnabled),
       ...(result.warnings?.length ? { warnings: result.warnings } : {}),
     };
   });

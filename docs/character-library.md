@@ -109,7 +109,9 @@ type TagTaxonomyConfig = {
 
 ## 4. Card import, export & CCv2 conversion
 
-Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 / basic CCv3 PNG cards** (`chara` tEXt/iTXt chunk), or **standalone JSON** cards (V1 flat, V2 `chara_card_v2`, basic V3 `chara_card_v3`, or BL JSON; full CCv3 `ccv3`/greeting/lorebook interop is planned for Phase 10). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export supports `.webp` (default), `.png`, `.json`, optional CCv2 compatibility embedding, and `.charapack` family tree bundles.
+Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 / CCv3 PNG cards** (`ccv3` with `chara` tEXt/iTXt fallback), or **standalone JSON** cards (V1 flat, V2 `chara_card_v2`, V3 `chara_card_v3`, or BL JSON; `system_prompt` and `post_history_instructions` remain excluded so Prompt Presets stay the single prompt-behavior source of truth). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export supports `.webp` (default), `.png`, `.json`, standard `chara_card_v2` (`.png` / `.json`) compatibility export, and `.charapack` family tree bundles.
+
+- **Card Interop, Greetings & Embedded Lorebooks:** Imported cards preserve `personality`, `mesExample`, `firstMes`, and `alternateGreetings` (editable in the card's collapsible **Card Interop & Greetings** section and compiled via `Character Personality` / `Chat Examples` Engine Markers or `{{personality}}` / `{{mesExamples}}` macros). Any embedded `character_book` automatically imports into the Lorebook Library and links to the card via `linkedLorebookIds` (and is pre-selected during Playthrough Setup). In **New Playthrough**, cards with a `firstMes` enable **"Start from Card Greeting"** with macro expansion and turn-0 **Head-Turn Swipes** across `alternateGreetings`.
 
 - **Dedup:** importing a card whose name+creator already exists as a converted
   BL record is a no-op (`already_converted` notice).
@@ -262,8 +264,8 @@ applied flags reach disk until the character is saved.
 |---|---|
 | `GET /api/characters` | list templates |
 | `GET/POST /api/characters`, `PUT/DELETE /api/characters/:id` | CRUD |
-| `POST /api/characters/import` | import BL `.webp`/`.png`, `.charapack`, or CCv2 PNG/JSON card (25MB bodyLimit) |
-| `GET /api/characters/:id/export` | export card as `.webp`, `.png`, `.json`, or `.charapack` family bundle |
+| `POST /api/characters/import` | import BL `.webp`/`.png`, `.charapack`, or CCv2/CCv3 PNG/JSON card (25MB bodyLimit) |
+| `GET /api/characters/:id/export` | export card as `.webp`, `.png`, `.json`, `.charapack` family bundle, or `chara_card_v2` JSON/PNG |
 | `GET /api/characters/:id/avatar` | serve card avatar (`.webp` / `.png`) |
 | `POST /api/characters/:id/convert` | CCv2→BL `generate` / `apply` |
 | `POST /api/characters/:id/reformat` | BL sheet → target format `generate` / `apply` |

@@ -13,6 +13,11 @@ export type PromptTimelineMessage = {
   content: string;
 };
 
+/** Reserved buffer for chat-template framing, role markers, and estimator drift. */
+export const CONTEXT_SAFETY_RESERVE = 512;
+/** Per-message chat-template role/separator overhead tokens. */
+export const PROMPT_MESSAGE_OVERHEAD_TOKENS = 4;
+
 export const ENGINE_MARKER_IDS = {
   WORLD_INFO_BEFORE: "worldInfoBefore",
   PERSONA_DESCRIPTION: "personaDescription",

@@ -15,7 +15,7 @@ A named, saved template containing turn prompt entries, marker order, character-
 _Avoid_: bare "preset" (ambiguous with Theme Preset and Style Preset)
 
 **Working Prompt Config**:
-The single live global copy of a Prompt Preset that playthroughs read at generation time (planned to serve as the default fallback once optional per-playthrough Prompt Preset overrides land in Phase 10); edits apply immediately even before saving back to a named Prompt Preset.
+The single live global copy of a Prompt Preset used by playthroughs that follow global settings (overridden per story whenever a playthrough pins a named Prompt Preset); edits apply immediately even before saving back to a named Prompt Preset.
 _Avoid_: global preset, "Prompt Preset" on the live editor header
 
 **Prompt Entry**:
@@ -23,8 +23,20 @@ An authored prompt block placed on the ordered prompt timeline with a role (`sys
 _Avoid_: Turn Module, `system_prompt` (for non-system roles)
 
 **Engine Marker**:
-A BobbinLoom-managed timeline slot (`Chat History`, `Character Description`, `Persona Description`, `Scenario`, `Lorebook Before`, `Lorebook After`, `World & Runtime State`, `Output Format`) whose content is compiled dynamically from playthrough state rather than static user text.
+A BobbinLoom-managed timeline slot (`Chat History`, `Character Description`, `Character Personality`, `Chat Examples`, `Persona Description`, `Scenario`, `Lorebook Before`, `Lorebook After`, `World & Runtime State`, `Output Format`) whose content is compiled dynamically from playthrough state rather than static user text.
 _Avoid_: bare "marker" (collides with role markers or truncation markers)
+
+**Usable Prompt Budget**:
+The prompt-token ceiling available before chat history eviction begins (`contextWindow − maxTokens − safety reserve`), distinct from the full model `contextWindow`.
+_Avoid_: raw context window (when referring to prompt headroom)
+
+**Token Calibration**:
+A provider-and-model-scoped multiplier (`[1, 4]`) learned from real provider prompt token counts to correct `chars/4` under-reporting during prompt budgeting and pre-turn meter displays.
+_Avoid_: token scaling factor, static estimate
+
+**OOC Directive**:
+A transient, one-shot out-of-character steering note attached to a single turn's prompt and never persisted into chat history, snapshots, or story exports.
+_Avoid_: permanent Author's Note, system override
 
 ## Regex
 
@@ -72,6 +84,18 @@ _Avoid_: regex markdown
 **Dialogue Highlight**:
 BobbinLoom's automatic `.quote-text` (`--story-quote`) styling of spoken quotes, which yields to explicit colors and weights set by Display-Only HTML.
 _Avoid_: dialogue colorizer
+
+**Memory Horizon**:
+The subtle hairline divider rendered in the Chat Panel showing the estimated point where older current-chapter messages fall outside the next turn's Usable Prompt Budget.
+_Avoid_: truncation bar, archive cutoff
+
+**Head-Turn Swipe**:
+An alternate assistant response candidate generated on the latest (head) turn that players can cycle through (`< 1 / N >`) while deterministically replaying its state patch before committing.
+_Avoid_: branch, full snapshot retry
+
+**Impersonate**:
+An AI authoring assist that drafts a reply in the player character's voice into the composer input without automatically submitting the turn.
+_Avoid_: Auto-Play, Continue AI
 
 **Style Preset**:
 An image-generation aesthetic preset (such as a Venice AI `style_preset`) configured on an Image Provider connection.

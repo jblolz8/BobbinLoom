@@ -113,6 +113,16 @@ function createDefaultDeps(): ResolvedPlaythroughStoreDeps {
     fetchImageProgress,
     listProviderConnections,
     getChatPreferences: () => preferencesStore.getState().chat,
+    getPromptConfigRevisions: () => {
+      const s = preferencesStore.getState();
+      return {
+        choicesEnabled: s.chat.choicesEnabled,
+        providersRevision: s.providersRevision,
+        presetsRevision: s.presetsRevision,
+        settingsSavedRevision: s.settingsSavedRevision,
+        lorebooksRevision: s.lorebooksRevision,
+      };
+    },
     setAlwaysDiscardOldImage: (val) =>
       preferencesStore
         .getState()

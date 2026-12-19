@@ -32,13 +32,15 @@ LM Studio/Ollama server) and switch which one is **active** at any time.
 
 - **Connections + active selection:** `data/providers.json` (created empty on first
   run; gitignored — never commit it). The file is at **`schemaVersion: 2`**: two
-  independent active slots (`activeTextProviderId`, `activeImageProviderId`) and a
-  `kind` (`text` / `image`) on every connection. It also carries
-  `generationTextProviderId` — the text connection **New Playthrough** generates with
-  (`null` follows the active one) — and `chapterTextProviderId`, the same thing for
-  **Close Chapter**: its summary and its opening turn. A chapter is its own action, so it
-  remembers its own choice; both preferences fall back to the active connection when unset, and
-  the request body wins over both. A v0/v1 file is migrated on read — the
+  independent active slots (`activeTextProviderId`, `activeImageProviderId`), a
+  `kind` (`text` / `image`) on every connection, and a `taskProviders` map
+  (`taskProviders.generation` for **New Playthrough** scenario generation,
+  `taskProviders.chapter` for **Close Chapter** summaries and openings, plus optional
+  overrides for `reformat`, `brainstorm`, and `metaSummary`). Legacy top-level
+  `generationTextProviderId` and `chapterTextProviderId` fields are migrated
+  automatically into `taskProviders` on read. Task slots fall back to the active text
+  connection (or the playthrough's pinned Story Model for chapter closes) when unset,
+  and an explicit request body override wins over both. A v0/v1 file is migrated on read — the
   original is archived to `.bak`, the old single `activeProviderId` becomes
   `activeTextProviderId`, `activeImageProviderId` starts empty, and every connection is
   stamped `kind: "text"`. An unreadable file is quarantined to `.bak`; a schema-invalid
@@ -61,11 +63,11 @@ one, then **Activate** it. Until a connection exists, the engine falls back to t
 built-in **Mock provider** (no API key, no network).
 
 **New Playthrough** can generate with any text connection, not only the active one. The
-setup modal's **Text Provider** field remembers your choice in `generationTextProviderId`,
+setup modal's **Text Provider** field remembers your choice in `taskProviders.generation`,
 and generation resolves it as *request → remembered choice → active connection*: an unset
 choice, or one whose connection was deleted, lands on the active connection rather than
-failing. The choice covers the scenario seed and the opening scene — later turns of the
-story always use the active connection.
+failing. The choice covers the scenario seed and the opening scene — later turns follow
+the playthrough's pinned Story Model (`textProviderId`) if set, or the global active connection.
 
 Every connection — including any you create — can be edited, **duplicated**
 (an editable copy with the same base URL, model, and stored API key), or
@@ -79,21 +81,26 @@ In **Settings → Provider → Add connection**, provide:
 - **Name** — a label (e.g. `Local LM Studio`). The connection id is derived from it.
 - **Base URL** — e.g. `http://localhost:1234/v1`. A trailing `/v1` is appended
   automatically if missing.
-- **API Key** — optional (some local servers need none). Stored server-side,
-  masked by default. Click **Show** to reveal the full stored key (fetched on
-  demand); **Hide** clears it from the form again. **Clear stored key** removes it.
+- **API Key** — optional (some local servers need none). Stored encrypted
+  server-side and never pre-loaded into the browser when opening Edit. Type a
+  new key to replace it, click **Clear stored key** to mark it for removal, or
+  click **Show** to reveal the stored key on demand (clicking **Hide**, saving,
+  or leaving clears the revealed value immediately). If you edit **Base URL** to
+  a different host, re-enter the API key before probing — the server never
+  forwards a stored key to a different host.
 - **Model** — the model id the server serves. Use **Fetch models** to pull the
   available model list from the server (via `GET <baseUrl>/models`) and pick one
   from the dropdown — it fills the field automatically. The list is also loaded
-  automatically when you edit an existing connection or after a successful
-  **Test connection**. The field stays free-text if you'd rather type the id.
+  automatically when you edit an existing connection or as part of **Test
+  connection** (in a single probe). The field stays free-text if you'd rather
+  type the id.
 - **Text Source** — optional provider profile (`openai_compatible`, OpenRouter, DeepSeek, etc.) that tailors which optional sampling parameters are shown and sent.
-- **Temperature / Max Tokens / Context Window** — core generation defaults, plus optional sampling controls (`topP`, `topK`, `minP`, `frequencyPenalty`, `presencePenalty`, `repetitionPenalty`, `seed`) when supported by the selected source.
+- **Temperature / JSON Mode / Context Window / Max Tokens** — core generation defaults always visible, with optional source-filtered sampling controls (`topP`, `topK`, `minP`, `topA`, `frequencyPenalty`, `presencePenalty`, `repetitionPenalty`) folded into a collapsed **Advanced Sampling** section showing live override summary chips.
 - **JSON Mode** — controls structured JSON output enforcement (`auto` / `off`). When set to `off`, `assistantPrefill` entries in Prompt Presets are sent as-is without JSON-mode conflict warnings; under `auto`, BobbinLoom requests `response_format: { "type": "json_object" }` and retries once without it if the server rejects that parameter.
 
-Click **Test connection** to verify reachability + auth (`GET <baseUrl>/models` with latency, without spending a generation turn), or **Test response** (`POST /api/settings/providers/test-response`) to run a short live completion probe against the selected model.
+Click **Test connection** (inline in **Connection & Endpoint**) to verify reachability + auth and populate the model list in one round-trip without spending a generation turn, or use the inline **Live Response Test** card (`POST /api/settings/providers/test-response`) to run a short live completion probe against the selected model. Expand **Custom test prompt** to adjust the shared global test prompt, or click **Reset test prompt** beside **Test response** to restore the default prompt.
 
-Press **Save** to store it, then **Activate** to make it the active connection.
+On the **first** connection of a kind, press **Save & Activate** (the first connection auto-activates). When other connections already exist, new connections offer **Save & Activate** and **Save**; editing an **inactive** connection offers **Activate** (when clean) or **Save & Activate** (when edited) alongside **Save**, keeping you in the editor so you can verify the active badge immediately.
 
 You can also **Edit**, **Duplicate** (creates an editable copy with the same base
 URL, model, and stored API key), or **Delete** any connection — including the
@@ -115,9 +122,9 @@ The editor holds a **draft** — nothing is written until you press **Save**.
   form you have not touched closes without asking, and **saving makes the form
   clean again**: closing straight after a Save asks nothing at all.
 - **Save is greyed while there is nothing to save.** On an existing connection the
-  button stays disabled until a field actually differs from what is stored (and
-  while the stored API key is still being loaded). Adding a **new** connection is
-  never gated that way — a fresh form has nothing to differ from.
+  button stays disabled until a field or key intent actually differs from what is
+  stored. Adding a **new** connection is never gated that way — a fresh form has
+  nothing to differ from.
 - **Delete** uses the same in-app dialog instead of a browser popup.
 - **Not protected:** leaving the Home screen, or reloading the page, loses a
   draft. It lives in the open page rather than on disk, so unsaved edits do not
@@ -127,7 +134,11 @@ The editor holds a **draft** — nothing is written until you press **Save**.
 
 Stored API keys are **encrypted at rest** (AES-256-GCM) inside `data/providers.json`,
 using a per-machine key in `data/.providers-key` (created on first use, gitignored).
-The full key is only ever sent to the client when you explicitly click **Show**.
+Opening Edit never fetches the plaintext key into the browser — the full key is only
+fetched on demand when you explicitly click **Show**, and clicking **Hide**, saving,
+or leaving clears it immediately. Probes reuse the stored key server-side only when
+targeting the same normalized host; if you edit **Base URL** to a different host,
+re-enter the API key explicitly.
 If the vault key file is lost or corrupt, stored keys become unreadable — you'll
 need to re-enter them (the connections themselves are unaffected).
 
@@ -159,15 +170,17 @@ accessor).
 | **Timeout (seconds)** | Automatic1111 only. How long one image may take, stored in milliseconds. Empty uses the dialect default — **10 minutes** — because a local render easily outlasts the global 180 s. |
 | **Prompt writer** | Which **text** connection writes the image prompt. Defaults to the current active text provider (stored as `null`); a dangling id also falls back to the active text provider. A prompt writer is required — with no text connection at all, image generation answers 400. |
 
-**Aspect Ratio, Style Preset, Hide Watermark and Safe Mode are hidden** on an
-`Automatic1111 / Forge` connection: the WebUI has no `aspect_ratio`, `style_preset`,
-`hide_watermark` or `safe_mode` parameter, so the editor does not show a control that would
-send nothing.
+Image controls are **strictly dialect-gated** so the editor never shows no-op fields:
+- **OpenAI-compatible** hides **Aspect Ratio**, **Variants**, **Seed**, **Style Preset**, **Hide Watermark**, and A1111 sampling/region controls (showing **Image Size**, **Prompt Writer**, and **Safe Mode** inside **Additional Options**).
+- **Venice** shows **Style Preset** and **Aspect Ratio** alongside **Image Size** and **Prompt Writer**, with **Variants**, **Seed**, **Hide Watermark**, and **Safe Mode** inside a collapsible **Additional Options** section.
+- **Automatic1111 / Forge** hides **Aspect Ratio**, **Style Preset**, **Hide Watermark**, and **Safe Mode**, shows **Steps** and **CFG scale** in **Canvas & Prompting**, folds **Variants**, **Seed**, **Sampler**, **Scheduler**, and **Timeout** into **Additional Options**, and places **Character Regions (Forge Couple)** inside its own collapsed section with a neutral detection badge (`Forge Couple: Not detected` or `Active · Horizontal/Vertical`).
 
-**Model listing.** **Fetch models** works on an image connection too, and asks for the
-*image* model family (`GET <baseUrl>/models?type=image`) — that is how image checkpoints
-are listed on providers exposing more than one family. **Test connection** still issues a
-plain `GET <baseUrl>/models` reachability + auth check.
+**Prompt Writer** is owned and edited in one place — inside each image connection's editor under **Image Providers**. The **Provider Overrides** tab shows a read-only summary of each image connection's effective prompt writer with a one-click **Edit** button that jumps straight to that image connection.
+
+**Model listing & Test connection.** Both **Fetch models** and **Test connection** use
+one unified models probe (`GET <baseUrl>/models?type=image` on OpenAI/Venice image
+connections, `GET <baseUrl>/sdapi/v1/sd-models` on Automatic1111/Forge) so reachability,
+authentication, and the image checkpoint list are verified in a single round-trip.
 
 **Style list.** On a Venice connection the **Style Preset** field is a select populated
 from `GET <baseUrl>/image/styles`. That endpoint is **keyless** — BobbinLoom's
@@ -370,7 +383,7 @@ opening `generateTurn` run on the Text Provider field's choice (see
 | `brainstormCharacter` | **AI brainstorming assistant** for character cards (`POST /api/characters/brainstorm`) |
 | `generateNewCharacter` | **New character generation** (Simple Character or Detailed Character) in the Character Manager (`POST /api/playthroughs/:id/characters/generate`) |
 
-Per-workflow connection overrides live in **Settings → Providers → Provider Overrides** (`ProviderOverridesPanel`): **New Story Setup** (`generationTextProviderId`), **Close Chapter & Summary** (`chapterTextProviderId`), **Character Creator & NPCs** (`characterTextProviderId`), **AI Brainstorm Assistant** (`brainstorm.textProviderId`), **AI Tagging (Playthroughs & Characters)** (`tagTextProviderId`), **Memory Embeddings** (`embeddingTextProviderId`, defaulting to **Disabled — Keyword Only**), and **Image Prompt Writer** (per image connection). Both brainstorm and tag-suggestion routes also accept a per-request `providerId` override before falling back to their configured override slot or the active connection.
+Per-workflow connection overrides live in **Settings → Providers → Provider Overrides** (`ProviderOverridesPanel`): **New Story Setup** (`taskProviders.generation`), **Close Chapter & Summary** (`taskProviders.chapter`), **Character Creator & NPCs** (`taskProviders.character`), **AI Brainstorm Assistant** (`taskProviders.brainstorm`), **Character Card Conversion** (`taskProviders.characterConvert`), **AI Tagging (Playthroughs & Characters)** (`taskProviders.tag`), and **Memory Embeddings** (`embeddingTextProviderId`, defaulting to **Disabled — Keyword Only**), plus a read-only summary of each image connection's **Image Prompt Writer** with a one-click **Edit** jump to **Image Providers**. Both brainstorm and tag-suggestion routes also accept a per-request `providerId` override before falling back to their configured override slot or the active connection.
 
 The two library features (tag suggestion and brainstorming) are documented in
 `character-library.md`.
@@ -392,8 +405,8 @@ adding it never forces a stub into every turn mock. See
 
 Whichever connection the setup modal's **Text Provider** field names makes **both** calls —
 the seed and, in fleshed-out mode, the opening turn — so a story's world and its first scene
-can never come from different models. Turns after the opening go back to the active
-connection.
+can never come from different models. Turns after the opening follow the playthrough's
+pinned **Story Model** (`textProviderId`) when set, or the global active connection.
 
 When a cast is selected, the seed generation receives the chosen characters
 (`preferences.cast`) so it doesn't invent a conflicting lead, and the selected
@@ -403,10 +416,9 @@ library card is reused as the lead rather than cloned.
 
 ## Current limitations
 
-- main turn responses stream via SSE (`POST /api/turn/stream`, with automatic single buffered fallback if a provider rejects streaming); **Retry** and auxiliary AI calls currently run buffered (streaming Retry is scheduled with Phase 9 Head-Turn Swipes)
+- main turn responses, Retry, and Head-Turn Swipes stream via SSE (`POST /api/turn/stream`, `POST /api/playthroughs/:id/retry/stream`, with automatic single buffered fallback if a provider rejects streaming); auxiliary AI calls (summarization, character drafting, tagging, brainstorm) run buffered
 - chat completions only
 - no provider-specific tool calling
 - no image inputs (vision input; image *generation* is an output feature — see
   [`image-generation.md`](image-generation.md))
-- one active connection per kind — one text, one image. A **new playthrough** can be
-  generated with any text connection; optional per-playthrough provider & Prompt Preset bindings are planned for **Phase 10** (see [`ROADMAP.md`](ROADMAP.md))
+- one global active connection per kind — one text, one image — with per-workflow `taskProviders.*` overrides and optional per-playthrough Story Model (`textProviderId`) & Prompt Preset (`presetId`) pins in **Journal → Story Model & Preset**

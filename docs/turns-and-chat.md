@@ -38,10 +38,10 @@ the inventory and the chapter data all roll back with the message, not just the 
 wrote after that turn goes with it — which is why the confirmation names the messages, turns and
 images it will take, and offers **Duplicate as backup** before you commit to it.
 
-The retried turn currently runs buffered (`POST /api/playthroughs/:id/retry`; streaming regeneration is planned with Phase 9 Head-Turn Swipes): the composer locks, its **Cancel** stops it, and
+The retried turn streams over SSE (`POST /api/playthroughs/:id/retry/stream`, with automatic buffered fallback): the composer locks, its **Cancel** stops it, and
 the rest of the play view stays usable. **Nothing is written until the new response arrives**, so a
 failed or a cancelled retry leaves the story exactly as it is; while it waits, the response being
-replaced is dimmed and the messages that will go with it are marked, under one line saying how many.
+replaced is dimmed and (in replace mode on older turns) the messages that will go with it are marked under one line saying how many.
 When the story has no restore point for that turn the dialog says so: the messages go, and the new
 response is written against the world as it stands now rather than as it was.
 
@@ -51,6 +51,18 @@ instruction stays hidden.
 The **opening message** you can write when closing a chapter (see
 [Chapters & memory](chapters-and-memory.md)) is an ordinary user message: editable like any other,
 and a **Retry** on the chapter's opening re-generates that opening with it still in play.
+
+### Head-Turn Swipes (`< 1 / N >`)
+
+Retrying the **latest (head)** assistant message — including turn-0 story or card openings — generates a new **Head-Turn Swipe** candidate (`POST /api/playthroughs/:id/retry/stream` with `mode: "swipe"`). Instead of discarding the previous take, `< 1 / N >` controls appear on the head card so you can cycle freely across alternate takes (`POST /api/playthroughs/:id/swipe`), replaying each candidate's deterministic state delta cleanly without cloning full snapshots or re-calling the LLM. Sending your next turn or making a manual mid-story edit commits the active take and collapses the swipe strip.
+
+### Authoring controls (Impersonate, Manual Insert & One-Shot OOC)
+
+Right beside the composer, three lightweight authoring primitives let you steer or hand-craft scenes directly:
+
+- **Impersonate (`POST /api/playthroughs/:id/impersonate`)** — drafts a player-character reply into the input box using your persona and recent context, without sending it until you edit or submit.
+- **Manual Message Insert (`POST /api/playthroughs/:id/messages/manual`)** — inserts a hand-written `user` or `assistant` bubble directly into the transcript (with a clean pre-insert snapshot so Retry, Revert, Branch, Truncate, and Export stay consistent).
+- **One-Shot OOC Directive** — an optional out-of-character steering note attached to a single turn (`oocDirective` on `/api/turn` and `/api/turn/stream`), injected right before your input at `depth: 1` for that turn only and never persisted into chat history, snapshots, or story exports.
 
 ## Suggested choices
 
@@ -117,13 +129,14 @@ Patch results are surfaced here and to you only. They are not fed back to the mo
 turns — the prompt teaches the model the valid shapes up front instead, so a rejected action
 does not turn into a retry loop.
 
-## The context meter
+## The context meter & Memory Horizon
 
-Below the input sits a stacked bar showing how the next prompt divides up against the model's
-context window. Each segment can be hovered or clicked for its token count: prompt entries, output
-format, lorebook, Story So Far, state summary, chat history, memory events, lorebook depth and
-your input.
+Below the input sits the **Context Meter**: a stacked bar spanning your model's full context window, with the right-hand **Output & Safety Reserve** (`maxTokens + 512`) shown as a hatched band so you can see both total model capacity and your **Usable Prompt Budget**. Hovering or clicking anywhere on the bar opens one unified breakdown popover listing all 9 prompt segments (Modules, Output Format, Lorebook, Story So Far, State Summary, Chat History, Memory Events, Lorebook Depth, and User Input), prompt used, remaining prompt runway, reserves, and measurement provenance:
 
-The meter is measured from a real assembly of the prompt with your input empty — it costs no
-model call. How the segments are built and budgeted is in
-[Prompt architecture](prompt-architecture.md).
+- **`measured`** — real `usage.prompt_tokens` reported by the provider on the last turn.
+- **`~cal ×N.N`** — pre-turn estimate scaled by the connection's self-calibration ratio after reloads, edits, swipes, or chapter closes (no model call).
+- **`~est`** — uncalibrated `chars/4` estimate before a measured turn has run on the active connection.
+
+When prompt runway drops low (`>= 85%` of usable budget or `<= 2.0k` left on windows `>= 4k`) — or once earlier messages actually fall outside the prompt window — the meter shows a clickable warning pill (`Low runway · Consider closing chapter →` or `N outside (~X tok) → Journal`) that switches directly to **Journal → Current Chapter**.
+
+If older messages in the current chapter slip outside the prompt window while you keep playing, the live chat panel also renders a quiet **Memory Horizon** hairline divider (`Above: outside next prompt (est.) · N msgs`) right at the estimated cutoff and lightly dims cards above it so you can see at a glance which beats the model no longer sees verbatim (suppressed while viewing an archived chapter's **View Transcript**). Clicking either the Context Meter pill or the Memory Horizon pill jumps straight to **Journal → Current Chapter** — switching to the info pane on mobile, expanding the **Current Chapter** accordion, and highlighting it with a brief pulse. How budgeting and self-calibration work is detailed in [Prompt architecture](prompt-architecture.md).

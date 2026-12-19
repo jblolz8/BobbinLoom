@@ -9,8 +9,19 @@ import {
   updateMetaSummary,
   updateViewPreferences,
   type CloseChapterBody,
+  type ProviderRegistry,
   type TokenUsage,
 } from "../../../../api";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
+import {
+  deriveChapterCoverage,
+  deriveChapterVerdict,
+  deriveMeterTotals,
+  formatTokens,
+  MIN_CHAPTER_MESSAGES,
+  resolveChapterSummarizerPreflight,
+  willTriggerCompaction,
+} from "../../../../utils/meterTotals";
 import {
   chapterSummaryStamp,
   metaSummaryIsStale,
@@ -34,6 +45,9 @@ import { CloseChapterModal } from "../../../modals/CloseChapterModal";
 export type JournalChaptersCardProps = {
   playthrough: Playthrough;
   tokenUsage?: TokenUsage | null;
+  journalFocusNonce?: number;
+  providerRegistry?: ProviderRegistry | null;
+  providersLoaded?: boolean;
   actionLoading?: boolean;
   onPlaythroughChange: (
     updated: Playthrough,
@@ -49,6 +63,9 @@ export type JournalChaptersCardProps = {
 export function JournalChaptersCard({
   playthrough,
   tokenUsage,
+  journalFocusNonce,
+  providerRegistry,
+  providersLoaded = false,
   actionLoading,
   onPlaythroughChange,
   onViewChapter,
@@ -60,6 +77,11 @@ export function JournalChaptersCard({
   const mountedRef = useRef(true);
   const closeAbortRef = useRef<AbortController | null>(null);
   const recompactAbortRef = useRef<AbortController | null>(null);
+  const currentChapterRef = useRef<HTMLDivElement | null>(null);
+  const choicesEnabled = usePreferencesStore((s) => s.chat.choicesEnabled);
+  const [currentChapterOpen, setCurrentChapterOpen] = useState(true);
+  const [highlightCurrentChapter, setHighlightCurrentChapter] = useState(false);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -68,6 +90,20 @@ export function JournalChaptersCard({
       recompactAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!journalFocusNonce || journalFocusNonce <= 0) return;
+    setCurrentChapterOpen(true);
+    setHighlightCurrentChapter(true);
+    currentChapterRef.current?.scrollIntoView?.({
+      behavior: "smooth",
+      block: "nearest",
+    });
+    const timer = setTimeout(() => {
+      setHighlightCurrentChapter(false);
+    }, 1100);
+    return () => clearTimeout(timer);
+  }, [journalFocusNonce]);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
@@ -142,13 +178,57 @@ export function JournalChaptersCard({
 
   const reversedChapters = useMemo(() => [...chapters].reverse(), [chapters]);
 
-  const visibleMessages = playthrough.messages.filter(
-    (m) => !m.hidden && !m.chapterId,
+  const visibleMessages = useMemo(
+    () => playthrough.messages.filter((m) => !m.hidden && !m.chapterId),
+    [playthrough.messages],
   );
-  const canClose = visibleMessages.length >= 6;
-  const droppedMessages = tokenUsage?.droppedHistoryMessages ?? 0;
-  const droppedChars = tokenUsage?.droppedHistoryChars ?? 0;
-  const droppedTokensEst = droppedChars > 0 ? Math.ceil(droppedChars / 4) : 0;
+  const canClose = visibleMessages.length >= MIN_CHAPTER_MESSAGES;
+  const meterTotals = useMemo(
+    () => (tokenUsage ? deriveMeterTotals(tokenUsage) : null),
+    [tokenUsage],
+  );
+  const droppedMessages = meterTotals?.droppedMessages ?? 0;
+  const droppedTokensEst = meterTotals?.droppedTokens ?? 0;
+  const preDropWarning = meterTotals?.preDropWarning ?? false;
+  const coverage = useMemo(
+    () => deriveChapterCoverage(visibleMessages.length, droppedMessages),
+    [visibleMessages.length, droppedMessages],
+  );
+  const chapterVerdict = useMemo(
+    () =>
+      tokenUsage
+        ? deriveChapterVerdict({
+            visibleCount: visibleMessages.length,
+            tokenUsage,
+            totals: meterTotals ?? undefined,
+          })
+        : null,
+    [visibleMessages.length, tokenUsage, meterTotals],
+  );
+  const uncompactedChapterCount = useMemo(() => {
+    const foldedIds = new Set(metas.flatMap((m) => m.chapterIds));
+    return chapters.filter((ch) => !foldedIds.has(ch.id)).length;
+  }, [chapters, metas]);
+  const compactionWillRun = willTriggerCompaction(uncompactedChapterCount);
+  const visibleChars = useMemo(
+    () => visibleMessages.reduce((sum, m) => sum + m.content.length, 0),
+    [visibleMessages],
+  );
+  const summarizerPreflight = useMemo(
+    () =>
+      resolveChapterSummarizerPreflight({
+        registry: providerRegistry,
+        playthroughTextProviderId: playthrough.textProviderId,
+        visibleChars,
+        storyCalibration: meterTotals?.calibration ?? 1,
+      }),
+    [
+      providerRegistry,
+      playthrough.textProviderId,
+      visibleChars,
+      meterTotals?.calibration,
+    ],
+  );
 
   function setChapterExpanded(chapterId: string, open: boolean) {
     setExpandedChapters((prev) => {
@@ -176,7 +256,7 @@ export function JournalChaptersCard({
     try {
       const { state, tokenUsage: nextUsage, warnings } = await closeChapter(
         playthrough.id,
-        body,
+        { ...body, choicesEnabled },
         controller.signal,
       );
       if (!mountedRef.current || controller.signal.aborted) return;
@@ -360,78 +440,150 @@ export function JournalChaptersCard({
           ) : null}
 
           {/* Active / Current Chapter */}
-          <Accordion
-            variant="panel"
-            size="sm"
-            icon="BookOpen"
-            title="Current Chapter"
-            defaultOpen
-            badge={
-              <Stack direction="row" align="center" gap="2xs">
-                <Badge variant="success" size="xs" pill>
-                  ● Ongoing
-                </Badge>
-                {droppedMessages > 0 ? (
-                  <Badge
-                    variant="warning"
-                    size="xs"
-                    pill
-                    title="Earlier messages in this chapter exceed the prompt context window"
-                  >
-                    {droppedMessages} outside context
-                  </Badge>
-                ) : null}
-              </Stack>
+          <div
+            ref={currentChapterRef}
+            className={
+              highlightCurrentChapter
+                ? "rounded-lg ring-2 ring-warning/60 transition-shadow duration-300"
+                : "rounded-lg transition-shadow duration-300"
             }
           >
-            <Stack direction="column" align="stretch" gap="sm" fullWidth>
-              {droppedMessages > 0 ? (
-                <StatusMessage
-                  variant="banner"
-                  tone="warn"
-                  icon="TriangleAlert"
-                >
-                  {droppedMessages} earlier{" "}
-                  {droppedMessages === 1 ? "message" : "messages"}
-                  {droppedTokensEst > 0 ? ` (~${droppedTokensEst} tokens)` : ""}{" "}
-                  in this chapter are outside the prompt window. Close the
-                  chapter to preserve them in Story So Far.
-                </StatusMessage>
-              ) : null}
+            <Accordion
+              variant="panel"
+              size="sm"
+              icon="BookOpen"
+              title="Current Chapter"
+              open={currentChapterOpen}
+              onOpenChange={setCurrentChapterOpen}
+              badge={
+                <Stack direction="row" align="center" gap="2xs">
+                  <Badge variant="success" size="xs" pill>
+                    ● Ongoing
+                  </Badge>
+                  {droppedMessages > 0 ? (
+                    <Badge
+                      variant="warning"
+                      size="xs"
+                      pill
+                      title="Earlier messages in this Chapter are outside the active prompt window"
+                    >
+                      {droppedMessages} outside prompt
+                    </Badge>
+                  ) : preDropWarning ? (
+                    <Badge
+                      variant="warning"
+                      size="xs"
+                      pill
+                      title="Prompt runway is nearly full — older messages will start slipping out soon"
+                    >
+                      Nearly full
+                    </Badge>
+                  ) : null}
+                </Stack>
+              }
+            >
+              <Stack direction="column" align="stretch" gap="sm" fullWidth>
+                {visibleMessages.length > 0 && tokenUsage ? (
+                  <div
+                    data-testid="chapter-coverage-strip"
+                    className="space-y-1 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-muted">
+                      <span>
+                        {coverage.inside} of {coverage.visible}{" "}
+                        {coverage.visible === 1 ? "message" : "messages"} in
+                        active prompt
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {coverage.outside > 0
+                          ? `${coverage.outside} outside${droppedTokensEst > 0 ? ` (~${formatTokens(droppedTokensEst)} tok)` : ""}`
+                          : "All visible"}
+                      </span>
+                    </div>
+                    <div className="flex h-[6px] rounded-full overflow-hidden bg-border-subtle">
+                      {coverage.outsidePct > 0 ? (
+                        <div
+                          className="h-full bg-warning transition-[width] duration-200"
+                          style={{ width: `${coverage.outsidePct}%` }}
+                        />
+                      ) : null}
+                      {coverage.insidePct > 0 ? (
+                        <div
+                          className="h-full transition-[width] duration-200"
+                          style={{
+                            width: `${coverage.insidePct}%`,
+                            backgroundColor: "#f59e0b",
+                            opacity: 0.7,
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
 
-              <Stack
-                direction="row"
-                align="center"
-                justify="between"
-                gap="sm"
-                wrap
-                fullWidth
-              >
-                <Text size="xs" tone="muted">
-                  {visibleMessages.length} message
-                  {visibleMessages.length === 1 ? "" : "s"} in session
-                  {!canClose
-                    ? ` (need ${6 - visibleMessages.length} more to close)`
-                    : " · Ready to summarize"}
-                </Text>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  leftIcon="BookmarkCheck"
-                  disabled={!canClose || busy}
-                  isLoading={closing}
-                  onClick={() => setCloseModalOpen(true)}
-                  title={
-                    !canClose
-                      ? "Play a bit longer before closing this chapter"
-                      : "Close and summarize this chapter into an archived chapter"
-                  }
+                {chapterVerdict && chapterVerdict.tone === "warn" ? (
+                  <StatusMessage
+                    variant="banner"
+                    tone="warn"
+                    icon="TriangleAlert"
+                  >
+                    <strong>{chapterVerdict.title}.</strong>{" "}
+                    {chapterVerdict.body}
+                  </StatusMessage>
+                ) : chapterVerdict ? (
+                  <Text size="xs" tone="muted">
+                    {chapterVerdict.body}
+                  </Text>
+                ) : null}
+
+                {summarizerPreflight?.tight ? (
+                  <StatusMessage
+                    variant="banner"
+                    tone="warn"
+                    icon="TriangleAlert"
+                  >
+                    Chapter transcript (~
+                    {formatTokens(summarizerPreflight.transcriptTokens)} tok) is
+                    approaching the chapter summarizer&apos;s window (
+                    {formatTokens(summarizerPreflight.ceiling)} tok). Consider
+                    closing soon.
+                  </StatusMessage>
+                ) : null}
+
+                <Stack
+                  direction="row"
+                  align="center"
+                  justify="between"
+                  gap="sm"
+                  wrap
+                  fullWidth
                 >
-                  {closing ? "Closing…" : "Close Chapter"}
-                </Button>
+                  <Text size="xs" tone="muted">
+                    {visibleMessages.length} message
+                    {visibleMessages.length === 1 ? "" : "s"} in session
+                    {!canClose
+                      ? ` (need ${MIN_CHAPTER_MESSAGES - visibleMessages.length} more to close)`
+                      : " · Ready to summarize"}
+                  </Text>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leftIcon="BookmarkCheck"
+                    disabled={!canClose || busy}
+                    isLoading={closing}
+                    onClick={() => setCloseModalOpen(true)}
+                    title={
+                      !canClose
+                        ? "Play a bit longer before closing this chapter"
+                        : "Close and summarize this chapter into an archived chapter"
+                    }
+                  >
+                    {closing ? "Closing…" : "Close Chapter"}
+                  </Button>
+                </Stack>
               </Stack>
-            </Stack>
-          </Accordion>
+            </Accordion>
+          </div>
 
           {/* Earlier Story (Rolling Meta-Summary) */}
           {showEarlierStory ? (
@@ -851,8 +1003,15 @@ export function JournalChaptersCard({
       {closeModalOpen ? (
         <CloseChapterModal
           visibleMessageCount={visibleMessages.length}
+          visibleChars={visibleChars}
+          playthroughTextProviderId={playthrough.textProviderId}
+          storyCalibration={meterTotals?.calibration ?? 1}
           isLoading={closing}
           errorMessage={closeError}
+          providerRegistry={providerRegistry}
+          providersLoaded={providersLoaded}
+          willCompact={compactionWillRun}
+          uncompactedChapterCount={uncompactedChapterCount}
           onConfirm={(body) => {
             void handleCloseChapter(body);
           }}

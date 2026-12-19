@@ -7,9 +7,9 @@ order: 100
 # Prompt entries & presets
 
 Prompt behaviour is configured through **Prompt Presets**: named collections of **Prompt Entries** and **Engine Markers** that can be
-toggled, reordered and edited. What generation actually reads is the **Working Prompt Config** — a live working copy of a preset's Prompt Entries, character format, image block, and preset regex scripts that
-lives in your settings and applies to every playthrough. Editing the configuration in Settings
-applies immediately, saved or not; a Prompt Preset is a named save/load point for it.
+toggled, reordered and edited. Playthroughs that follow global settings read the **Working Prompt Config** — a live working copy of a preset's Prompt Entries, character format, image block, and preset regex scripts that
+lives in your settings — while any individual playthrough can also pin a saved named **Prompt Preset** in **Journal → Story Model & Preset**. Editing the Working Prompt Config in Settings
+applies immediately to all unpinned stories, saved or not; a Prompt Preset is a named save/load point and per-story pin target.
 
 One thing is not configurable: scenario generation, character-sheet generation and chapter
 summarization run on fixed prompts, so the configurable Prompt Timeline surface is the turn.
@@ -48,7 +48,7 @@ type PromptPresetModule = {
 };
 ```
 
-Prompt Entries belong to the turn's unified **Prompt Timeline**. Each entry has a `role` (`system`, `user`, or `assistant`), can be relative (`injectionPosition: 0`) or spliced into `Chat History` at a specific depth (`injectionPosition: 1`), and interleaves with built-in **Engine Markers** (`Lorebook (Before)`, `Persona Description`, `Character Description`, `Scenario`, `Lorebook (After)`, `Chat History`, `World & Runtime State`, and `Output Format`; `Character Personality` and `Chat Examples` are preserved for SillyTavern preset compatibility and will populate once Phase 10 card interop lands). `Chat History`, `World & Runtime State`, and `Output Format` are non-deletable Engine Markers.
+Prompt Entries belong to the turn's unified **Prompt Timeline**. Each entry has a `role` (`system`, `user`, or `assistant`), can be relative (`injectionPosition: 0`) or spliced into `Chat History` at a specific depth (`injectionPosition: 1`), and interleaves with built-in **Engine Markers** (`Lorebook (Before)`, `Persona Description`, `Character Description`, `Character Personality`, `Chat Examples`, `Scenario`, `Lorebook (After)`, `Chat History`, `World & Runtime State`, and `Output Format`). `Chat History`, `World & Runtime State`, and `Output Format` are non-deletable Engine Markers.
 
 ### Importing & exporting Prompt Presets
 
@@ -97,7 +97,7 @@ sheets, and lorebooks keep placeholders verbatim:
 | `{{char}}` / `{{group}}` | Active cast names (or owning character's name inside per-character sheets/memories) | Turn prompt entries, character sheets, memory lines |
 | `{{description}}` / `{{charDescription}}` | Active cast sheets compiled in ST Group Chat `APPEND` order (auto-deduplicated from `World & Runtime State`) | Turn prompt entries |
 | `{{persona}}` | Player persona profile (auto-deduplicated from `World & Runtime State`) | Turn prompt entries |
-| `{{scenario}}` / `{{personality}}` / `{{lastMessage}}` / `{{lastCharMessage}}` | Current scenario, active cast traits, and recent message text | Turn prompt entries |
+| `{{scenario}}` / `{{personality}}` / `{{mesExamples}}` / `{{lastMessage}}` / `{{lastCharMessage}}` | Current scenario, active cast traits/dialogue examples, and recent message text | Turn prompt entries |
 | `{{maxContext}}` / `{{maxResponse}}` | Active connection's context window and max response tokens | Turn prompt entries |
 | `{{setvar::k::v}}` / `{{getvar::k}}` / `{{addvar::k::n}}` / `{{incvar::k}}` / `{{decvar::k}}` / `{{hasvar::k}}` / `{{deletevar::k}}` | Turn-scoped sequential prompt variables for modular presets | Turn prompt entries |
 | `{{// comment}}` / `{{trim}}` / `{{random::a::b}}` / `{{roll::1d20}}` | Prompt comments, whitespace trimming, random choice, and dice rolls | Turn prompt entries |
@@ -141,9 +141,7 @@ data/user-settings.json        the global configuration: active preset id, promp
 
 - **Prompt Presets own their entries and format.** Each preset carries its own copy of every
   Prompt Entry's content, order, role, depth, and enabled state, plus its own sheet format, image block, and Preset Regex Scripts.
-- **The Working Prompt Config is the source of truth.** Generation reads it, never the
-  playthrough — one configuration for every story, and an edit reaches all of them on the next
-  turn.
+- **The Working Prompt Config is the global default.** Unpinned playthroughs read it live (so edits reach them on the next turn), while playthroughs with a pinned `presetId` resolve that saved Prompt Preset directly (falling back gracefully to Working Prompt Config if the pinned preset is deleted).
 - **Shipped presets are immutable.** You copy them to customize.
 - **Prompt Entries are passive text with sequential prompt-build macros.** Stored presets keep macros verbatim; at prompt-build time the engine evaluates the verified ST macro subset sequentially in `prompt_order` (runtime placeholders, turn-scoped `{{setvar}}`/`{{getvar}}` variables, `{{random}}`, `{{roll}}`) without executing arbitrary code.
 - **Format drives structure, Prompt Entries drive tone.** The sheet contract comes from

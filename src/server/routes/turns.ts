@@ -41,6 +41,7 @@ import {
   loadAppSettings,
   parseRouteBody,
   providerManager as defaultProviderManager,
+  resolveStoryMeteringConfig,
   sendAiRouteError,
   settingsDir as defaultSettingsDir,
 } from "./helpers";
@@ -218,32 +219,43 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     : undefined;
 
   function resolveTurnProviders(playthrough: Playthrough) {
+    const bundle =
+      typeof providerManager.resolveStoryTurnBundle === "function"
+        ? providerManager.resolveStoryTurnBundle(playthrough.textProviderId)
+        : null;
     const provider =
-      typeof providerManager.getPlaythroughProvider === "function"
+      bundle?.provider ??
+      (typeof providerManager.getPlaythroughProvider === "function"
         ? providerManager.getPlaythroughProvider(playthrough.textProviderId)
-        : providerManager.getProvider(playthrough.textProviderId ?? undefined);
-    const contextWindow =
-      typeof providerManager.getPlaythroughContextWindow === "function"
-        ? providerManager.getPlaythroughContextWindow(
-            playthrough.textProviderId,
-          )
-        : providerManager.getContextWindow(
-            playthrough.textProviderId ?? undefined,
-          );
+        : providerManager.getProvider(playthrough.textProviderId ?? undefined));
+    const metering = resolveStoryMeteringConfig(
+      providerManager,
+      playthrough.textProviderId,
+      bundle ? bundle.config : undefined,
+    );
     const characterProvider =
-      typeof providerManager.resolvePlaythroughTaskProvider === "function"
+      bundle?.characterProvider ??
+      (typeof providerManager.resolvePlaythroughTaskProvider === "function"
         ? providerManager.resolvePlaythroughTaskProvider(
             "character",
             playthrough.textProviderId,
           )
         : providerManager.getProvider(
             providerManager.characterTextProviderId() ?? undefined,
-          );
+          ));
     const promptConfig = resolvePlaythroughPromptConfig(
       settingsDir,
       playthrough.presetId,
     ).promptConfig;
-    return { provider, contextWindow, characterProvider, promptConfig };
+    return {
+      provider,
+      contextWindow: metering.contextWindow,
+      reserveOutputTokens: metering.reserveOutputTokens,
+      jsonMode: metering.jsonMode,
+      calibrationKey: metering.calibrationKey,
+      characterProvider,
+      promptConfig,
+    };
   }
 
   app.post("/api/turn", async (request, reply) => {
@@ -262,8 +274,15 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     if (!playthrough)
       return reply.code(404).send({ error: "Playthrough not found" });
 
-    const { provider, contextWindow, characterProvider, promptConfig } =
-      resolveTurnProviders(playthrough);
+    const {
+      provider,
+      contextWindow,
+      reserveOutputTokens,
+      jsonMode,
+      calibrationKey,
+      characterProvider,
+      promptConfig,
+    } = resolveTurnProviders(playthrough);
     const controller = abortOnClientDisconnect(reply);
     const oocDirective = body.oocDirective?.trim() || undefined;
 
@@ -283,6 +302,11 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: providerManager.getEmbeddingProvider(),
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          ...(reserveOutputTokens !== undefined
+            ? { reserveOutputTokens }
+            : {}),
+          ...(jsonMode !== undefined ? { jsonMode } : {}),
+          ...(calibrationKey ? { calibrationKey } : {}),
         },
         promptConfig,
       );
@@ -325,8 +349,15 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       return reply.code(404).send({ error: "Playthrough not found" });
     }
 
-    const { provider, contextWindow, characterProvider, promptConfig } =
-      resolveTurnProviders(playthrough);
+    const {
+      provider,
+      contextWindow,
+      reserveOutputTokens,
+      jsonMode,
+      calibrationKey,
+      characterProvider,
+      promptConfig,
+    } = resolveTurnProviders(playthrough);
     const embeddingProvider = providerManager.getEmbeddingProvider();
     const globalRegexScripts = loadAppSettings(settingsDir).globalRegexScripts;
 
@@ -347,6 +378,11 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           globalRegexScripts,
           embeddingProvider,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          ...(reserveOutputTokens !== undefined
+            ? { reserveOutputTokens }
+            : {}),
+          ...(jsonMode !== undefined ? { jsonMode } : {}),
+          ...(calibrationKey ? { calibrationKey } : {}),
           onStreamEvent,
         },
         promptConfig,
@@ -394,8 +430,15 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       return reply.code(validated.status).send({ error: validated.error });
     }
 
-    const { provider, contextWindow, characterProvider, promptConfig } =
-      resolveTurnProviders(playthrough);
+    const {
+      provider,
+      contextWindow,
+      reserveOutputTokens,
+      jsonMode,
+      calibrationKey,
+      characterProvider,
+      promptConfig,
+    } = resolveTurnProviders(playthrough);
     const controller = abortOnClientDisconnect(reply);
 
     const result = await retryAssistantTurn(
@@ -414,6 +457,9 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       getLorebookLookup,
       {
         mode: body.mode ?? "replace",
+        reserveOutputTokens,
+        ...(jsonMode !== undefined ? { jsonMode } : {}),
+        ...(calibrationKey ? { calibrationKey } : {}),
         preloaded: {
           playthrough,
           validated: validated.target,
@@ -452,8 +498,15 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     const resolvedMode =
       body.mode ?? (validated.target.isHead ? "swipe" : "replace");
 
-    const { provider, contextWindow, characterProvider, promptConfig } =
-      resolveTurnProviders(playthrough);
+    const {
+      provider,
+      contextWindow,
+      reserveOutputTokens,
+      jsonMode,
+      calibrationKey,
+      characterProvider,
+      promptConfig,
+    } = resolveTurnProviders(playthrough);
     const embeddingProvider = providerManager.getEmbeddingProvider();
     const globalRegexScripts = loadAppSettings(settingsDir).globalRegexScripts;
 
@@ -476,6 +529,11 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         {
           mode: resolvedMode,
           onStreamEvent,
+          ...(reserveOutputTokens !== undefined
+            ? { reserveOutputTokens }
+            : {}),
+          ...(jsonMode !== undefined ? { jsonMode } : {}),
+          ...(calibrationKey ? { calibrationKey } : {}),
           preloaded: {
             playthrough,
             validated: validated.target,

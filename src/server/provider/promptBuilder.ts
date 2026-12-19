@@ -11,6 +11,7 @@ import { ITEMS } from "../../engine/demoData";
 import {
   buildMemoryQueryText,
   collectLorebookEntries,
+  compareChaptersChronologically,
   retrieveMemoriesVector,
   scanLorebooks,
   toActivatedLorebookEntryInfo,
@@ -26,9 +27,11 @@ import {
   type PromptMacroContext,
 } from "../../engine/macros";
 import {
+  CONTEXT_SAFETY_RESERVE,
   ENGINE_MARKER_IDS,
   isEngineMarker,
   normalizeTimelineModules,
+  PROMPT_MESSAGE_OVERHEAD_TOKENS,
   resolveAssistantPrefill,
   spliceDepthInjections,
   squashConsecutiveSystemMessages,
@@ -55,7 +58,11 @@ import type {
   PromptConfig,
   PromptPresetModule,
 } from "../../schemas";
-import type { PromptUsage, PromptUsageBreakdown } from "../provider";
+import type {
+  PromptBudgetMeta,
+  PromptUsage,
+  PromptUsageBreakdown,
+} from "../provider";
 import { VERBATIM_CHAPTER_LIMIT } from "../provider";
 import { getLorebook } from "../store";
 
@@ -560,12 +567,41 @@ export type PromptBudget = {
 };
 
 /** Estimation is chars/4 everywhere until real usage is available (Phase 3). */
-export const CONTEXT_SAFETY_RESERVE = 512;
+export { CONTEXT_SAFETY_RESERVE, PROMPT_MESSAGE_OVERHEAD_TOKENS };
 export const MIN_HISTORY_MESSAGES = 2;
-export const PROMPT_MESSAGE_OVERHEAD_TOKENS = 4;
 /** Bounds for the self-calibration ratio fed back into the budget. */
 export const MIN_TOKEN_CALIBRATION = 1;
 export const MAX_TOKEN_CALIBRATION = 4;
+
+/** Canonical calibration identity key scoping `tokenCalibration` to a specific
+ *  connection + model so provider or model edits never leak stale tokenizer ratios. */
+export function formatCalibrationKey(
+  providerId: string,
+  model: string,
+): string {
+  return `${providerId}::${model}`;
+}
+
+/**
+ * Resolves the effective self-calibration multiplier for a prompt build.
+ * When `calibrationKey` is supplied, `playthrough.tokenCalibration` is honored
+ * ONLY if `playthrough.tokenCalibrationKey === calibrationKey`; mismatches (or
+ * legacy untagged records on a keyed connection) safely fall back to `1`.
+ * When `calibrationKey` is omitted (e.g., minimal headless test stubs),
+ * falls back to `clampCalibration(playthrough.tokenCalibration)`.
+ */
+export function resolveEffectiveCalibration(
+  playthrough: Pick<Playthrough, "tokenCalibration" | "tokenCalibrationKey">,
+  calibrationKey?: string,
+): number {
+  if (calibrationKey !== undefined) {
+    if (playthrough.tokenCalibrationKey !== calibrationKey) {
+      return MIN_TOKEN_CALIBRATION;
+    }
+    return clampCalibration(playthrough.tokenCalibration);
+  }
+  return clampCalibration(playthrough.tokenCalibration);
+}
 
 /**
  * Clamps a measured/estimated token ratio into [MIN_TOKEN_CALIBRATION,
@@ -601,11 +637,17 @@ export function selectMessagesForBudget(
   budgetTokens: number,
   scale = 1,
   minMessages = MIN_HISTORY_MESSAGES,
-): { history: PromptMessage[]; droppedChars: number; droppedMessages: number } {
+): {
+  history: PromptMessage[];
+  droppedChars: number;
+  droppedMessages: number;
+  droppedTokens: number;
+} {
   const kept: PromptMessage[] = [];
   let used = 0;
   let droppedChars = 0;
   let droppedMessages = 0;
+  let droppedTokens = 0;
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
@@ -614,16 +656,19 @@ export function selectMessagesForBudget(
       PROMPT_MESSAGE_OVERHEAD_TOKENS;
     if (kept.length >= minMessages && used + cost > budgetTokens) {
       droppedMessages = i + 1;
-      droppedChars = messages
-        .slice(0, i + 1)
-        .reduce((n, m) => n + m.content.length, 0);
+      for (let j = 0; j <= i; j += 1) {
+        const droppedLen = messages[j].content.length;
+        droppedChars += droppedLen;
+        droppedTokens +=
+          estimateTokens(droppedLen, scale) + PROMPT_MESSAGE_OVERHEAD_TOKENS;
+      }
       break;
     }
     kept.push({ role: message.role, content: message.content });
     used += cost;
   }
 
-  return { history: kept.reverse(), droppedChars, droppedMessages };
+  return { history: kept.reverse(), droppedChars, droppedMessages, droppedTokens };
 }
 
 /**
@@ -636,7 +681,12 @@ export function selectHistory(
   state: Playthrough,
   budgetTokens: number,
   scale = 1,
-): { history: PromptMessage[]; droppedChars: number; droppedMessages: number } {
+): {
+  history: PromptMessage[];
+  droppedChars: number;
+  droppedMessages: number;
+  droppedTokens: number;
+} {
   const visible = state.messages.filter((m) => !m.hidden);
   return selectMessagesForBudget(visible, budgetTokens, scale, MIN_HISTORY_MESSAGES);
 }
@@ -657,7 +707,7 @@ function buildStorySoFarSection(state: Playthrough): string {
     // compaction failed (`BUG-019`) remain in `RECENT CHAPTERS` until folded.
     const uncompacted = chapters
       .filter((ch) => !foldedIds.has(ch.id))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      .sort(compareChaptersChronologically);
     if (uncompacted.length) {
       parts.push(
         "RECENT CHAPTERS:\n" +
@@ -674,6 +724,8 @@ function buildStorySoFarSection(state: Playthrough): string {
 export type AssembledTurnPrompt = {
   messages: PromptMessage[];
   promptUsage: PromptUsage;
+  /** Budget & calibration metadata carried beside (never inside) `promptUsage`. */
+  budgetMeta: PromptBudgetMeta;
   /** Chars of visible history excluded by the budget. */
   droppedHistoryChars: number;
   /** Count of visible history messages excluded by the budget. */
@@ -1201,12 +1253,13 @@ export function assembleTurnPrompt(
         PROMPT_MESSAGE_OVERHEAD_TOKENS
       : 0);
 
-  const { history, droppedChars, droppedMessages } = selectMessagesForBudget(
-    transformedVisible,
-    Math.max(0, usable - fixedCost),
-    tokenScale,
-    MIN_HISTORY_MESSAGES,
-  );
+  const { history, droppedChars, droppedMessages, droppedTokens } =
+    selectMessagesForBudget(
+      transformedVisible,
+      Math.max(0, usable - fixedCost),
+      tokenScale,
+      MIN_HISTORY_MESSAGES,
+    );
 
   // Place `input.raw` inside `Chat History` as the newest message so `depth: 0`
   // lands AFTER `input.raw` and `depth: 1` lands immediately BEFORE `input.raw`.
@@ -1266,6 +1319,11 @@ export function assembleTurnPrompt(
       ...(activatedLorebookEntries.length > 0
         ? { activatedLorebookEntries }
         : {}),
+    },
+    budgetMeta: {
+      reserveOutputTokens: Math.max(0, budget.reserveOutputTokens),
+      calibration: tokenScale,
+      droppedHistoryTokens: droppedTokens,
     },
     droppedHistoryChars: droppedChars,
     droppedHistoryMessages: droppedMessages,

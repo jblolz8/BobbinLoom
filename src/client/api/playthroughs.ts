@@ -1,5 +1,4 @@
 import type {
-  ActivatedLorebookEntryInfo,
   AuthorNote,
   ChapterOpeningMode,
   CharacterContextScope,
@@ -12,7 +11,10 @@ import type {
   PlaythroughCover,
   PlaythroughListResponse,
   PromptConfig,
+  TokenBreakdown,
+  TokenUsage,
 } from "../../schemas";
+export type { TokenBreakdown, TokenUsage };
 import type { RevertRequestAnchor } from "../../engine/chapterRevert";
 import { buildStoryExportFileName } from "../../engine/storyExport";
 import {
@@ -26,33 +28,6 @@ import {
   parseContentDispositionFilename,
   sanitizeFilenameSlug,
 } from "../utils/download";
-
-export type TokenBreakdown = {
-  modules: number;
-  outputFormat: number;
-  lorebook: number;
-  storySoFar: number;
-  stateSummary: number;
-  chatHistory: number;
-  memoryEvents: number;
-  lorebookDepth: number;
-  userInput: number;
-};
-
-export type TokenUsage = {
-  estimated: number;
-  contextWindow: number;
-  breakdown: TokenBreakdown;
-  /** Real prompt/completion tokens from the provider's last response, when reported. */
-  measured?: { promptTokens: number; completionTokens?: number };
-  castPresence?: { present: number; absent: number };
-  /** Characters of visible current-chapter history excluded by the token budget. */
-  droppedHistoryChars?: number;
-  /** Count of visible current-chapter messages excluded by the token budget. */
-  droppedHistoryMessages?: number;
-  /** Compact lorebook entries activated during prompt assembly (omitted when empty). */
-  activatedLorebookEntries?: ActivatedLorebookEntryInfo[];
-};
 
 export type TurnResponse = {
   narrative: string;
@@ -101,6 +76,8 @@ export type CloseChapterBody = {
   /** The text connection to close with; absent = the stored chapter preference, then the
    *  active connection. */
   providerId?: string;
+  /** Active suggested-choices toggle so post-close metering matches the user's preference. */
+  choicesEnabled?: boolean;
 };
 
 export type PlaythroughLineageFilter = "parents" | "grouped" | "children";

@@ -41,13 +41,13 @@ Design rationale, in order of precedence:
 
 | Segment | Source | Default Timeline Slot |
 |---|---|---|
-| Relative Prompt Entries | Working Prompt Config `modules.turn` (`injectionPosition !== 1`), enabled + sorted by `order` | In timeline order (`system` \| `user` \| `assistant`) |
+| Relative Prompt Entries | Effective Prompt Config (`playthrough.presetId` pinned preset or global Working Prompt Config `modules.turn`, `injectionPosition !== 1`), enabled + sorted by `order` | In timeline order (`system` \| `user` \| `assistant`) |
 | `worldInfoBefore` marker | `scanLorebooks()`, entries with `position === 0` | Before `Chat History` |
-| `personaDescription` / `charDescription` / `scenario` markers | Compiled player profile, active cast sheets (ST Group Chat `APPEND` order), and scenario text | Wherever placed in the timeline (deduplicated against `World & Runtime State`) |
+| `personaDescription` / `charDescription` / `charPersonality` / `dialogueExamples` / `scenario` markers | Compiled player profile, active cast sheets, personalities, dialogue examples (ST Group Chat `APPEND` order), and scenario text | Wherever placed in the timeline (deduplicated against `World & Runtime State`) |
 | `worldInfoAfter` marker | `scanLorebooks()`, entries with `position === 1` | After character/persona info (or tail in legacy presets) |
 | `chatHistory` marker | Visible `state.messages` + `input.raw` (with Prompt-Only regexes applied before budgeting) | Middle, as real `user` / `assistant` turns |
-| In-chat `@Depth` entries & Author's Note | Prompt entries with `injectionPosition === 1`, lorebook entries with `position === 2` or `4`, and enabled per-playthrough `authorNote` (`order: 1000`, macro-expanded at render time, metered in `modules`) | Spliced into `Chat History` by `depth`, then `order`, then `assistant` → `user` → `system` |
-| `worldRuntimeState` marker | Relevant memories + STORY SO FAR + fallback `SCENARIO` (when not already emitted via marker/macro) + CURRENT STATE + PARSED INPUT (auto-omitting cast/persona already emitted via marker or macro) | After `Chat History` |
+| In-chat `@Depth` entries, Author's Note & One-Shot OOC | Prompt entries with `injectionPosition === 1`, lorebook entries with `position === 2` or `4`, enabled per-playthrough `authorNote` (`order: 1000`, macro-expanded at render time), and optional transient one-shot `[OOC]` director note (`depth: 1`, `order: 2000`, never persisted) | Spliced into `Chat History` by `depth`, then `order`, then `assistant` → `user` → `system` |
+| `worldRuntimeState` marker | Relevant memories + STORY SO FAR (chapters sorted chronologically via `compareChaptersChronologically`) + fallback `SCENARIO` (when not already emitted via marker/macro) + CURRENT STATE + PARSED INPUT (auto-omitting cast/persona already emitted via marker or macro) | After `Chat History` |
 | `outputFormat` marker | `buildOutputContract(choicesEnabled, format)` (non-deletable Engine Marker) | Last relative slot by default |
 | `assistantPrefill` | Preset-level `assistantPrefill` string | Final `assistant` message (skipped with warning when Text Provider `jsonMode !== "off"`) |
 
@@ -82,28 +82,29 @@ If `fixedCost` alone exceeds `usable`, `historyBudget` floors at 0 and `MIN_HIST
 | `MIN_HISTORY_MESSAGES` | 2 | always-send floor |
 | `PROMPT_MESSAGE_OVERHEAD_TOKENS` | 4 | per-message role/separator cost |
 
-`contextWindow` and `maxTokens` come from the **connection** (`providerManager.getContextWindow()` / `getMaxTokens()`), not from the preset defaults. `ProviderManager` falls back to 32768 when a connection has no configured window.
+`contextWindow`, `maxTokens`, `jsonMode`, and the calibration identity key come from the playthrough's resolved **story-turn connection** (`resolveStoryMeteringConfig` honoring `playthrough.textProviderId > active`), not from preset defaults or auxiliary task overrides. `ProviderManager` falls back to 32768 when a connection has no configured window.
 
-**`contextWindow` ≠ `maxTokens` — never conflate them.** `maxTokens` is the output cap sent to the API; `contextWindow` is total prompt capacity and the meter's denominator.
+**`contextWindow` ≠ `maxTokens` — never conflate them.** `maxTokens` (`reserveOutputTokens`) is the completion cap reserved for the model's reply; `contextWindow` is total model window width (the full bar width in the Context Meter), while `usable = max(0, contextWindow − reserveOutputTokens − CONTEXT_SAFETY_RESERVE)` is the **Usable Prompt Budget** that drives prompt headroom (`remaining`), `% prompt` (`runwayPct`), warning tones, and history eviction.
 
 ### History selection
 
 `selectHistory(state, budgetTokens)` walks visible messages from the newest backwards, keeping whole messages while they fit, and returns them oldest-first. Characteristics worth knowing:
 
 - Selection is by token budget only. Chapter boundaries are not respected — a window can start mid-chapter.
-- The remainder is reported as `droppedHistoryChars` and `droppedHistoryMessages`, surfaced in the Context Meter tooltip and the Journal's Current Chapter accordion so you can see when older messages have fallen outside the prompt window and decide when to close a chapter.
+- The remainder is reported as `droppedHistoryChars` and `droppedHistoryMessages` on `PromptUsage`, plus calibrated + per-message overhead `droppedHistoryTokens` on the sibling `PromptBudgetMeta` (forwarded into `TokenUsage` from `src/schemas/usage.ts`). These drive the Context Meter's clickable warning pill, the Chat Panel's **Memory Horizon** hairline divider, and the Journal's Current Chapter coverage strip & cause-aware verdict.
 - Because archived messages are `hidden` and excluded here, the transcript is always the current chapter's messages. Older material reaches the model as STORY SO FAR, not as raw turns.
 
 ---
 
-## Measuring: estimate vs measured
+## Measuring: 3-state provenance & Hybrid A+B Context Meter
 
-Two numbers describe the same prompt:
+`TokenUsage` (`src/schemas/usage.ts`) carries `estimated` (unscaled `chars/4`), `contextWindow`, `breakdown`, optional `measured` (`promptTokens > 0`), and the 3 optional budget fields from `PromptBudgetMeta` (`reserveOutputTokens`, `calibration`, `droppedHistoryTokens`). `deriveMeterTotals` (`src/client/utils/meterTotals.ts`) resolves **three explicit provenance states**:
 
-- **`promptUsage.estimated`** — `chars/4` per segment, summed. Always present. Used by the meter's fallback and by the calibration ratio below.
-- **`TokenUsage.measured`** — the provider's real `usage.prompt_tokens` / `completion_tokens`, when the endpoint reports them. Absent on many local runtimes and always absent on `MockProvider`.
+- **`measured`** — the provider's real `usage.prompt_tokens` (`> 0`) from the turn that just ran (`· measured` in the footer). Absent before the first turn, on endpoints that omit usage (or return `prompt_tokens <= 0`), and on read-only metering refreshes (`GET /api/playthroughs/:id/context-usage` and post-close `/close-chapter`).
+- **`calibrated` (`~cal ×N.N`)** — pre-turn estimate scaled by the playthrough's active `tokenCalibration` (`Math.ceil(estimated * calibration)`) whenever `measured` is absent and `calibration > 1`, so post-reload/edit/swipe/close-chapter readouts stay consistent with server eviction math.
+- **`estimated` (`~est`)** — uncalibrated `chars/4` estimate when neither `measured` nor a matching `calibration > 1` exists.
 
-The meter prefers `measured` and shows a `· measured` suffix; `deriveMeterTotals` scales each breakdown segment by `measured / estimated` so the bar still tiles to the label it prints. Real usage only exists after a turn has run, so the estimate covers load time and the first turn.
+The **Hybrid A+B Context Meter** (`ContextMeter.tsx`) renders all 9 breakdown segments scaled by `total / estimated` (for **both** `measured` and `calibrated` states so bar tiling always agrees with the footer total), transparent prompt headroom (`remaining = max(0, usableBudget - total)`), and a hatched right-hand **Output & Safety Reserve** band (`reserveOutputTokens + 512`) inside the full `contextWindow` width. Hovering or clicking anywhere on the bar opens a unified interactive `<Tooltip>` breakdown popover. When `droppedHistoryMessages === 0` and runway drops low (`runwayPct >= 85` or `usableBudget >= 4000 && remaining <= 2000`), a proactive amber `preDropWarning` pill warns before eviction begins and routes straight to **Journal → Current Chapter**.
 
 ### The estimator under-reports punctuation-dense prompts
 
@@ -111,23 +112,28 @@ The meter prefers `measured` and shows a `· measured` suffix; `deriveMeterTotal
 
 This matters because the budget is computed from the estimate: an 8192-token connection with 1200 reserved output believes a 4218-token prompt fits in 6480 usable tokens while the real request is 7421 and overflows the window.
 
-### Self-calibration
+### Self-calibration & provider-scoped provenance
 
-The budget corrects itself from measured usage. After every turn that reports `usage`, `executeTurn` stores the ratio on the playthrough:
+The budget corrects itself from measured usage. After every story turn that reports a positive `usage.prompt_tokens > 0`, `executeTurn` stores both the ratio and its provider/model identity key on the playthrough:
 
 ```
-state.tokenCalibration = clampCalibration(measured.promptTokens / promptUsage.estimated)
+state.tokenCalibration    = clampCalibration(measured.promptTokens / promptUsage.estimated)
+state.tokenCalibrationKey = `${providerId}::${model}`
 ```
 
-`generateTurn` and both meter routes pass it back in as `PromptBudget.calibration`, where it scales the budget maths only.
+`OpenAICompatibleProvider.generateTurn`, `GET /api/playthroughs/:id/context-usage`, and `POST /api/playthroughs/:id/close-chapter` all resolve calibration via `resolveEffectiveCalibration(playthrough, calibrationKey)`, which honors `tokenCalibration` **only** when `tokenCalibrationKey === calibrationKey` and otherwise safely falls back to `1`.
+
+- **Zero-token guard:** Both buffered and streaming usage parsers require `prompt_tokens > 0` (rejecting `0` or non-finite placeholders) so a zero-valued usage block never clobbers a valid ratio to `1`.
+- **Switch & chapter-close isolation:** Changing `playthrough.textProviderId` (directly in `updatePlaythroughContextAction` or concurrently in `mergeConcurrentPlaythroughEdits`) clears both `tokenCalibration` and `tokenCalibrationKey`. When `POST /close-chapter` runs on a different connection/model than the story provider — or when `playthrough.textProviderId` switches concurrently during `summarizeChapter` (`expectedStoryTextProviderId`) — `closeChapterAction` passes `skipCalibrationUpdate: true` so the chapter-opening turn never poisons story-turn calibration.
+- **Unified story-turn metering:** Both `GET /context-usage` and `POST /close-chapter` post-close metering run through the shared `meterPlaythroughPrompt` helper using the playthrough's story-turn provider (`jsonMode`, `choicesEnabled`, `contextWindow`, `maxTokens`), never a chapter-summarizer override.
 
 `clampCalibration` clamps to `[MIN_TOKEN_CALIBRATION, MAX_TOKEN_CALIBRATION]` = `[1, 4]` and returns 1 for a missing or non-finite value.
 
 **The floor of 1 is deliberate.** `chars/4` is treated as a *lower bound* on true size. A model that appears to tokenize more efficiently than `chars/4` must never be used as an excuse to pack more history in: over-admitting risks a provider error or silent truncation, while under-admitting only costs a little context.
 
-**The reported `breakdown` / `estimated` must stay on the unscaled basis.** The ratio's denominator is `promptUsage.estimated`; scaling the breakdown too would make `estimated` converge on `measured`, so the next turn's ratio would decay toward 1 and the correction would silently switch itself off. Scale only the budget maths — `fixedCost` and `selectHistory`'s per-message cost.
+**The reported `promptUsage.breakdown` / `promptUsage.estimated` must stay strictly unscaled.** The ratio's denominator is `promptUsage.estimated`; scaling `promptUsage` would make `estimated` converge on `measured`, so the next turn's ratio would decay toward 1 and disable calibration. Budget metadata (`reserveOutputTokens`, `calibration`, `droppedHistoryTokens`) therefore rides beside `promptUsage` in `PromptBudgetMeta` rather than mutating `promptUsage`.
 
-`tokenCalibration` is **deliberately not part of `TurnSnapshot`**. It measures the connection's tokenizer, not world state, and a retry must not rewind it to a staler ratio.
+Both `tokenCalibration` and `tokenCalibrationKey` are **deliberately excluded from `TurnSnapshot` and `PROMPT_CONTEXT_KEYS`**. They measure the connection's tokenizer, not world state, so retries never rewind them and calibration updates never trigger redundant `/context-usage` polls.
 
 Verified on an 8192-token connection with 1200 reserved: uncalibrated the prompt admitted 30 history messages whose real cost (7779) exceeded the 6480 usable budget; calibrated it admitted 18 and fit.
 
@@ -211,6 +217,9 @@ The **Debug** panel in the chat view:
 - **`hidden` gates the prompt, not just the UI.** Anything newly hidden disappears from the transcript *and* from chapter archiving (`stateActions.ts` archives `!m.hidden && !m.chapterId`). A message hidden without a `chapterId` is therefore unarchivable and invisible to the player, so hidden messages carry their chapter with them.
 - **History size is a token budget, not a message count.** Nothing in the pipeline caps the transcript at a fixed number of messages — the budget decides what is sent. The state field is `chatHistory`.
 - **A bigger window must not resurrect ghosting.** Retaining messages in `state.messages` is cheap; what gets *sent* is the budget's job.
+- **`promptUsage.estimated` and `promptUsage.breakdown` stay strictly unscaled (`chars/4`).** Carry `reserveOutputTokens`, `calibration`, and calibrated `droppedHistoryTokens` on the sibling `PromptBudgetMeta` / `TokenUsage` (`src/schemas/usage.ts`) so self-calibration never decays toward 1.
+- **`tokenCalibration` is always provider+model scoped via `tokenCalibrationKey` and excluded from turn snapshots.** Mismatches fall back to `1`; `prompt_tokens <= 0` is never treated as a measurement; switching `textProviderId` (directly or mid-turn) clears both fields; `POST /close-chapter` skips calibration updates whenever the chapter provider differs from the story provider or the story pin changes during summarization; and both fields remain excluded from `TurnSnapshotSchema` and `PROMPT_CONTEXT_KEYS` so Retry/Revert/Swipe never rewinds calibration or triggers spurious context-usage reloads.
+- **Story-turn metering never uses auxiliary task providers.** `GET /context-usage` and post-close `POST /close-chapter` both meter via `meterPlaythroughPrompt` (`playthrough.textProviderId > active`, honoring `jsonMode` and `choicesEnabled`), and client streaming turns/retries fence stale `/context-usage` polls with `contextUsageSeq` while refreshing if preferences/revisions changed mid-flight.
 
 ## Macro expansion is a render-time step
 

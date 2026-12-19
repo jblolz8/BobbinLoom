@@ -16,7 +16,7 @@ import { OpenAICompatibleProvider } from "./openAiCompatibleProvider";
 import type { EmbeddingProvider, TurnProvider } from "./provider";
 import { MockProvider } from "./provider";
 import {
-  normalizeBaseUrl,
+  normalizeImageBaseUrl,
   type PublicProviderConnection,
   type ResolvedProviderConfig,
   resolveConnectionConfig,
@@ -161,6 +161,28 @@ export class ProviderManager {
   ): ResolvedProviderConfig | null {
     const conn = this.resolvePlaythroughTextConn(playthroughTextProviderId);
     return conn ? resolveConnectionConfig(conn, this.env) : null;
+  }
+
+  /** Single-snapshot resolver for `/turn` & `/retry` routes: reads `providers.json`
+   *  once to produce the story-turn provider, resolved config, and auxiliary character provider. */
+  resolveStoryTurnBundle(playthroughTextProviderId?: string | null): {
+    provider: TurnProvider;
+    config: ResolvedProviderConfig | null;
+    characterProvider: TurnProvider;
+  } {
+    const reg = getRegistry(this.dataDir);
+    const storyConn =
+      this.findTextConnectionIn(reg, playthroughTextProviderId) ??
+      activeConnectionOfKind(reg, "text");
+    const characterConn =
+      this.findTextConnectionIn(reg, reg.taskProviders?.character) ??
+      this.findTextConnectionIn(reg, playthroughTextProviderId) ??
+      activeConnectionOfKind(reg, "text");
+    return {
+      provider: this.turnProviderForConnection(storyConn),
+      config: storyConn ? resolveConnectionConfig(storyConn, this.env) : null,
+      characterProvider: this.turnProviderForConnection(characterConn),
+    };
   }
 
   /** Context window matching `getPlaythroughProvider` so metering & budgeting
@@ -471,43 +493,80 @@ export class ProviderManager {
     return setActiveRegistryConnection(this.dataDir, id);
   }
 
-  /** Resolve a probe target: a saved connection id (uses the STORED key — never
-   *  sent back to the client) or an unsaved draft's baseUrl/apiKey. The dialect
-   *  rides along so the probe can pick the right endpoint: for a saved
-   *  connection the STORED apiStyle is authoritative (a client that sends no
-   *  style must not silently downgrade an a1111 probe to the OpenAI lane),
-   *  while a draft states its own. */
-  private resolveProbeTarget(input: {
-    id?: string;
-    baseUrl?: string;
-    apiKey?: string;
-    apiStyle?: ImageApiStyle;
-  }): { baseUrl: string; apiKey?: string; apiStyle?: ImageApiStyle } {
+  /** Unified probe target resolution with strict secret isolation:
+   *  - When `allowOverrides` is `false` (`/test`, `/models`, `/image-styles`), a
+   *    saved `id` is strictly pinned to its stored `baseUrl`, `apiKey`, and
+   *    `apiStyle`, ignoring caller overrides so a saved secret can never be
+   *    redirected to another host or dialect.
+   *  - When `allowOverrides` is `true` (`/test-response`), caller `baseUrl` /
+   *    `apiKey` overrides are permitted, guarded by the same-host check
+   *    (`canReuseSavedKey`): stored secrets are reused ONLY when `baseUrl` is
+   *    absent or normalizes to the same host as the saved connection, and
+   *    `apiKey: null` explicitly suppresses the stored secret. */
+  private resolveProbeTarget(
+    input: {
+      id?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      apiStyle?: ImageApiStyle;
+    },
+    options: {
+      allowOverrides?: boolean;
+      preloadedRegistry?: ReturnType<typeof getRegistry>;
+    } = {},
+  ): { baseUrl: string; apiKey?: string; apiStyle?: ImageApiStyle } {
+    const { allowOverrides = false, preloadedRegistry } = options;
     const trimmedId = input.id?.trim();
-    if (trimmedId) {
-      const reg = getRegistry(this.dataDir);
-      const conn = reg.connections.find((c) => c.id === trimmedId);
-      if (!conn) throw providerNotFoundError(trimmedId);
+    const saved = trimmedId
+      ? (preloadedRegistry ?? getRegistry(this.dataDir)).connections.find(
+          (c) => c.id === trimmedId,
+        )
+      : undefined;
+    if (trimmedId && !saved) {
+      throw providerNotFoundError(trimmedId);
+    }
+
+    if (saved && !allowOverrides) {
       return {
-        baseUrl: conn.baseUrl,
-        apiKey: conn.apiKey,
-        apiStyle: conn.apiStyle,
+        baseUrl: saved.baseUrl,
+        apiKey: saved.apiKey,
+        apiStyle: saved.apiStyle,
       };
     }
-    const trimmedBaseUrl = input.baseUrl?.trim();
-    if (!trimmedBaseUrl)
+
+    const effectiveApiStyle = input.apiStyle ?? saved?.apiStyle;
+    const trimmedInputBaseUrl = input.baseUrl?.trim();
+    const baseUrl = trimmedInputBaseUrl || saved?.baseUrl || "";
+    if (!baseUrl) {
       throw new Error("baseUrl is required when no connection id is given");
+    }
+
+    const canReuseSavedKey =
+      Boolean(saved) &&
+      (!trimmedInputBaseUrl ||
+        normalizeImageBaseUrl(trimmedInputBaseUrl, effectiveApiStyle) ===
+          normalizeImageBaseUrl(saved!.baseUrl, saved!.apiStyle));
+
+    const apiKey =
+      input.apiKey === null
+        ? undefined
+        : typeof input.apiKey === "string" && input.apiKey.trim() !== ""
+          ? input.apiKey.trim()
+          : canReuseSavedKey
+            ? saved?.apiKey
+            : undefined;
+
     return {
-      baseUrl: trimmedBaseUrl,
-      apiKey: input.apiKey,
-      apiStyle: input.apiStyle,
+      baseUrl,
+      apiKey,
+      apiStyle: effectiveApiStyle,
     };
   }
 
   async testConnection(input: {
     id?: string;
     baseUrl?: string;
-    apiKey?: string;
+    apiKey?: string | null;
     apiStyle?: ImageApiStyle;
   }) {
     return testProviderConnection(
@@ -538,31 +597,14 @@ export class ProviderManager {
     prompt?: string | null;
   }): Promise<TestResponseProbeResult> {
     const reg = getRegistry(this.dataDir);
-    const trimmedId = input.id?.trim();
-    const saved = trimmedId
-      ? reg.connections.find((c) => c.id === trimmedId)
-      : undefined;
-    if (trimmedId && !saved) {
-      throw providerNotFoundError(trimmedId);
-    }
-    const trimmedInputBaseUrl = input.baseUrl?.trim();
-    const baseUrl = trimmedInputBaseUrl || saved?.baseUrl || "";
-    if (!baseUrl) {
-      throw new Error("baseUrl is required when no connection id is given");
-    }
-    const canReuseSavedKey =
-      Boolean(saved) &&
-      (!trimmedInputBaseUrl ||
-        normalizeBaseUrl(trimmedInputBaseUrl) ===
-          normalizeBaseUrl(saved!.baseUrl));
-    const apiKey =
-      input.apiKey === null
-        ? undefined
-        : typeof input.apiKey === "string" && input.apiKey.trim() !== ""
-          ? input.apiKey.trim()
-          : canReuseSavedKey
-            ? saved?.apiKey
-            : undefined;
+    const target = this.resolveProbeTarget(
+      {
+        id: input.id,
+        baseUrl: input.baseUrl,
+        apiKey: input.apiKey,
+      },
+      { allowOverrides: true, preloadedRegistry: reg },
+    );
 
     const promptToUse =
       input.prompt !== undefined ? input.prompt : reg.testPrompt;
@@ -570,8 +612,8 @@ export class ProviderManager {
     return testProviderResponse(
       {
         ...input,
-        baseUrl,
-        apiKey,
+        baseUrl: target.baseUrl,
+        apiKey: target.apiKey,
         prompt: promptToUse,
       },
       this.fetchImpl,
@@ -581,7 +623,7 @@ export class ProviderManager {
   async fetchModels(input: {
     id?: string;
     baseUrl?: string;
-    apiKey?: string;
+    apiKey?: string | null;
     type?: string;
     apiStyle?: ImageApiStyle;
   }): Promise<ModelsProbeResult> {

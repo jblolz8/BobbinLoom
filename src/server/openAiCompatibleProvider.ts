@@ -54,7 +54,9 @@ import {
   assembleTurnPrompt,
   CONTEXT_SAFETY_RESERVE,
   estimateTokens,
+  formatCalibrationKey,
   renderModules,
+  resolveEffectiveCalibration,
   selectMessagesForBudget,
 } from "./provider/promptBuilder";
 import {
@@ -299,11 +301,13 @@ export class OpenAICompatibleProvider {
     // chars/4 estimate instead of treating a fake zero as a measurement.
     const measuredUsage: MeasuredUsage | undefined =
       typeof usage?.prompt_tokens === "number" &&
-      Number.isFinite(usage.prompt_tokens)
+      Number.isFinite(usage.prompt_tokens) &&
+      usage.prompt_tokens > 0
         ? {
             promptTokens: usage.prompt_tokens,
             ...(typeof usage.completion_tokens === "number" &&
-            Number.isFinite(usage.completion_tokens)
+            Number.isFinite(usage.completion_tokens) &&
+            usage.completion_tokens >= 0
               ? { completionTokens: usage.completion_tokens }
               : {}),
           }
@@ -607,12 +611,14 @@ export class OpenAICompatibleProvider {
             ) {
               const nextPrompt =
                 typeof chunk.usage.prompt_tokens === "number" &&
-                Number.isFinite(chunk.usage.prompt_tokens)
+                Number.isFinite(chunk.usage.prompt_tokens) &&
+                chunk.usage.prompt_tokens > 0
                   ? chunk.usage.prompt_tokens
                   : undefined;
               const nextCompletion =
                 typeof chunk.usage.completion_tokens === "number" &&
-                Number.isFinite(chunk.usage.completion_tokens)
+                Number.isFinite(chunk.usage.completion_tokens) &&
+                chunk.usage.completion_tokens >= 0
                   ? chunk.usage.completion_tokens
                   : undefined;
               if (nextPrompt !== undefined || nextCompletion !== undefined) {
@@ -756,9 +762,14 @@ export class OpenAICompatibleProvider {
     lookupLorebook?: (id: string) => LorebookFile | null,
     oocDirective?: string,
   ): Promise<ProviderTurn> {
+    const calibrationKey = formatCalibrationKey(
+      this.config.providerId,
+      this.config.model,
+    );
     const {
       messages,
       promptUsage,
+      budgetMeta,
       warnings: promptWarnings,
       nextLorebookTimingStates,
     } = assembleTurnPrompt(
@@ -770,8 +781,8 @@ export class OpenAICompatibleProvider {
         contextWindow: this.config.contextWindow ?? 65536,
         // Mirrors the `max_tokens` sent below, so the budget cannot be spent entirely on prompt.
         reserveOutputTokens: this.config.maxTokens,
-        // Feed back the last measured/estimated ratio so the estimate self-corrects.
-        calibration: state.tokenCalibration,
+        // Feed back the last measured/estimated ratio ONLY when it matches this provider+model.
+        calibration: resolveEffectiveCalibration(state, calibrationKey),
       },
       promptConfig,
       {
@@ -783,10 +794,14 @@ export class OpenAICompatibleProvider {
       },
     );
 
-    const attachLorebookTiming = (result: ProviderTurn): ProviderTurn =>
-      nextLorebookTimingStates !== undefined
-        ? { ...result, nextLorebookTimingStates }
-        : result;
+    const attachPromptMeta = (result: ProviderTurn): ProviderTurn => ({
+      ...result,
+      budgetMeta,
+      calibrationKey,
+      ...(nextLorebookTimingStates !== undefined
+        ? { nextLorebookTimingStates }
+        : {}),
+    });
 
     const body: Record<string, unknown> = {
       model: this.config.model,
@@ -802,7 +817,7 @@ export class OpenAICompatibleProvider {
 
     const rawInput = JSON.stringify(body);
     if (!onStreamEvent) {
-      return attachLorebookTiming(
+      return attachPromptMeta(
         await this.executeBufferedTurn(
           body,
           rawInput,
@@ -815,7 +830,7 @@ export class OpenAICompatibleProvider {
     }
 
     try {
-      return attachLorebookTiming(
+      return attachPromptMeta(
         await this.executeStreamingTurn(
           body,
           rawInput,
@@ -828,7 +843,7 @@ export class OpenAICompatibleProvider {
       );
     } catch (error) {
       if (error instanceof StreamUnsupportedError && !signal?.aborted) {
-        return attachLorebookTiming(
+        return attachPromptMeta(
           await this.executeBufferedTurn(
             body,
             rawInput,

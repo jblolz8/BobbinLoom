@@ -38,6 +38,7 @@ import { JournalStoryContextCard } from "./JournalStoryContextCard";
 export function JournalTab({
   playthrough,
   tokenUsage,
+  journalFocusNonce,
   actionLoading,
   onPlaythroughChange,
   onViewChapter,
@@ -50,6 +51,7 @@ export function JournalTab({
 }: {
   playthrough: Playthrough;
   tokenUsage?: TokenUsage | null;
+  journalFocusNonce?: number;
   actionLoading?: boolean;
   onPlaythroughChange: (
     updated: Playthrough,
@@ -251,6 +253,9 @@ export function JournalTab({
       <JournalChaptersCard
         playthrough={playthrough}
         tokenUsage={tokenUsage}
+        journalFocusNonce={journalFocusNonce}
+        providerRegistry={providerRegistry}
+        providersLoaded={providersLoaded}
         actionLoading={actionLoading}
         onPlaythroughChange={onPlaythroughChange}
         onViewChapter={onViewChapter}

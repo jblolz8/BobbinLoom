@@ -167,6 +167,14 @@ export interface PlaythroughStoreDeps {
   fetchImageProgress: typeof fetchImageProgress;
   listProviderConnections: typeof listProviderConnections;
   getChatPreferences: () => ResolvedChatPreferences;
+  /** Snapshot of client-side prompt/metering config revisions for mid-turn staleness detection. */
+  getPromptConfigRevisions?: () => {
+    choicesEnabled: boolean;
+    providersRevision: number;
+    presetsRevision: number;
+    settingsSavedRevision: number;
+    lorebooksRevision: number;
+  };
   setAlwaysDiscardOldImage: (val: boolean) => void;
   getDraftStorage: () => DraftStorageLike | null;
   draftDebounceMs: number;

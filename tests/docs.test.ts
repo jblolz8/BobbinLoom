@@ -305,3 +305,63 @@ describe("GET /api/docs/search", () => {
     expect(body.query.length).toBe(120);
   });
 });
+
+describe("Internal developer meta-docs exclusion", () => {
+  it("excludes BUGS, ROADMAP, and PENDING_DECISIONS from list, page, and search endpoints", async () => {
+    const metaDir = tempDir("bl-docs-meta-");
+    writeFileSync(join(metaDir, "index.md"), INDEX);
+    writeFileSync(
+      join(metaDir, "BUGS.md"),
+      "# Known Bugs\n\nINTERNAL_META_NEEDLE_BUGS\n",
+    );
+    writeFileSync(
+      join(metaDir, "ROADMAP.md"),
+      "# Roadmap\n\nINTERNAL_META_NEEDLE_ROADMAP\n",
+    );
+    writeFileSync(
+      join(metaDir, "PENDING_DECISIONS.md"),
+      "# Pending Decisions\n\nINTERNAL_META_NEEDLE_PENDING\n",
+    );
+
+    const metaApp = Fastify();
+    await metaApp.register(docsRoutes, { docsDir: metaDir });
+    await metaApp.ready();
+
+    try {
+      const listRes = await metaApp.inject({ method: "GET", url: "/api/docs" });
+      expect(listRes.statusCode).toBe(200);
+      const slugs = (listRes.json() as { pages: Array<{ slug: string }> }).pages.map(
+        (p) => p.slug,
+      );
+      expect(slugs).toEqual(["index"]);
+
+      for (const slug of [
+        "BUGS",
+        "bugs",
+        "ROADMAP",
+        "roadmap",
+        "PENDING_DECISIONS",
+        "pending_decisions",
+      ]) {
+        const pageRes = await metaApp.inject({
+          method: "GET",
+          url: `/api/docs/${slug}`,
+        });
+        expect(pageRes.statusCode, slug).toBe(404);
+      }
+
+      const searchRes = await metaApp.inject({
+        method: "GET",
+        url: "/api/docs/search?q=INTERNAL_META_NEEDLE",
+      });
+      expect(searchRes.statusCode).toBe(200);
+      expect(searchRes.json()).toEqual({
+        query: "INTERNAL_META_NEEDLE",
+        total: 0,
+        pages: [],
+      });
+    } finally {
+      await metaApp.close();
+    }
+  });
+});

@@ -1027,10 +1027,12 @@ describe("Phase 10B — Full Fastify Route Integration (context, turns, retry, s
     expect(h.calls.slice(-2).every((c) => c.model === "explicit-body-v9")).toBe(
       true,
     );
+    // Post-close ContextMeter usage ALWAYS meters against the playthrough's
+    // story-turn provider (`h.pinnedConn`, 12000), never the one-off chapter override.
     expect(
       (resExplicit.json() as { tokenUsage: { contextWindow: number } })
         .tokenUsage.contextWindow,
-    ).toBe(40960);
+    ).toBe(12000);
 
     // 2) Concurrent mid-close textProviderId edit updates post-close tokenUsage.contextWindow
     h.manager.setTaskProviderOverrides({ chapter: null });

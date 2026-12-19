@@ -92,10 +92,11 @@ A few other things live on the setting step:
 - **Text Provider** (last block on the step) — which text connection writes this playthrough's
   world and opening scene. It lists your connections, with **Current active text provider** as
   the default: that slot *follows* whichever connection is active rather than pinning today's.
-  The choice is remembered for the next New Playthrough. This is a creation-time choice, not a
-  per-playthrough setting — turns after the opening go back to the active connection. A choice
-  whose connection has been deleted falls back to the active one instead of failing the
-  generation.
+  The choice is remembered for the next New Playthrough (`taskProviders.generation`). This is a
+  creation-time choice — turns after the opening follow the playthrough's pinned **Story Model**
+  (`textProviderId`, configurable in **Journal → Story Model & Preset**) when set, or the global
+  active text connection otherwise. A choice whose connection has been deleted falls back to the
+  active one instead of failing the generation.
 
 **Start Blank** skips generation entirely. You get a minimal playthrough — no scenario, no
 starter data — and your first message is the world-building.

@@ -20,6 +20,8 @@ import type {
 export const VERBATIM_CHAPTER_LIMIT = 3;
 /** Auto-compact once verbatim chapters would exceed this count. */
 export const COMPACT_TRIGGER_COUNT = 4;
+/** Minimum visible current-chapter messages required before a chapter can be closed. */
+export const MIN_CHAPTER_MESSAGES = 6;
 /** Memory events at or above this importance pass verbatim into the compaction
  *  prompt — a deterministic floor so high-importance beats are never lost. */
 export const IMPORTANCE_FLOOR = 3;

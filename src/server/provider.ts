@@ -12,26 +12,19 @@ import type {
   ClothingItem,
   EntryTimingState,
   LorebookFile,
+  MeasuredUsage,
   ParsedUserInput,
   Playthrough,
   PromptConfig,
   RegexScript,
   ScenarioPreferences,
   ScenarioSeed,
+  TokenBreakdown,
 } from "../schemas";
+export type { MeasuredUsage };
 
 /** Per-segment token estimates (chars/4) of the prompt actually sent to the model. */
-export type PromptUsageBreakdown = {
-  modules: number;
-  outputFormat: number;
-  lorebook: number;
-  storySoFar: number;
-  stateSummary: number;
-  chatHistory: number;
-  memoryEvents: number;
-  lorebookDepth: number;
-  userInput: number;
-};
+export type PromptUsageBreakdown = TokenBreakdown;
 
 export type PromptUsage = {
   estimated: number;
@@ -42,6 +35,14 @@ export type PromptUsage = {
   droppedHistoryMessages?: number;
   /** Compact lorebook entries activated during prompt assembly (omitted when empty). */
   activatedLorebookEntries?: ActivatedLorebookEntryInfo[];
+};
+
+/** Narrow budget & calibration metadata carried alongside (never inside) `PromptUsage`,
+ *  keeping `promptUsage.estimated` / `breakdown` strictly unscaled as the calibration denominator. */
+export type PromptBudgetMeta = {
+  reserveOutputTokens: number;
+  calibration: number;
+  droppedHistoryTokens: number;
 };
 
 export type ChapterCompactionInput = {
@@ -60,18 +61,14 @@ export type ChapterCompactionInput = {
 
 export { VERBATIM_CHAPTER_LIMIT, COMPACT_TRIGGER_COUNT, IMPORTANCE_FLOOR };
 
-/** Real token counts reported by the provider for one request. Preferred over
- *  the chars/4 estimate whenever present; absent on providers that don't
- *  return a usage block (many local runtimes). */
-export type MeasuredUsage = {
-  promptTokens: number;
-  completionTokens?: number;
-};
-
 export type ProviderTurn = {
   turn: AssistantTurn;
   /** Real measured prompt usage. Absent from providers that don't assemble a prompt (mock). */
   promptUsage?: PromptUsage;
+  /** Active prompt budget & calibration metadata from `assembleTurnPrompt` (sibling of `promptUsage`). */
+  budgetMeta?: PromptBudgetMeta;
+  /** Provider + model calibration identity key (`${providerId}::${model}`) for `tokenCalibrationKey`. */
+  calibrationKey?: string;
   /** Provider-reported token counts for this request, when the response carries a `usage` block. */
   measuredUsage?: MeasuredUsage;
   /** Model name or ID that generated this turn. */

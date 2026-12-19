@@ -207,6 +207,11 @@ export function PlayView({
   const [retryDiscardAlways, setRetryDiscardAlways] = useState(false);
   const [timelinesOpen, setTimelinesOpen] = useState(false);
   const [branchNameInput, setBranchNameInput] = useState("");
+  const [journalFocusNonce, setJournalFocusNonce] = useState(0);
+  const handleJumpToCurrentChapter = useCallback(() => {
+    setJournalFocusNonce((n) => n + 1);
+    if (mobileTab !== "info") setMobileTab("info");
+  }, [mobileTab, setMobileTab]);
 
   const [hasImageProvider, setHasImageProvider] = useState(false);
   const [imageConnection, setImageConnection] = useState<{
@@ -501,6 +506,7 @@ export function PlayView({
             void rerunImagePrompt();
           }}
           onImagePromptClose={closeImagePrompt}
+          onJumpToCurrentChapter={handleJumpToCurrentChapter}
           displayRegexScripts={displayRegexScripts}
           {...paneProps}
         />
@@ -509,6 +515,7 @@ export function PlayView({
         <InfoPanel
           playthrough={playthrough}
           tokenUsage={tokenUsage}
+          journalFocusNonce={journalFocusNonce}
           onPlaythroughChange={(updater, options) => {
             setPlaythrough((prev) => {
               if (!prev) return typeof updater === "function" ? null : updater;

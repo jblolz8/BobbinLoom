@@ -119,6 +119,14 @@ export function sortPages(pages: DocPageMeta[]): DocPageMeta[] {
   });
 }
 
+/** Developer-only repo meta-docs kept in `docs/` on disk (for tests/workflows)
+ *  but hidden from the player-facing in-app DocsView and `/api/docs/search`. */
+const INTERNAL_DOC_SLUGS = new Set(["BUGS", "ROADMAP", "PENDING_DECISIONS"]);
+
+function isInternalDocSlug(slug: string): boolean {
+  return INTERNAL_DOC_SLUGS.has(slug.toUpperCase());
+}
+
 function markdownFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
@@ -126,12 +134,13 @@ function markdownFiles(dir: string): string[] {
       (entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".md"),
     )
     .map((entry) => basename(entry.name, ".md"))
-    .filter((slug) => SLUG_RE.test(slug));
+    .filter((slug) => SLUG_RE.test(slug) && !isInternalDocSlug(slug));
 }
 
-/** Resolve a slug inside `docsDir`, or `null` when it escapes it. */
+/** Resolve a slug inside `docsDir`, or `null` when it escapes it or is internal-only. */
 function pagePath(docsDir: string, slug: string): string | null {
-  if (!SLUG_RE.test(slug) || slug.includes("..")) return null;
+  if (!SLUG_RE.test(slug) || slug.includes("..") || isInternalDocSlug(slug))
+    return null;
   const candidate = resolve(join(docsDir, `${slug}.md`));
   const root = resolve(docsDir);
   if (
@@ -204,6 +213,8 @@ export const docsRoutes: FastifyPluginAsync<DocsRoutesOptions> = async (
 
   app.get("/api/docs/:slug", async (request, reply) => {
     const { slug } = request.params as { slug: string };
+    if (isInternalDocSlug(slug))
+      return reply.code(404).send({ error: "Docs page not found" });
     const path = pagePath(docsDir, slug);
     if (!path) return reply.code(400).send({ error: "Invalid docs page name" });
     if (!existsSync(path))

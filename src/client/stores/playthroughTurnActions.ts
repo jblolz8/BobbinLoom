@@ -88,6 +88,28 @@ export function createPlaythroughTurnActions(
   runtime: PlaythroughStoreRuntime,
   deps: ResolvedPlaythroughStoreDeps,
 ) {
+  const readPromptRevisions = () =>
+    deps.getPromptConfigRevisions?.() ?? {
+      choicesEnabled: deps.getChatPreferences().choicesEnabled,
+      providersRevision: 0,
+      presetsRevision: 0,
+      settingsSavedRevision: 0,
+      lorebooksRevision: 0,
+    };
+
+  function didPromptRevisionsChange(
+    before: ReturnType<typeof readPromptRevisions>,
+    after: ReturnType<typeof readPromptRevisions>,
+  ): boolean {
+    return (
+      before.choicesEnabled !== after.choicesEnabled ||
+      before.providersRevision !== after.providersRevision ||
+      before.presetsRevision !== after.presetsRevision ||
+      before.settingsSavedRevision !== after.settingsSavedRevision ||
+      before.lorebooksRevision !== after.lorebooksRevision
+    );
+  }
+
   function isStoreImageBusy(): boolean {
     const s = get();
     return isImageActionBusy({
@@ -185,7 +207,8 @@ export function createPlaythroughTurnActions(
     const trimmedOoc = oocDirective.trim();
     const targetPlaythroughId = playthrough.id;
     const turnStartPlaythrough = playthrough;
-    const choicesEnabled = deps.getChatPreferences().choicesEnabled;
+    const startRevisions = readPromptRevisions();
+    const choicesEnabled = startRevisions.choicesEnabled;
     const ticket = beginSlotRequest(runtime.session, "turn");
 
     cancelPendingDraftTimer(runtime);
@@ -219,6 +242,7 @@ export function createPlaythroughTurnActions(
       );
       cancelPendingStreamFlush();
       if (!isRequestCurrent(runtime.session, ticket)) return;
+      runtime.contextUsageSeq += 1;
       set({
         playthrough: preserveUnchangedMessages(get().playthrough, response.state),
         choices: response.choices ?? [],
@@ -236,7 +260,8 @@ export function createPlaythroughTurnActions(
       });
       if (!isContinue) void persistDraft(deps, targetPlaythroughId, "");
       if (
-        didConcurrentJournalContextChange(turnStartPlaythrough, response.state)
+        didConcurrentJournalContextChange(turnStartPlaythrough, response.state) ||
+        didPromptRevisionsChange(startRevisions, readPromptRevisions())
       ) {
         void get().refreshContextUsage(targetPlaythroughId);
       }
@@ -408,7 +433,8 @@ export function createPlaythroughTurnActions(
     if (!playthrough || loading || actionLoading || impersonating || isStoreImageBusy()) return;
     const targetPlaythroughId = playthrough.id;
     const turnStartPlaythrough = playthrough;
-    const choicesEnabled = deps.getChatPreferences().choicesEnabled;
+    const startRevisions = readPromptRevisions();
+    const choicesEnabled = startRevisions.choicesEnabled;
     const beforeSwipeCount =
       playthrough.headSwipeState?.messageId === target.id
         ? playthrough.headSwipeState.candidates.length
@@ -442,6 +468,7 @@ export function createPlaythroughTurnActions(
       );
       cancelPendingStreamFlush();
       if (!isRequestCurrent(runtime.session, ticket)) return;
+      runtime.contextUsageSeq += 1;
       set({
         playthrough: preserveUnchangedMessages(get().playthrough, response.state),
         choices: response.choices ?? [],
@@ -458,7 +485,8 @@ export function createPlaythroughTurnActions(
         editDraft: "",
       });
       if (
-        didConcurrentJournalContextChange(turnStartPlaythrough, response.state)
+        didConcurrentJournalContextChange(turnStartPlaythrough, response.state) ||
+        didPromptRevisionsChange(startRevisions, readPromptRevisions())
       ) {
         void get().refreshContextUsage(targetPlaythroughId);
       }

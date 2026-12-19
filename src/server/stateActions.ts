@@ -51,8 +51,9 @@ import { commitPlaythroughTwoPhase, executeTurn } from "./turnActions";
 import {
   buildChapterOpeningInstruction,
   chapterOpeningModeNeedsMessage,
+  MIN_CHAPTER_MESSAGES,
 } from "../engine/chapterLifecycle";
-import type { ChapterOpeningMode } from "../schemas";
+import type { ChapterOpeningMode, TextJsonMode } from "../schemas";
 import type { EmbeddingProvider, TurnProvider } from "./provider";
 import {
   COMPACT_TRIGGER_COUNT,
@@ -906,7 +907,7 @@ export function saveToLibraryAction(
   return { ok: true, template, created: !existing };
 }
 
-export const MIN_CHAPTER_MESSAGES = 6;
+export { MIN_CHAPTER_MESSAGES };
 
 /** Visible current-chapter messages eligible to be archived on chapter close. */
 export function collectCloseableChapterMessages(playthrough: Playthrough) {
@@ -1085,6 +1086,18 @@ export async function closeChapterAction(
       content: string;
       editedAt?: string;
     }>;
+    /** Active opening-turn connection output reserve & JSON mode for fallback metering. */
+    reserveOutputTokens?: number;
+    jsonMode?: TextJsonMode;
+    /** Provider+model calibration key for the opening turn. */
+    calibrationKey?: string;
+    /** True when chapter close used a different provider than the story-turn provider so
+     *  the opening turn does not overwrite the playthrough's story-turn `tokenCalibration`. */
+    skipCalibrationUpdate?: boolean;
+    /** Story-turn `textProviderId` observed before summarization started — if on-disk
+     *  `textProviderId` switched during summarization, skip calibration update so the
+     *  pre-resolved opening provider never stamps a foreign `tokenCalibrationKey`. */
+    expectedStoryTextProviderId?: string | null;
   },
 ): Promise<CloseChapterResult> {
   const openingMode: ChapterOpeningMode =
@@ -1273,6 +1286,13 @@ export async function closeChapterAction(
   // can still find a preceding user message and a snapshot to restore. The
   // assistant message is flagged chapterOpening so the chat UI can show the
   // "Re-summarize previous chapter" action on it.
+  const storyPinChangedDuringSummarize =
+    options?.expectedStoryTextProviderId !== undefined &&
+    (archivedState.textProviderId ?? null) !==
+      (options.expectedStoryTextProviderId ?? null);
+  const effectiveSkipCalibrationUpdate =
+    Boolean(options?.skipCalibrationUpdate) || storyPinChangedDuringSummarize;
+
   try {
     const openingResult = await executeTurn(
       archivedState,
@@ -1291,6 +1311,18 @@ export async function closeChapterAction(
           ? { embeddingProvider: options.embeddingProvider }
           : {}),
         ...(options?.getLorebook ? { getLorebook: options.getLorebook } : {}),
+        ...(options?.reserveOutputTokens !== undefined
+          ? { reserveOutputTokens: options.reserveOutputTokens }
+          : {}),
+        ...(options?.jsonMode !== undefined
+          ? { jsonMode: options.jsonMode }
+          : {}),
+        ...(options?.calibrationKey !== undefined
+          ? { calibrationKey: options.calibrationKey }
+          : {}),
+        ...(effectiveSkipCalibrationUpdate
+          ? { skipCalibrationUpdate: true }
+          : {}),
       },
       promptConfig,
     );
@@ -1762,7 +1794,12 @@ export function updatePlaythroughContextAction(
   }
 
   if (patch.textProviderId !== undefined) {
-    loaded.textProviderId = patch.textProviderId?.trim() || null;
+    const nextTextProviderId = patch.textProviderId?.trim() || null;
+    if (nextTextProviderId !== (loaded.textProviderId ?? null)) {
+      delete loaded.tokenCalibration;
+      delete loaded.tokenCalibrationKey;
+    }
+    loaded.textProviderId = nextTextProviderId;
   }
 
   if (patch.presetId !== undefined) {

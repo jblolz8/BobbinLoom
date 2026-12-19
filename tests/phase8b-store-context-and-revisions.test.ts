@@ -1438,3 +1438,544 @@ describe("phase8b store context diff, external action lock, and revision bridge"
     expect(playthroughStore.getState().tokenUsage?.estimated).toBe(640);
   });
 });
+
+describe("phase8b streaming turn revision fencing and stale poll races", () => {
+  type PromptRevisionsSnapshot = {
+    choicesEnabled: boolean;
+    providersRevision: number;
+    presetsRevision: number;
+    settingsSavedRevision: number;
+    lorebooksRevision: number;
+  };
+
+  function didRevisionsDiffer(
+    before: PromptRevisionsSnapshot,
+    after: PromptRevisionsSnapshot,
+  ): boolean {
+    return (
+      before.choicesEnabled !== after.choicesEnabled ||
+      before.providersRevision !== after.providersRevision ||
+      before.presetsRevision !== after.presetsRevision ||
+      before.settingsSavedRevision !== after.settingsSavedRevision ||
+      before.lorebooksRevision !== after.lorebooksRevision
+    );
+  }
+
+  function makeTurnResponse(
+    state: Playthrough,
+    narrative: string,
+    tokenUsage: TokenUsage,
+  ): TurnResponse {
+    return {
+      narrative,
+      choices: [],
+      state,
+      applied: [],
+      rejected: [],
+      warnings: [],
+      tokenUsage,
+    };
+  }
+
+  function createRevisionControlledStore(initialRevisions: PromptRevisionsSnapshot) {
+    const revisions: PromptRevisionsSnapshot = { ...initialRevisions };
+    const { deps, spies } = makeStubDeps({
+      chatPrefs: { imagePromptPreview: false, autoImageAfterTurn: false },
+      draftDebounceMs: 0,
+    });
+
+    const sendDeferreds: Array<{
+      def: Deferred<TurnResponse>;
+      choicesEnabled: boolean;
+      signal?: AbortSignal;
+    }> = [];
+    const retryDeferreds: Array<{
+      def: Deferred<TurnResponse>;
+      messageId: string;
+      choicesEnabled: boolean;
+      signal?: AbortSignal;
+      mode?: Parameters<NonNullable<PlaythroughStoreDeps["retryTurnStream"]>>[5];
+    }> = [];
+    const usageDeferreds: Array<{
+      def: Deferred<TokenUsage>;
+      playthroughId: string;
+      choicesEnabled?: boolean;
+    }> = [];
+
+    spies.sendTurn.mockImplementation(
+      (_playthroughId, _input, choicesEnabled, signal) => {
+        const def = createDeferred<TurnResponse>();
+        sendDeferreds.push({ def, choicesEnabled, signal });
+        return def.promise;
+      },
+    );
+
+    const retryTurnStream = vi.fn<
+      NonNullable<PlaythroughStoreDeps["retryTurnStream"]>
+    >((_playthroughId, messageId, choicesEnabled, _onStreamEvent, signal, mode) => {
+      const def = createDeferred<TurnResponse>();
+      retryDeferreds.push({ def, messageId, choicesEnabled, signal, mode });
+      return def.promise;
+    });
+
+    spies.getContextUsage.mockImplementation((playthroughId, choicesEnabled) => {
+      const def = createDeferred<TokenUsage>();
+      usageDeferreds.push({ def, playthroughId, choicesEnabled });
+      return def.promise;
+    });
+
+    const store = createPlaythroughStore({
+      ...deps,
+      retryTurnStream,
+      getChatPreferences: () => ({
+        ...CHAT_PREFERENCE_DEFAULTS,
+        imagePromptPreview: false,
+        autoImageAfterTurn: false,
+        choicesEnabled: revisions.choicesEnabled,
+      }),
+      getPromptConfigRevisions: () => ({ ...revisions }),
+    });
+
+    return {
+      store,
+      revisions,
+      sendDeferreds,
+      retryDeferreds,
+      usageDeferreds,
+    };
+  }
+
+  it("playthroughStore_StreamingSendAndRetry_FencesMidFlightRevisionsAndDropsStalePreCommitPolls", async () => {
+    // Arrange
+    const { store, revisions, sendDeferreds, retryDeferreds, usageDeferreds } =
+      createRevisionControlledStore({
+        choicesEnabled: true,
+        providersRevision: 0,
+        presetsRevision: 0,
+        settingsSavedRevision: 0,
+        lorebooksRevision: 0,
+      });
+    const pt = makePlaythrough("pt_rev_fence");
+
+    // Step 1: resetTurnState with initialTokenUsage skips /context-usage poll
+    store
+      .getState()
+      .resetTurnState(pt, [], { initialTokenUsage: makeTokenUsage(100) });
+    expect(usageDeferreds).toHaveLength(0);
+    expect(store.getState().tokenUsage?.estimated).toBe(100);
+
+    // Step 2: handleSend + mid-flight providersRevision bump + stale pre-commit poll
+    store.getState().setInput("Step into the courtyard");
+    const sendPromise1 = store.getState().handleSend();
+    expect(sendDeferreds).toHaveLength(1);
+    expect(sendDeferreds[0].choicesEnabled).toBe(true);
+
+    revisions.providersRevision = 1;
+    store.getState().refreshContextUsage(pt.id);
+    expect(usageDeferreds).toHaveLength(1);
+    const pollA = usageDeferreds[0];
+
+    const ptAfterSend1: Playthrough = {
+      ...pt,
+      turn: pt.turn + 1,
+      messages: [
+        ...pt.messages,
+        makeMessage("pt_rev_u2", "user", "Step into the courtyard", { turn: 2 }),
+        makeMessage("pt_rev_a2", "assistant", "Lanterns sway in the mist.", {
+          turn: 2,
+        }),
+      ],
+    };
+    sendDeferreds[0].def.resolve(
+      makeTurnResponse(ptAfterSend1, "Lanterns sway in the mist.", makeTokenUsage(500)),
+    );
+    await sendPromise1;
+    await flushMicrotasks();
+
+    expect(store.getState().tokenUsage?.estimated).toBe(500);
+    expect(usageDeferreds).toHaveLength(2);
+    const pollB = usageDeferreds[1];
+
+    // Late pollA must be dropped by contextUsageSeq; pollB must win
+    pollA.def.resolve(makeTokenUsage(450));
+    await flushMicrotasks();
+    expect(store.getState().tokenUsage?.estimated).toBe(500);
+
+    pollB.def.resolve(makeTokenUsage(620));
+    await flushMicrotasks();
+    expect(store.getState().tokenUsage?.estimated).toBe(620);
+
+    // Step 3: handleGenerateNextSwipe + mid-flight choicesEnabled & lorebooksRevision change
+    const headAssistantMsg =
+      store.getState().playthrough!.messages[
+        store.getState().playthrough!.messages.length - 1
+      ];
+    const swipePromise = store.getState().handleGenerateNextSwipe(headAssistantMsg);
+    expect(retryDeferreds).toHaveLength(1);
+    expect(retryDeferreds[0].mode).toBe("swipe");
+    expect(retryDeferreds[0].choicesEnabled).toBe(true);
+
+    revisions.choicesEnabled = false;
+    revisions.lorebooksRevision = 1;
+    store.getState().refreshContextUsage(pt.id);
+    expect(usageDeferreds).toHaveLength(3);
+    const pollC = usageDeferreds[2];
+
+    const ptAfterSwipe: Playthrough = {
+      ...ptAfterSend1,
+      messages: [
+        ...ptAfterSend1.messages.slice(0, -1),
+        makeMessage("pt_rev_a2", "assistant", "A bell tolls beyond the wall.", {
+          turn: 2,
+        }),
+      ],
+    };
+    retryDeferreds[0].def.resolve(
+      makeTurnResponse(
+        ptAfterSwipe,
+        "A bell tolls beyond the wall.",
+        makeTokenUsage(580),
+      ),
+    );
+    await swipePromise;
+    await flushMicrotasks();
+
+    expect(store.getState().tokenUsage?.estimated).toBe(580);
+    expect(usageDeferreds).toHaveLength(4);
+    const pollD = usageDeferreds[3];
+    expect(pollD.choicesEnabled).toBe(false);
+
+    // Late pollC must be dropped; pollD must win
+    pollC.def.resolve(makeTokenUsage(490));
+    await flushMicrotasks();
+    expect(store.getState().tokenUsage?.estimated).toBe(580);
+
+    pollD.def.resolve(makeTokenUsage(710));
+    await flushMicrotasks();
+    expect(store.getState().tokenUsage?.estimated).toBe(710);
+
+    // Step 4a: startRetry (replace mode) with NO revision change but concurrent presetId change
+    const headBeforeReplace =
+      store.getState().playthrough!.messages[
+        store.getState().playthrough!.messages.length - 1
+      ];
+    store.getState().setRetryTarget(headBeforeReplace);
+    const replacePromise = store.getState().startRetry();
+    expect(retryDeferreds).toHaveLength(2);
+    expect(retryDeferreds[1].mode).toBe("replace");
+    expect(retryDeferreds[1].choicesEnabled).toBe(false);
+
+    const ptAfterReplace: Playthrough = {
+      ...ptAfterSwipe,
+      presetId: "preset_alt",
+      messages: [
+        ...ptAfterSwipe.messages.slice(0, -1),
+        makeMessage("pt_rev_a2_r", "assistant", "Fog coils over the flagstones.", {
+          turn: 2,
+        }),
+      ],
+    };
+    retryDeferreds[1].def.resolve(
+      makeTurnResponse(
+        ptAfterReplace,
+        "Fog coils over the flagstones.",
+        makeTokenUsage(600),
+      ),
+    );
+    await replacePromise;
+    await flushMicrotasks();
+
+    expect(store.getState().tokenUsage?.estimated).toBe(600);
+    expect(usageDeferreds).toHaveLength(5);
+    usageDeferreds[4].def.resolve(makeTokenUsage(615));
+    await flushMicrotasks();
+    expect(store.getState().tokenUsage?.estimated).toBe(615);
+
+    // Step 4b: Unchanged handleSend (no revision diff, no journal diff) triggers 0 polls
+    const curBeforeNoop = store.getState().playthrough!;
+    store.getState().setInput("Listen closely");
+    const sendPromiseNoop = store.getState().handleSend();
+    expect(sendDeferreds).toHaveLength(2);
+
+    const ptAfterNoop: Playthrough = {
+      ...curBeforeNoop,
+      turn: curBeforeNoop.turn + 1,
+      messages: [
+        ...curBeforeNoop.messages,
+        makeMessage("pt_rev_u3", "user", "Listen closely", { turn: 3 }),
+        makeMessage("pt_rev_a3", "assistant", "Only wind answers.", { turn: 3 }),
+      ],
+    };
+    sendDeferreds[1].def.resolve(
+      makeTurnResponse(ptAfterNoop, "Only wind answers.", makeTokenUsage(640)),
+    );
+    await sendPromiseNoop;
+    await flushMicrotasks();
+
+    expect(usageDeferreds).toHaveLength(5);
+    expect(store.getState().tokenUsage?.estimated).toBe(640);
+
+    // Step 4c: choicesEnabled bounce (false -> true -> false) triggers 0 polls
+    expect(revisions.choicesEnabled).toBe(false);
+    const curBeforeBounce = store.getState().playthrough!;
+    store.getState().setInput("Check the gate");
+    const sendPromiseBounce = store.getState().handleSend();
+    expect(sendDeferreds).toHaveLength(3);
+
+    revisions.choicesEnabled = true;
+    revisions.choicesEnabled = false;
+
+    const ptAfterBounce: Playthrough = {
+      ...curBeforeBounce,
+      turn: curBeforeBounce.turn + 1,
+      messages: [
+        ...curBeforeBounce.messages,
+        makeMessage("pt_rev_u4", "user", "Check the gate", { turn: 4 }),
+        makeMessage("pt_rev_a4", "assistant", "The iron latch holds fast.", {
+          turn: 4,
+        }),
+      ],
+    };
+    sendDeferreds[2].def.resolve(
+      makeTurnResponse(
+        ptAfterBounce,
+        "The iron latch holds fast.",
+        makeTokenUsage(660),
+      ),
+    );
+    await sendPromiseBounce;
+    await flushMicrotasks();
+
+    expect(usageDeferreds).toHaveLength(5);
+    expect(store.getState().tokenUsage?.estimated).toBe(660);
+
+    // Step 4d: Aborted handleSend does not wedge contextUsageSeq
+    store.getState().setInput("Force the latch");
+    const abortSendPromise = store.getState().handleSend();
+    expect(sendDeferreds).toHaveLength(4);
+    store.getState().handleCancel();
+    expect(sendDeferreds[3].signal?.aborted).toBe(true);
+    sendDeferreds[3].def.reject(new DOMException("Aborted", "AbortError"));
+    await abortSendPromise;
+    await flushMicrotasks();
+
+    expect(store.getState().loading).toBe(false);
+    expect(store.getState().cancelledNotice).toBeTruthy();
+    expect(usageDeferreds).toHaveLength(5);
+    expect(store.getState().tokenUsage?.estimated).toBe(660);
+
+    store.getState().refreshContextUsage(pt.id);
+    expect(usageDeferreds).toHaveLength(6);
+    usageDeferreds[5].def.resolve(makeTokenUsage(777));
+    await flushMicrotasks();
+    expect(store.getState().tokenUsage?.estimated).toBe(777);
+  });
+
+  it("playthroughStore_20TurnSeededRevisionStormAndReversedPolls_RemainsDeterministic", async () => {
+    const runStorm = async (seed: number) => {
+      const rng = mulberry32(seed);
+      const { store, revisions, sendDeferreds, retryDeferreds, usageDeferreds } =
+        createRevisionControlledStore({
+          choicesEnabled: true,
+          providersRevision: 0,
+          presetsRevision: 0,
+          settingsSavedRevision: 0,
+          lorebooksRevision: 0,
+        });
+
+      const pt = makePlaythrough("pt_storm");
+      let expectedFinalTokenUsage = makeTokenUsage(250);
+      store
+        .getState()
+        .resetTurnState(pt, [], { initialTokenUsage: expectedFinalTokenUsage });
+      expect(usageDeferreds).toHaveLength(0);
+
+      const pollPayloads: TokenUsage[] = [];
+      const queuePollPayload = (index: number) => {
+        const payload = makeTokenUsage(5000 + index * 11);
+        pollPayloads.push(payload);
+        return payload;
+      };
+
+      const mutatedFields = new Set<keyof PromptRevisionsSnapshot>();
+      let manualPollCount = 0;
+      let expectedPostCommitPolls = 0;
+      let actualPostCommitPolls = 0;
+      let noChangeTurns = 0;
+      let bounceTurns = 0;
+
+      for (let turn = 0; turn < 20; turn += 1) {
+        // Occasionally fire a pre-turn poll left unresolved across multiple turns
+        if (turn === 0 || rng() < 0.45) {
+          store.getState().refreshContextUsage(pt.id);
+          manualPollCount += 1;
+          expectedFinalTokenUsage = queuePollPayload(pollPayloads.length);
+        }
+
+        const startRev: PromptRevisionsSnapshot = { ...revisions };
+        const curPt = store.getState().playthrough!;
+        const isSend = turn % 2 === 0;
+        let turnPromise: Promise<void>;
+
+        if (isSend) {
+          store.getState().setInput(`storm_action_${turn}`);
+          turnPromise = store.getState().handleSend();
+        } else {
+          const headMsg = curPt.messages[curPt.messages.length - 1];
+          turnPromise = store.getState().handleGenerateNextSwipe(headMsg);
+        }
+
+        // First 8 turns guarantee coverage of all 5 revision fields, no-change, bounce, and multi-field
+        const kind = turn < 8 ? turn : Math.floor(rng() * 8);
+        switch (kind) {
+          case 0:
+            revisions.choicesEnabled = !revisions.choicesEnabled;
+            mutatedFields.add("choicesEnabled");
+            break;
+          case 1:
+            revisions.providersRevision += 1;
+            mutatedFields.add("providersRevision");
+            break;
+          case 2:
+            revisions.presetsRevision += 1;
+            mutatedFields.add("presetsRevision");
+            break;
+          case 3:
+            revisions.settingsSavedRevision += 1;
+            mutatedFields.add("settingsSavedRevision");
+            break;
+          case 4:
+            revisions.lorebooksRevision += 1;
+            mutatedFields.add("lorebooksRevision");
+            break;
+          case 5:
+            noChangeTurns += 1;
+            break;
+          case 6:
+            revisions.choicesEnabled = !revisions.choicesEnabled;
+            revisions.choicesEnabled = !revisions.choicesEnabled;
+            revisions.providersRevision += 1;
+            revisions.providersRevision -= 1;
+            bounceTurns += 1;
+            break;
+          default:
+            revisions.choicesEnabled = !revisions.choicesEnabled;
+            revisions.lorebooksRevision += 1;
+            revisions.providersRevision += 1;
+            mutatedFields.add("choicesEnabled");
+            mutatedFields.add("lorebooksRevision");
+            mutatedFields.add("providersRevision");
+            break;
+        }
+
+        // Occasionally leave a mid-flight poll pending across turns
+        if (rng() < 0.4) {
+          store.getState().refreshContextUsage(pt.id);
+          manualPollCount += 1;
+          expectedFinalTokenUsage = queuePollPayload(pollPayloads.length);
+        }
+
+        const revChanged = didRevisionsDiffer(startRev, revisions);
+        const turnUsage = makeTokenUsage(1000 + turn * 17);
+        const usageCountBeforeCommit = usageDeferreds.length;
+
+        const nextState: Playthrough = isSend
+          ? {
+              ...curPt,
+              turn: curPt.turn + 1,
+              messages: [
+                ...curPt.messages,
+                makeMessage(`storm_u_${turn}`, "user", `storm_action_${turn}`, {
+                  turn: curPt.turn + 1,
+                }),
+                makeMessage(
+                  `storm_a_${turn}`,
+                  "assistant",
+                  `storm_reply_${turn}`,
+                  { turn: curPt.turn + 1 },
+                ),
+              ],
+            }
+          : {
+              ...curPt,
+              messages: [
+                ...curPt.messages.slice(0, -1),
+                makeMessage(
+                  curPt.messages[curPt.messages.length - 1].id,
+                  "assistant",
+                  `${curPt.messages[curPt.messages.length - 1].content} [swipe_${turn}]`,
+                  { turn: curPt.messages[curPt.messages.length - 1].turn },
+                ),
+              ],
+            };
+
+        if (isSend) {
+          sendDeferreds[sendDeferreds.length - 1].def.resolve(
+            makeTurnResponse(nextState, `storm_reply_${turn}`, turnUsage),
+          );
+        } else {
+          retryDeferreds[retryDeferreds.length - 1].def.resolve(
+            makeTurnResponse(nextState, `storm_swipe_${turn}`, turnUsage),
+          );
+        }
+
+        await turnPromise;
+        await flushMicrotasks();
+
+        // Commit bumps contextUsageSeq, invalidating every earlier pending poll
+        expectedFinalTokenUsage = turnUsage;
+
+        const spawnedAfterCommit = usageDeferreds.length - usageCountBeforeCommit;
+        expect(spawnedAfterCommit).toBe(revChanged ? 1 : 0);
+        if (revChanged) {
+          expectedPostCommitPolls += 1;
+          actualPostCommitPolls += spawnedAfterCommit;
+          expectedFinalTokenUsage = queuePollPayload(pollPayloads.length);
+        }
+      }
+
+      expect(pollPayloads).toHaveLength(usageDeferreds.length);
+      expect(actualPostCommitPolls).toBe(expectedPostCommitPolls);
+      expect(usageDeferreds.length - manualPollCount).toBe(
+        expectedPostCommitPolls,
+      );
+
+      // Resolve all accumulated /context-usage polls strictly newest-seq first, oldest-seq last
+      for (let i = usageDeferreds.length - 1; i >= 0; i -= 1) {
+        usageDeferreds[i].def.resolve(pollPayloads[i]);
+        await flushMicrotasks(2);
+      }
+      await flushMicrotasks();
+
+      return {
+        tokenUsage: store.getState().tokenUsage,
+        expectedFinalTokenUsage,
+        contextUsageChoicesArgs: usageDeferreds.map((entry) => entry.choicesEnabled),
+        messages: store.getState().playthrough!.messages,
+        mutatedFields,
+        noChangeTurns,
+        bounceTurns,
+        manualPollCount,
+        expectedPostCommitPolls,
+        actualPostCommitPolls,
+      };
+    };
+
+    // Act
+    const run1 = await runStorm(0x2026cafe);
+    const run2 = await runStorm(0x2026cafe);
+
+    // Assert: coverage, exact post-commit poll count, latest-seq winner, determinism
+    expect(run1.mutatedFields.size).toBe(5);
+    expect(run1.noChangeTurns).toBeGreaterThanOrEqual(1);
+    expect(run1.bounceTurns).toBeGreaterThanOrEqual(1);
+    expect(run1.manualPollCount).toBeGreaterThanOrEqual(1);
+    expect(run1.actualPostCommitPolls).toBe(run1.expectedPostCommitPolls);
+    expect(run1.tokenUsage).toEqual(run1.expectedFinalTokenUsage);
+    expect(JSON.stringify(run2.tokenUsage)).toBe(JSON.stringify(run1.tokenUsage));
+    expect(JSON.stringify(run2.contextUsageChoicesArgs)).toBe(
+      JSON.stringify(run1.contextUsageChoicesArgs),
+    );
+    expect(JSON.stringify(run2.messages)).toBe(JSON.stringify(run1.messages));
+  });
+});

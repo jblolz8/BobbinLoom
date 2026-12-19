@@ -144,6 +144,8 @@ export type ChatPanelProps = {
   onImpersonate?: () => void;
   onCancelImpersonate?: () => void;
   onInsertManualMessage?: (role: "user" | "assistant") => void;
+  /** Jump InfoPanel straight to Journal -> Current Chapter (from ContextMeter or Memory Horizon). */
+  onJumpToCurrentChapter?: () => void;
 };
 
 const STREAM_FOLLOW_THRESHOLD_PX = 160;
@@ -760,35 +762,71 @@ export function ChatPanel(props: ChatPanelProps) {
             <p className="empty-chat">No messages yet.</p>
           ) : null}
 
-          {showRealMessages.map((msg, index) => {
-            const messageIndex = messageIndexMap.get(msg.id) ?? index;
-            const previousChapter = msg.chapterOpening
-              ? findPreviousChapterForOpening(
-                  playthrough.chapters ?? [],
-                  viewingChapterId,
-                )
-              : undefined;
-            const isResummarizing = previousChapter
-              ? resummarizingChapterId === previousChapter.id
-              : false;
-            const isHead = headAssistantId === msg.id;
-            return (
-              <Fragment key={msg.id}>
-                {msg.id === firstDoomedId && doomedIds ? (
-                  <div className="messages-doomed-note">
-                    <Icon name="Trash2" size={11} />
-                    <span>
-                      {doomedIds.size} message{doomedIds.size === 1 ? "" : "s"}{" "}
-                      after this will be discarded when the new response lands
-                    </span>
-                  </div>
-                ) : null}
-                <ChatMessageCard
-                  message={msg}
-                  messageIndex={messageIndex}
-                  isRetrying={retryingTargetId === msg.id}
-                  isDoomed={Boolean(doomedIds?.has(msg.id))}
-                  isViewingArchive={isViewingArchive}
+          {(() => {
+            const rawDropped = tokenUsage?.droppedHistoryMessages ?? 0;
+            const horizonIndex =
+              !isViewingArchive && rawDropped > 0
+                ? Math.min(Math.max(0, Math.floor(rawDropped)), showRealMessages.length)
+                : 0;
+            const showHorizon =
+              horizonIndex > 0 && horizonIndex < showRealMessages.length;
+
+            return showRealMessages.map((msg, index) => {
+              const messageIndex = messageIndexMap.get(msg.id) ?? index;
+              const previousChapter = msg.chapterOpening
+                ? findPreviousChapterForOpening(
+                    playthrough.chapters ?? [],
+                    viewingChapterId,
+                  )
+                : undefined;
+              const isResummarizing = previousChapter
+                ? resummarizingChapterId === previousChapter.id
+                : false;
+              const isHead = headAssistantId === msg.id;
+              const isOutsideContext = showHorizon && index < horizonIndex;
+              return (
+                <Fragment key={msg.id}>
+                  {showHorizon && index === horizonIndex ? (
+                    <div
+                      className="messages-horizon-divider"
+                      data-testid="memory-horizon-divider"
+                    >
+                      <span className="messages-horizon-line" aria-hidden="true" />
+                      {props.onJumpToCurrentChapter ? (
+                        <button
+                          type="button"
+                          className="messages-horizon-pill"
+                          onClick={props.onJumpToCurrentChapter}
+                          title="Estimated cutoff for the next turn — open Journal → Current Chapter to summarize"
+                        >
+                          Above: outside next prompt (est.) · {horizonIndex}{" "}
+                          {horizonIndex === 1 ? "msg" : "msgs"}
+                        </button>
+                      ) : (
+                        <span className="messages-horizon-pill">
+                          Above: outside next prompt (est.) · {horizonIndex}{" "}
+                          {horizonIndex === 1 ? "msg" : "msgs"}
+                        </span>
+                      )}
+                      <span className="messages-horizon-line" aria-hidden="true" />
+                    </div>
+                  ) : null}
+                  {msg.id === firstDoomedId && doomedIds ? (
+                    <div className="messages-doomed-note">
+                      <Icon name="Trash2" size={11} />
+                      <span>
+                        {doomedIds.size} message{doomedIds.size === 1 ? "" : "s"}{" "}
+                        after this will be discarded when the new response lands
+                      </span>
+                    </div>
+                  ) : null}
+                  <ChatMessageCard
+                    message={msg}
+                    messageIndex={messageIndex}
+                    isRetrying={retryingTargetId === msg.id}
+                    isDoomed={Boolean(doomedIds?.has(msg.id))}
+                    isOutsideContext={isOutsideContext}
+                    isViewingArchive={isViewingArchive}
                   previousChapterId={previousChapter?.id}
                   isResummarizing={isResummarizing}
                   showMessageNumbers={showMessageNumbers}
@@ -851,7 +889,8 @@ export function ChatPanel(props: ChatPanelProps) {
                 />
               </Fragment>
             );
-          })}
+          });
+          })()}
 
           {sendingMessage ? (
             <>
@@ -980,7 +1019,12 @@ export function ChatPanel(props: ChatPanelProps) {
         showComposer={!isViewingArchive}
       />
 
-      {showContextUsage ? <ContextMeter tokenUsage={tokenUsage} /> : null}
+      {showContextUsage ? (
+        <ContextMeter
+          tokenUsage={tokenUsage}
+          onJumpToCurrentChapter={props.onJumpToCurrentChapter}
+        />
+      ) : null}
 
       {showDebug ? (
         <ChatDebugAccordion

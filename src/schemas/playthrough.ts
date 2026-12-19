@@ -355,6 +355,10 @@ export const PlaythroughSchema = z.object({
   // next turn's budget. Deliberately NOT snapshotted (see TurnSnapshotSchema):
   // it measures the tokenizer, not world state, so a retry must not rewind it.
   tokenCalibration: z.number().optional(),
+  /** Provider + model key (`${providerId}::${model}`) that produced `tokenCalibration`.
+   *  Deliberately outside `TurnSnapshotSchema` so retries never rewind it; ignored on
+   *  mismatch so provider/model switches never leak a stale tokenizer ratio. */
+  tokenCalibrationKey: z.string().optional(),
   /** Lightweight deterministic head-turn swipe candidates anchored to the latest
    *  assistant message (ADR-0002). Optional with no `.default()` so pre-Phase-9
    *  playthroughs and typed literals parse untouched. */

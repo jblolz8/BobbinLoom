@@ -22,7 +22,9 @@ chapter**; the transcript opens at the chapter's first message, not at wherever 
 story was scrolled. On a phone the chat panel comes forward, and the Journal is one tap away
 with its chapter still open.
 
-**Close Chapter** lives in the play view's Journal tab, and asks three things:
+**Current Chapter & Close Chapter** live in the play view's Journal tab (marked with a subtle amber dot on the Journal tab whenever messages are approaching or outside the prompt window). The **Current Chapter** accordion shows a **Chapter Window Coverage** strip (`X of Y messages in active prompt` plus calibrated dropped tokens) and a **cause-aware verdict** so you know whether closing will actually reclaim active chat runway (computing reclaimable headroom strictly from kept `chatHistory` tokens, with an explicit check when remaining prompt runway is exhausted), whether fewer than 6 messages are present, or whether a large **Output Reserve** (`maxTokens`) / heavy Fixed Prompt (lorebooks, cast, rules) is the real bottleneck. If the raw chapter transcript itself approaches the chapter summarizer's window, a quiet pre-flight warning appears.
+
+**Close Chapter** asks three things:
 
 - **How the next chapter opens** — `Continuation` (resumes where things left off), `Short time jump`
   (moments later, close by), `Long time jump` (days, weeks or months have passed), or `Custom`,
@@ -34,8 +36,9 @@ with its chapter still open.
   read it back, edit it like any other, and a **Retry** on the opening re-opens the chapter with it
   still in play.
 - **Text Provider** — one connection for both of the two model calls a close makes (the summary and
-  the opening turn). Remembered like the mode; the default is **Active connection**, which follows
-  whichever text connection is active.
+  the opening turn). Resolution follows `explicit choice > taskProviders.chapter > playthrough.textProviderId > active`. When left on the default option — **Story / Active connection** when the playthrough pins a custom Story Model, or **Active connection** otherwise — it follows your story's pinned model before falling back to the global active connection. As you switch connections in the dialog, the **Transcript sent to summarizer** pre-flight line updates live (applying story calibration only when the selected summarizer matches the story connection and model), and whenever closing will fold the oldest chapter into **Earlier Story** (`uncompacted chapters + 1 >= 4`), an **Earlier Story compaction** pre-flight notice appears.
+
+After closing, the returned Context Meter usage always meters against your **story-turn** connection (honoring your current `Show Choices` setting), and a chapter-override connection never overwrites your story-turn calibration ratio.
 
 Closing produces:
 
@@ -98,7 +101,7 @@ Images generated in the discarded turns are removed with them (they become unref
 
 ### Story So Far
 
-Chapters are injected into the prompt as a `STORY SO FAR` block. To keep that block bounded no
+Chapters are injected into the prompt as a `STORY SO FAR` block (`buildStorySoFarSection` always sorts chapters chronologically via `compareChaptersChronologically` so order stays deterministic). To keep that block bounded no
 matter how long the story runs, chapters roll up:
 
 - the **three most recent** uncompacted chapters stay in the prompt verbatim
@@ -119,21 +122,25 @@ regenerates behind your back.
 
 ## Live Journal Context & Author's Note
 
-Beyond chapters and memory events, the Journal tab exposes three live story-context controls that
+Beyond chapters and memory events, the Journal tab exposes four live story-context controls that
 update mid-story and immediately refresh the Context Meter:
 
 - **Setting & Scenario** — always visible (even if blank at creation) and editable mid-story. Under
   Default presets that do not place an explicit `scenario` Engine Marker or `{{scenario}}` macro,
   non-empty scenario text is automatically included inside `World & Runtime State` (`SCENARIO`),
   deduplicated whenever a preset or Author's Note already emits `{{scenario}}`.
+- **Story Model & Preset** — optional per-playthrough pins for a specific Text Provider connection
+  (`textProviderId`) and named **Prompt Preset** (`presetId`), defaulting to **Follow Global**
+  (active text connection and Working Prompt Config). Switching `textProviderId` resets stored
+  `tokenCalibration` so the new tokenizer self-calibrates cleanly.
 - **Author's Note** — an optional per-playthrough steering note (`content`, `depth`, `enabled`,
   `role`) spliced into `Chat History` via `@Depth` (`order: 1000`, supporting render-time macros
   such as `{{user}}`, `{{char}}`, `{{scenario}}`, and `{{getvar::...}}`).
 - **Lorebooks** — an inline checklist to attach or detach lorebooks mid-story, pruning orphaned
   entry timing states on save.
 
-All three live context fields are **preserved across Retry, Truncate, and Revert** so player-authored
-notes and lorebook attachments are never silently wiped by a snapshot rollback.
+All four live context controls are **preserved across Retry, Truncate, and Revert** so player-authored
+notes, model/preset pins, and lorebook attachments are never silently wiped by a snapshot rollback.
 
 ## Memory events
 

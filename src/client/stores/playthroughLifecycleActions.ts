@@ -294,7 +294,7 @@ export function createPlaythroughLifecycleActions(
       input: nextInput,
       oocDirective: "",
     });
-    const hasInitialTokenUsage = options?.initialTokenUsage !== undefined;
+    const hasInitialTokenUsage = options?.initialTokenUsage != null;
     clearTransientViewState({
       clearTokenUsage: oldId !== nextId && !hasInitialTokenUsage,
     });

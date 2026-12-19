@@ -460,7 +460,7 @@ export default function App() {
         sessionId,
       );
       activateLoadedPlaythrough(response.state, response.choices ?? [], {
-        initialTokenUsage: response.tokenUsage ?? null,
+        initialTokenUsage: response.tokenUsage ?? undefined,
         initialRawInput: response.rawInput ?? null,
         initialRawOutput: response.rawOutput ?? null,
       });

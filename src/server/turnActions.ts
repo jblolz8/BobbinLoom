@@ -34,11 +34,16 @@ import type {
   ScenarioSeed,
   StatePatch,
   SwipeCandidate,
+  TextJsonMode,
+  TokenBreakdown,
+  TokenUsage,
   TurnSnapshot,
 } from "../schemas";
+export type { TokenBreakdown, TokenUsage };
 import type {
   EmbeddingProvider,
   MeasuredUsage,
+  PromptBudgetMeta,
   PromptUsage,
   PromptUsageBreakdown,
   TurnProvider,
@@ -58,28 +63,11 @@ import {
 } from "../engine/characterFormat";
 import { seedMemorySummary } from "../engine/characterSections";
 import { sweepOrphansInDataDir } from "./imageStore";
-import { assembleTurnPrompt, clampCalibration } from "./provider/promptBuilder";
-
-export type TokenBreakdown = PromptUsageBreakdown;
-
-export type TokenUsage = {
-  estimated: number;
-  contextWindow: number;
-  breakdown: TokenBreakdown;
-  /** Provider-reported token counts for the prompt just sent, when the
-   *  provider returns a usage block. Absent before the first turn and on
-   *  providers that report none (the estimate is then the only number). */
-  measured?: MeasuredUsage;
-  /** How many cast members are present vs absent in the current scene
-   *  when this usage was measured — makes presence gating observable. */
-  castPresence?: { present: number; absent: number };
-  /** Characters of visible current-chapter history excluded by the token budget. */
-  droppedHistoryChars?: number;
-  /** Count of visible current-chapter messages excluded by the token budget. */
-  droppedHistoryMessages?: number;
-  /** Compact lorebook entries activated during prompt assembly (omitted when empty). */
-  activatedLorebookEntries?: ActivatedLorebookEntryInfo[];
-};
+import {
+  assembleTurnPrompt,
+  clampCalibration,
+  resolveEffectiveCalibration,
+} from "./provider/promptBuilder";
 
 /** Single server builder for `TokenUsage`, used by `executeTurn`, `GET /context-usage`,
  *  and `POST /close-chapter` so overflow counts and cast presence stay uniform. */
@@ -88,6 +76,7 @@ export function buildTokenUsage(
   contextWindow: number,
   playthrough: Pick<Playthrough, "characters" | "activeCharacters">,
   measuredUsage?: MeasuredUsage,
+  budgetMeta?: PromptBudgetMeta,
 ): TokenUsage {
   const present = playthrough.characters.filter((c) =>
     playthrough.activeCharacters.includes(c.id),
@@ -109,6 +98,15 @@ export function buildTokenUsage(
     ...(promptUsage.activatedLorebookEntries &&
     promptUsage.activatedLorebookEntries.length > 0
       ? { activatedLorebookEntries: promptUsage.activatedLorebookEntries }
+      : {}),
+    ...(budgetMeta !== undefined
+      ? {
+          reserveOutputTokens: budgetMeta.reserveOutputTokens,
+          calibration: budgetMeta.calibration,
+          ...(budgetMeta.droppedHistoryTokens > 0
+            ? { droppedHistoryTokens: budgetMeta.droppedHistoryTokens }
+            : {}),
+        }
       : {}),
   };
 }
@@ -138,6 +136,9 @@ export type RetryMode = "swipe" | "replace";
 export type RetryAssistantTurnOptions = {
   mode?: RetryMode;
   onStreamEvent?: (event: TurnStreamEvent) => void;
+  reserveOutputTokens?: number;
+  jsonMode?: TextJsonMode;
+  calibrationKey?: string;
   /** Optional preloaded playthrough + validated target (used by `/retry/stream`
    *  after pre-hijack validation to avoid a redundant synchronous disk read). */
   preloaded?: {
@@ -196,6 +197,13 @@ export type TurnOptions = {
   /** Transient one-shot `[OOC]` director note injected for this turn's prompt
    *  only — NEVER persisted into messages, snapshots, or story export. */
   oocDirective?: string;
+  /** Active connection's `maxTokens` reserve & `jsonMode` for fallback assembly parity. */
+  reserveOutputTokens?: number;
+  jsonMode?: TextJsonMode;
+  /** Provider + model identity key (`${providerId}::${model}`) for `tokenCalibrationKey`. */
+  calibrationKey?: string;
+  /** Skip updating `tokenCalibration` (e.g. chapter-override opening turn using a non-story provider). */
+  skipCalibrationUpdate?: boolean;
 };
 
 function memoryEventsEqual(a: MemoryEvent, b: MemoryEvent): boolean {
@@ -398,6 +406,8 @@ export function mergeConcurrentPlaythroughEdits(
     } else {
       delete nextState.textProviderId;
     }
+    delete nextState.tokenCalibration;
+    delete nextState.tokenCalibrationKey;
   }
 
   if ((onDisk.presetId ?? null) !== (baseline.presetId ?? null)) {
@@ -911,6 +921,8 @@ export async function executeTurn(
   const {
     turn: assistantTurn,
     promptUsage,
+    budgetMeta: providerBudgetMeta,
+    calibrationKey: providerCalibrationKey,
     measuredUsage,
     model,
     rawInput,
@@ -1129,18 +1141,25 @@ export async function executeTurn(
         queryEmbedding,
         {
           contextWindow,
-          reserveOutputTokens: 1200,
-          calibration: playthrough.tokenCalibration,
+          reserveOutputTokens: options?.reserveOutputTokens ?? 1200,
+          calibration: resolveEffectiveCalibration(
+            playthrough,
+            options?.calibrationKey,
+          ),
         },
         promptConfig ?? { modules: { turn: [] } },
         {
           getLorebook: lookupLorebook,
+          ...(options?.jsonMode !== undefined
+            ? { jsonMode: options.jsonMode }
+            : {}),
           globalRegexScripts: options?.globalRegexScripts,
           activeEmbeddingModel: embeddingProvider?.model ?? null,
           ...(trimmedOocDirective ? { oocDirective: trimmedOocDirective } : {}),
         },
       )
     : null;
+  const resolvedBudgetMeta = providerBudgetMeta ?? fallbackAssembled?.budgetMeta;
   const resolvedPromptUsage = promptUsage
     ? fallbackAssembled
       ? {
@@ -1300,15 +1319,30 @@ export async function executeTurn(
     contextWindow,
     next,
     measuredUsage,
+    resolvedBudgetMeta,
   );
 
   // Self-calibrate: remember this turn's measured/estimated ratio so the NEXT
-  // turn's budget maths self-corrects. Only a real measurement updates it —
-  // a MockProvider turn leaves any existing ratio untouched.
-  if (measuredUsage && promptUsage && promptUsage.estimated > 0) {
+  // turn's budget maths self-corrects. Only a real positive measurement on the
+  // story-turn provider updates it — MockProvider turns and chapter-override
+  // openings leave any existing ratio untouched.
+  if (
+    !options?.skipCalibrationUpdate &&
+    measuredUsage &&
+    measuredUsage.promptTokens > 0 &&
+    promptUsage &&
+    promptUsage.estimated > 0
+  ) {
     next.tokenCalibration = clampCalibration(
       measuredUsage.promptTokens / promptUsage.estimated,
     );
+    const effectiveCalibrationKey =
+      providerCalibrationKey ?? options?.calibrationKey;
+    if (effectiveCalibrationKey) {
+      next.tokenCalibrationKey = effectiveCalibrationKey;
+    } else {
+      delete next.tokenCalibrationKey;
+    }
   }
 
   return {
@@ -1451,6 +1485,13 @@ export async function retryAssistantTurn(
     captureSwipeCandidate: effectiveMode === "swipe",
     ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
     ...(options?.onStreamEvent ? { onStreamEvent: options.onStreamEvent } : {}),
+    ...(options?.reserveOutputTokens !== undefined
+      ? { reserveOutputTokens: options.reserveOutputTokens }
+      : {}),
+    ...(options?.jsonMode !== undefined ? { jsonMode: options.jsonMode } : {}),
+    ...(options?.calibrationKey !== undefined
+      ? { calibrationKey: options.calibrationKey }
+      : {}),
   };
 
   // The SAME delete-and-rewind `truncateChat` and `revertAction` use, on an in-memory copy so

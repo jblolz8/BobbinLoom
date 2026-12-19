@@ -1,7 +1,8 @@
 import type { CSSProperties } from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Playthrough } from "../../../../../schemas";
 import type { TokenUsage } from "../../../../api";
+import { deriveMeterTotals } from "../../../../utils/meterTotals";
 import { Badge, Tabs, type TabItem } from "../../../base";
 import { PlayerTab } from "./PlayerTab";
 import { CharsTab } from "./CharsTab";
@@ -12,6 +13,8 @@ type TabId = "player" | "chars" | "journal";
 export type InfoPanelProps = {
   playthrough: Playthrough;
   tokenUsage?: TokenUsage | null;
+  /** Monotonic nonce bumped by ContextMeter / Memory Horizon to jump straight to Journal -> Current Chapter. */
+  journalFocusNonce?: number;
   onPlaythroughChange: (
     updated: Playthrough | ((prev: Playthrough) => Playthrough),
     options?: { skipContextRefresh?: boolean },
@@ -40,10 +43,21 @@ export type InfoPanelProps = {
 };
 
 export function InfoPanel(props: InfoPanelProps) {
-  const { playthrough, className, style } = props;
+  const { playthrough, className, style, journalFocusNonce } = props;
   const [activeTab, setActiveTab] = useState<TabId>("player");
 
+  useEffect(() => {
+    if (journalFocusNonce && journalFocusNonce > 0) {
+      setActiveTab("journal");
+    }
+  }, [journalFocusNonce]);
+
   const activeCharsCount = (playthrough.activeCharacters ?? []).length;
+  const journalHasWarning = useMemo(() => {
+    if (!props.tokenUsage) return false;
+    const totals = deriveMeterTotals(props.tokenUsage);
+    return totals.droppedMessages > 0 || totals.preDropWarning;
+  }, [props.tokenUsage]);
 
   const infoTabs = useMemo<TabItem<TabId>[]>(
     () => [
@@ -63,9 +77,21 @@ export function InfoPanel(props: InfoPanelProps) {
             </Badge>
           ) : undefined,
       },
-      { id: "journal", label: "Journal", icon: "BookOpen" },
+      {
+        id: "journal",
+        label: "Journal",
+        icon: "BookOpen",
+        badge: journalHasWarning ? (
+          <span
+            data-testid="journal-tab-warning-dot"
+            className="inline-block w-2 h-2 rounded-full bg-warning shrink-0"
+            title="Messages are approaching or outside the prompt window"
+            aria-label="Chapter window warning"
+          />
+        ) : undefined,
+      },
     ],
-    [activeCharsCount, activeTab],
+    [activeCharsCount, activeTab, journalHasWarning],
   );
 
   return (
@@ -109,6 +135,7 @@ export function InfoPanel(props: InfoPanelProps) {
             key={playthrough.id}
             playthrough={playthrough}
             tokenUsage={props.tokenUsage}
+            journalFocusNonce={journalFocusNonce}
             actionLoading={props.actionLoading}
             onPlaythroughChange={props.onPlaythroughChange}
             onViewChapter={props.onViewChapter}

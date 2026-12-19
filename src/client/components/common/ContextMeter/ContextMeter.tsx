@@ -1,14 +1,13 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
+import { memo } from "react";
+import { TooltipProvider } from "@radix-ui/react-tooltip";
 import type { TokenUsage } from "../../../api";
 import { cn } from "../../../utils/cn";
-import { deriveMeterTotals } from "../../../utils/meterTotals";
+import {
+  deriveMeterTotals,
+  formatPct,
+  formatTokens,
+} from "../../../utils/meterTotals";
+import { Tooltip } from "../../base";
 
 const SEGMENTS: Array<{
   key: keyof TokenUsage["breakdown"];
@@ -26,154 +25,21 @@ const SEGMENTS: Array<{
   { key: "userInput", label: "User Input", color: "#06b6d4" },
 ];
 
-function formatTokens(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
+const RESERVE_HATCH_STYLE = {
+  backgroundImage:
+    "repeating-linear-gradient(-45deg, rgba(148, 163, 184, 0.34), rgba(148, 163, 184, 0.34) 4px, rgba(148, 163, 184, 0.12) 4px, rgba(148, 163, 184, 0.12) 8px)",
+};
 
-function formatPct(n: number): string {
-  if (n <= 0) return "0%";
-  if (n < 0.1) return "<0.1%";
-  return `${n.toFixed(1)}%`;
-}
-
-interface ActiveSegment {
-  key: string;
-  label: string;
-  value: number;
-  segPct: string;
-  centerX: number;
-  topY: number;
-}
-
-export function ContextMeter({
-  tokenUsage,
-}: {
+export interface ContextMeterProps {
   tokenUsage: TokenUsage | null;
-}) {
-  const meterRef = useRef<HTMLDivElement>(null);
-  const tooltipRef = useRef<HTMLDivElement>(null);
-  const [activeSegment, setActiveSegment] = useState<ActiveSegment | null>(
-    null,
-  );
-  const [isPinned, setIsPinned] = useState(false);
-  const [clampedPos, setClampedPos] = useState<{
-    left: number;
-    arrowOffset: number;
-  } | null>(null);
+  /** Routes the user to Journal -> Current Chapter when clicking the overflow/pre-drop warning pill. */
+  onJumpToCurrentChapter?: () => void;
+}
 
-  // Synchronously clamp tooltip position to prevent viewport bleeding (especially on far-left)
-  useLayoutEffect(() => {
-    if (!activeSegment) {
-      setClampedPos(null);
-      return;
-    }
-
-    const width = tooltipRef.current?.getBoundingClientRect().width || 170;
-    const halfWidth = width / 2;
-    const padding = 12; // Minimum distance from screen edges
-
-    const minCenterX = padding + halfWidth;
-    const maxCenterX = window.innerWidth - padding - halfWidth;
-    const clampedCenterX = Math.max(
-      minCenterX,
-      Math.min(activeSegment.centerX, maxCenterX),
-    );
-
-    // Calculate how much the arrow needs to shift from the tooltip center to align with the segment center
-    const rawArrowOffset = activeSegment.centerX - clampedCenterX;
-    const maxArrowOffset = halfWidth - 10;
-    const arrowOffset = Math.max(
-      -maxArrowOffset,
-      Math.min(rawArrowOffset, maxArrowOffset),
-    );
-
-    setClampedPos({
-      left: clampedCenterX,
-      arrowOffset,
-    });
-  }, [activeSegment]);
-
-  // Reset pinned/hovered tooltip state if tokenUsage disappears so document listeners don't leak
-  useEffect(() => {
-    if (!tokenUsage) {
-      setIsPinned(false);
-      setActiveSegment(null);
-    }
-  }, [tokenUsage]);
-
-  // Handle outside pointerdown/tap to dismiss when pinned
-  useEffect(() => {
-    if (!isPinned || !tokenUsage) return;
-
-    function handlePointerDownOutside(e: PointerEvent | MouseEvent) {
-      if (
-        meterRef.current &&
-        !meterRef.current.contains(e.target as Node) &&
-        tooltipRef.current &&
-        !tooltipRef.current.contains(e.target as Node)
-      ) {
-        setIsPinned(false);
-        setActiveSegment(null);
-      }
-    }
-
-    document.addEventListener("pointerdown", handlePointerDownOutside);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDownOutside);
-    };
-  }, [isPinned]);
-
-  const handleSegmentHover = useCallback(
-    (
-      e: React.MouseEvent<HTMLDivElement>,
-      key: string,
-      label: string,
-      value: number,
-      segPct: string,
-    ) => {
-      // Only scrub on hover if not actively pinned, and skip redundant per-pixel layout reads
-      if (isPinned || activeSegment?.key === key) return;
-      const rect = e.currentTarget.getBoundingClientRect();
-      const centerX = rect.left + rect.width / 2;
-      const topY = rect.top - 7;
-      setActiveSegment({ key, label, value, segPct, centerX, topY });
-    },
-    [isPinned, activeSegment?.key],
-  );
-
-  const handleSegmentClick = useCallback(
-    (
-      e: React.MouseEvent<HTMLDivElement>,
-      key: string,
-      label: string,
-      value: number,
-      segPct: string,
-    ) => {
-      e.stopPropagation();
-      const rect = e.currentTarget.getBoundingClientRect();
-      const centerX = rect.left + rect.width / 2;
-      const topY = rect.top - 7;
-
-      // If already pinned on this exact segment, tap/click toggles it closed
-      if (isPinned && activeSegment?.key === key) {
-        setIsPinned(false);
-        setActiveSegment(null);
-      } else {
-        setActiveSegment({ key, label, value, segPct, centerX, topY });
-        setIsPinned(true);
-      }
-    },
-    [isPinned, activeSegment],
-  );
-
-  const handleBarLeave = useCallback(() => {
-    // Desktop: dismiss when hovering away, unless pinned
-    if (!isPinned) {
-      setActiveSegment(null);
-    }
-  }, [isPinned]);
-
+export const ContextMeter = memo(function ContextMeter({
+  tokenUsage,
+  onJumpToCurrentChapter,
+}: ContextMeterProps) {
   if (!tokenUsage) {
     return (
       <div className="relative p-0 m-0 text-xs text-secondary opacity-50">
@@ -185,164 +51,246 @@ export function ContextMeter({
   const { contextWindow, breakdown } = tokenUsage;
   const safeWindow =
     Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 0;
-  const { total, scale, remaining, measured } = deriveMeterTotals(tokenUsage);
+  const totals = deriveMeterTotals(tokenUsage);
+  const {
+    total,
+    scale,
+    remaining,
+    measured,
+    provenance,
+    calibration,
+    reserveOutputTokens,
+    safetyReserve,
+    reserveTokens,
+    usableBudget,
+    runwayPct,
+    droppedMessages,
+    droppedTokens,
+    preDropWarning,
+    statusTone,
+  } = totals;
+
   const safeRemaining = safeWindow > 0 ? Math.max(0, remaining) : 0;
-  const pct =
-    safeWindow > 0 ? Math.min(100, Math.max(0, (total / safeWindow) * 100)) : 0;
-  const remainingPct = Math.max(0, 100 - pct);
+  const approxPrefix = measured ? "" : "~";
+  const provTag =
+    provenance === "measured"
+      ? "measured"
+      : provenance === "calibrated"
+        ? `~cal ×${calibration.toFixed(1)}`
+        : "~est";
+  const promptPctBase = usableBudget > 0 ? usableBudget : safeWindow;
 
-  const statusTone =
-    pct >= 95 ? "danger" : pct >= 85 ? "warning" : "normal";
+  const positiveSegments = SEGMENTS.flatMap((seg) => {
+    const rawValue = breakdown[seg.key] ?? 0;
+    if (rawValue <= 0) return [];
+    const scaledValue = rawValue * scale;
+    const widthPct =
+      safeWindow > 0 ? Math.max(0, (scaledValue / safeWindow) * 100) : 0;
+    const promptSharePct =
+      promptPctBase > 0 ? (scaledValue / promptPctBase) * 100 : 0;
+    return [{ ...seg, scaledValue, widthPct, promptSharePct }];
+  });
 
-  return (
-    <div className="relative p-0 m-0 text-xs text-secondary" ref={meterRef}>
-      <div
-        className="flex h-[6px] rounded-[3px] overflow-hidden bg-border-subtle mb-1"
-        onPointerLeave={handleBarLeave}
-      >
-        {SEGMENTS.map(({ key, label, color }) => {
-          const value = breakdown[key] ?? 0;
-          if (value <= 0) return null;
-          // Scale so the bar's per-segment attribution still tiles to `total`
-          // even when `total` is the provider's real (measured) count.
-          const scaledValue = value * scale;
-          const widthPct =
-            safeWindow > 0 ? Math.max(0, (scaledValue / safeWindow) * 100) : 0;
-          const segPct = formatPct(widthPct);
-          const isSelected = activeSegment?.key === key;
-
-          return (
-            <div
-              key={key}
-              className={cn(
-                "h-full min-w-[2px] transition-[width,filter] duration-300 ease-out cursor-pointer hover:brightness-125",
-                isSelected && "brightness-125",
-                isPinned &&
-                  isSelected &&
-                  "brightness-135 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.6)]",
-              )}
-              style={{ width: `${widthPct}%`, backgroundColor: color }}
-              onPointerEnter={(e) =>
-                handleSegmentHover(e, key, label, scaledValue, segPct)
-              }
-              onPointerMove={(e) =>
-                handleSegmentHover(e, key, label, scaledValue, segPct)
-              }
-              onClick={(e) =>
-                handleSegmentClick(e, key, label, scaledValue, segPct)
-              }
-            />
-          );
-        })}
-        {safeRemaining > 0 ? (
-          <div
-            className={cn(
-              "h-full min-w-[2px] transition-[width,filter] duration-300 ease-out cursor-pointer bg-border-subtle hover:bg-hover hover:brightness-125",
-              activeSegment?.key === "freeSpace" && "brightness-125",
-              isPinned &&
-                activeSegment?.key === "freeSpace" &&
-                "brightness-135 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.6)]",
-            )}
-            style={{ width: `${(safeRemaining / safeWindow) * 100}%` }}
-            onPointerEnter={(e) =>
-              handleSegmentHover(
-                e,
-                "freeSpace",
-                "Free Space",
-                safeRemaining,
-                formatPct(remainingPct),
-              )
-            }
-            onPointerMove={(e) =>
-              handleSegmentHover(
-                e,
-                "freeSpace",
-                "Free Space",
-                safeRemaining,
-                formatPct(remainingPct),
-              )
-            }
-            onClick={(e) =>
-              handleSegmentClick(
-                e,
-                "freeSpace",
-                "Free Space",
-                safeRemaining,
-                formatPct(remainingPct),
-              )
-            }
-          />
-        ) : null}
+  const popoverContent = (
+    <div className="w-[260px] sm:w-[290px] space-y-2 text-xs font-normal">
+      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-border-subtle">
+        <span className="font-semibold text-primary">
+          Prompt Window Breakdown
+        </span>
+        <span className="px-1.5 py-0.5 rounded bg-surface-base border border-border-subtle font-mono text-[11px] text-secondary">
+          {provTag}
+        </span>
       </div>
 
-      {typeof document !== "undefined" &&
-        activeSegment &&
-        createPortal(
-          <div
-            ref={tooltipRef}
-            className="base-tooltip-content"
-            style={{
-              position: "fixed",
-              left: `${clampedPos?.left ?? activeSegment.centerX}px`,
-              top: `${activeSegment.topY}px`,
-              transform: "translate(-50%, -100%)",
-              visibility: clampedPos ? "visible" : "hidden",
-              pointerEvents: "none",
-              zIndex: 99999,
-            }}
-          >
-            {activeSegment.label}: {formatTokens(activeSegment.value)} tokens (
-            {activeSegment.segPct} of context)
-            <svg
-              className="base-tooltip-arrow"
-              width={8}
-              height={4}
-              viewBox="0 0 8 4"
-              style={{
-                position: "absolute",
-                top: "100%",
-                left: `calc(50% + ${clampedPos?.arrowOffset ?? 0}px)`,
-                transform: "translateX(-50%)",
-              }}
+      {positiveSegments.length > 0 ? (
+        <div className="space-y-1">
+          {positiveSegments.map((seg) => (
+            <div
+              key={seg.key}
+              className="flex items-center justify-between gap-2"
             >
-              <polygon points="0,0 4,4 8,0" />
-            </svg>
-          </div>,
-          document.body,
-        )}
+              <span className="flex items-center gap-1.5 text-secondary min-w-0">
+                <span
+                  className="w-2 h-2 rounded-xs shrink-0"
+                  style={{ backgroundColor: seg.color }}
+                />
+                <span className="truncate">{seg.label}</span>
+              </span>
+              <span className="font-mono tabular-nums text-primary shrink-0">
+                {approxPrefix}
+                {formatTokens(seg.scaledValue)} ({formatPct(seg.promptSharePct)}
+                )
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
-      <span
-        data-status={statusTone}
-        className={cn(
-          "whitespace-nowrap",
-          statusTone === "danger"
-            ? "text-danger"
-            : statusTone === "warning"
-              ? "text-warning"
-              : "",
-        )}
-      >
-        {formatTokens(total)}/{formatTokens(safeWindow)} tokens (
-        {formatPct(pct)} of context)
-        {safeRemaining > 0
-          ? ` · ${formatTokens(safeRemaining)} remaining`
-          : " · full"}
-        {measured ? " · measured" : ""}
-        {tokenUsage.droppedHistoryMessages &&
-        tokenUsage.droppedHistoryMessages > 0 ? (
-          <span
-            title="Earlier messages in the current chapter do not fit in the prompt window — close a chapter in the Journal tab to summarize them."
-          >
-            {` · ${tokenUsage.droppedHistoryMessages} earlier ${tokenUsage.droppedHistoryMessages === 1 ? "msg" : "msgs"} outside context`}
-            {tokenUsage.droppedHistoryChars &&
-            tokenUsage.droppedHistoryChars > 0
-              ? ` (~${formatTokens(Math.ceil(tokenUsage.droppedHistoryChars / 4))} tok)`
-              : ""}
+      <div className="pt-1.5 border-t border-border-subtle space-y-1">
+        <div className="flex items-center justify-between gap-2 text-secondary">
+          <span>Prompt used</span>
+          <span className="font-mono tabular-nums text-primary font-medium">
+            {approxPrefix}
+            {Math.round(total).toLocaleString()} tok
           </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 text-secondary">
+          <span>Prompt runway left</span>
+          <span
+            className={cn(
+              "font-mono tabular-nums font-medium",
+              safeRemaining === 0
+                ? "text-danger"
+                : preDropWarning
+                  ? "text-warning"
+                  : "text-primary",
+            )}
+          >
+            {Math.round(safeRemaining).toLocaleString()} tok
+          </span>
+        </div>
+        {reserveTokens > 0 ? (
+          <>
+            <div className="flex items-center justify-between gap-2 text-secondary">
+              <span>Output reserve (maxTokens)</span>
+              <span className="font-mono tabular-nums">
+                {Math.round(reserveOutputTokens).toLocaleString()} tok
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-secondary">
+              <span>Safety reserve</span>
+              <span className="font-mono tabular-nums">
+                {safetyReserve.toLocaleString()} tok
+              </span>
+            </div>
+          </>
         ) : null}
-      </span>
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border-subtle text-secondary">
+          <span>Model context window</span>
+          <span className="font-mono tabular-nums text-primary">
+            {safeWindow.toLocaleString()} tok
+          </span>
+        </div>
+      </div>
+
+      <p className="text-[11px] leading-snug text-muted pt-1 border-t border-border-subtle">
+        {provenance === "measured"
+          ? "Provider-reported prompt tokens from the last turn. Output and safety reserves are excluded from prompt runway."
+          : provenance === "calibrated"
+            ? `Pre-turn estimate scaled by ×${calibration.toFixed(1)} from prior measured turns (raw chars/4 = ${formatTokens(tokenUsage.estimated)}). Matches server history budgeting.`
+            : "Uncalibrated chars/4 estimate. Self-calibrates automatically after a measured turn."}
+      </p>
     </div>
   );
-}
+
+  const pillLabel =
+    droppedMessages > 0
+      ? `${droppedMessages} outside${droppedTokens > 0 ? ` (~${formatTokens(droppedTokens)} tok)` : ""}${onJumpToCurrentChapter ? " → Journal" : ""}`
+      : preDropWarning
+        ? `Low runway · Consider closing chapter${onJumpToCurrentChapter ? " →" : ""}`
+        : null;
+
+  const pillTitle =
+    droppedMessages > 0
+      ? "Earlier messages in the current Chapter are outside the prompt window — open Journal → Current Chapter to review or close."
+      : "Prompt runway is running low — older messages will begin slipping outside the prompt window soon.";
+
+  return (
+    <div className="relative p-0 m-0 text-xs text-secondary">
+      <TooltipProvider delayDuration={150}>
+        <Tooltip
+          interactive
+          delayDuration={150}
+          side="top"
+          align="start"
+          className="max-w-none p-2.5"
+          content={popoverContent}
+        >
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="Show context token breakdown"
+          className="py-1 -my-1 cursor-pointer group focus-visible:outline-none"
+        >
+          <div
+            data-testid="context-meter-bar"
+            className="flex h-[7px] rounded-full overflow-hidden bg-border-subtle transition-[filter] duration-150 group-hover:brightness-110 group-focus-visible:ring-1 group-focus-visible:ring-accent"
+          >
+            {positiveSegments.map((seg) => (
+              <div
+                key={seg.key}
+                data-segment={seg.key}
+                className="h-full min-w-[2px] transition-[width] duration-300 ease-out"
+                style={{ width: `${seg.widthPct}%`, backgroundColor: seg.color }}
+              />
+            ))}
+            {safeRemaining > 0 && safeWindow > 0 ? (
+              <div
+                data-segment="freeSpace"
+                className="h-full min-w-[2px] transition-[width] duration-300 ease-out bg-border-subtle"
+                style={{ width: `${(safeRemaining / safeWindow) * 100}%` }}
+              />
+            ) : null}
+            {reserveTokens > 0 && safeWindow > 0 ? (
+              <div
+                data-segment="reserve"
+                className="h-full shrink-0 border-l border-border-main transition-[width] duration-300 ease-out"
+                style={{
+                  width: `${Math.min(100, (reserveTokens / safeWindow) * 100)}%`,
+                  ...RESERVE_HATCH_STYLE,
+                }}
+              />
+            ) : null}
+          </div>
+        </div>
+        </Tooltip>
+      </TooltipProvider>
+
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span
+          data-status={statusTone}
+          className={cn(
+            "leading-snug",
+            statusTone === "danger"
+              ? "text-danger"
+              : statusTone === "warning"
+                ? "text-warning"
+                : "",
+          )}
+        >
+          {approxPrefix}
+          {formatTokens(total)}/{formatTokens(safeWindow)} (
+          {formatPct(runwayPct)} prompt)
+          {safeRemaining > 0
+            ? ` · ${formatTokens(safeRemaining)} prompt left`
+            : " · prompt full"}
+          {` · ${provTag}`}
+        </span>
+
+        {pillLabel ? (
+          onJumpToCurrentChapter ? (
+            <button
+              type="button"
+              data-testid="context-meter-warning-pill"
+              title={pillTitle}
+              onClick={onJumpToCurrentChapter}
+              className="px-2 py-0.5 rounded-full border border-warning/40 bg-warning/10 text-warning font-medium hover:bg-warning/20 transition-colors cursor-pointer leading-tight"
+            >
+              {pillLabel}
+            </button>
+          ) : (
+            <span
+              data-testid="context-meter-warning-pill"
+              title={pillTitle}
+              className="px-2 py-0.5 rounded-full border border-warning/40 bg-warning/10 text-warning font-medium leading-tight"
+            >
+              {pillLabel}
+            </span>
+          )
+        ) : null}
+      </div>
+    </div>
+  );
+});
 
 export default ContextMeter;

@@ -7,8 +7,13 @@ import {
   saveAppSettings,
   saveViewPreferences,
 } from "../appSettingsStore";
-import { createProviderManager } from "../providerManager";
+import {
+  createProviderManager,
+  type ProviderManager,
+} from "../providerManager";
 import { TimeoutError } from "../provider/openaiClient";
+import { formatCalibrationKey } from "../provider/promptBuilder";
+import type { ResolvedProviderConfig } from "../providerConfig";
 import {
   loadPresets,
   presetsPath,
@@ -89,4 +94,54 @@ export function parseRouteBody<S extends z.ZodType>(
     return null;
   }
   return parsed.data;
+}
+
+export type StoryMeteringConfig = {
+  contextWindow: number;
+  reserveOutputTokens: number;
+  jsonMode: ResolvedProviderConfig["jsonMode"] | undefined;
+  calibrationKey: string | undefined;
+  providerId: string | undefined;
+  model: string | undefined;
+};
+
+/**
+ * Shared story-turn metering config resolver (`playthrough.textProviderId > active`)
+ * used uniformly across `/generate`, `/context-usage`, `/close-chapter`, `/turn`, and `/retry`.
+ * Accepts an optional pre-resolved `ResolvedProviderConfig` to avoid duplicate registry reads.
+ */
+export function resolveStoryMeteringConfig(
+  manager: ProviderManager,
+  playthroughTextProviderId?: string | null,
+  preResolvedConfig?: ResolvedProviderConfig | null,
+): StoryMeteringConfig {
+  const resolvedConfig =
+    preResolvedConfig !== undefined
+      ? preResolvedConfig
+      : typeof manager.getPlaythroughProviderConfig === "function"
+        ? manager.getPlaythroughProviderConfig(playthroughTextProviderId)
+        : null;
+  const contextWindow =
+    resolvedConfig?.contextWindow ??
+    (typeof manager.getPlaythroughContextWindow === "function"
+      ? manager.getPlaythroughContextWindow(playthroughTextProviderId)
+      : manager.getContextWindow(playthroughTextProviderId ?? undefined));
+  const reserveOutputTokens =
+    resolvedConfig?.maxTokens ??
+    (typeof manager.getPlaythroughMaxTokens === "function"
+      ? manager.getPlaythroughMaxTokens(playthroughTextProviderId)
+      : typeof manager.getMaxTokens === "function"
+        ? manager.getMaxTokens(playthroughTextProviderId ?? undefined)
+        : 1200);
+  const calibrationKey = resolvedConfig
+    ? formatCalibrationKey(resolvedConfig.providerId, resolvedConfig.model)
+    : undefined;
+  return {
+    contextWindow,
+    reserveOutputTokens,
+    jsonMode: resolvedConfig?.jsonMode,
+    calibrationKey,
+    providerId: resolvedConfig?.providerId,
+    model: resolvedConfig?.model,
+  };
 }
