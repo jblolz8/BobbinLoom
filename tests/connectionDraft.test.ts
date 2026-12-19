@@ -1,7 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
-  cleanStateAfterSave,
+  apiKeyPayloadFromIntent,
+  isApiKeyIntentDirty,
   isConnectionDirty,
+  isConnectionDraftDirty,
+  type ApiKeyIntent,
 } from "../src/client/utils/connectionDraft";
 import type { ProviderConnectionPayload } from "../src/client/api";
 
@@ -15,7 +18,7 @@ function textForm(
     label: "Local LM Studio",
     baseUrl: "http://localhost:1234/v1",
     model: "llama-3",
-    apiKey: "sk-abc",
+    apiKey: "",
     temperature: 0.8,
     maxTokens: 1200,
     contextWindow: 32768,
@@ -48,12 +51,6 @@ describe("isConnectionDirty", () => {
     );
   });
 
-  it("reports a changed api key as dirty", () => {
-    expect(
-      isConnectionDirty(textForm({ apiKey: "sk-other" }), textForm()),
-    ).toBe(true);
-  });
-
   it("compares image-only fields", () => {
     const base = textForm({
       kind: "image",
@@ -75,87 +72,56 @@ describe("isConnectionDirty", () => {
   });
 
   it("is dirty when a key exists on only one side", () => {
-    // `seed` is the field the editor CLEARS to null rather than deleting, so the
-    // baseline can hold `undefined` while the form holds a real number.
     const base = textForm({ seed: undefined });
     expect(isConnectionDirty(textForm({ seed: 42 }), base)).toBe(true);
     expect(isConnectionDirty(textForm({ seed: null }), base)).toBe(false);
   });
 });
 
-/** The form's clean state after a save. `storedForm` is what the caller got back
- *  from re-mapping the saved row — the public row, so it never carries the key. */
-describe("cleanStateAfterSave", () => {
-  it("produces a state the form is NOT dirty against — the whole point of it", () => {
-    const form = textForm({ label: "Renamed" });
-    const clean = cleanStateAfterSave(
-      textForm({ label: "Renamed" }),
-      form,
+describe("API key-intent sentinels", () => {
+  it("evaluates isApiKeyIntentDirty across unchanged, clear, and replace states", () => {
+    expect(isApiKeyIntentDirty("unchanged", true)).toBe(false);
+    expect(isApiKeyIntentDirty("unchanged", false)).toBe(false);
+
+    expect(isApiKeyIntentDirty("clear", true)).toBe(true);
+    expect(isApiKeyIntentDirty("clear", false)).toBe(false);
+
+    expect(isApiKeyIntentDirty({ replace: "sk-new-key" }, true)).toBe(true);
+    expect(isApiKeyIntentDirty({ replace: "sk-new-key" }, false)).toBe(true);
+    expect(isApiKeyIntentDirty({ replace: "   " }, true)).toBe(false);
+    expect(isApiKeyIntentDirty({ replace: "" }, false)).toBe(false);
+  });
+
+  it("maps key intents to wire apiKey payloads accurately", () => {
+    expect(apiKeyPayloadFromIntent("unchanged")).toBeUndefined();
+    expect(apiKeyPayloadFromIntent("clear")).toBeNull();
+    expect(apiKeyPayloadFromIntent({ replace: "  sk-live-123  " })).toBe(
+      "sk-live-123",
+    );
+    expect(apiKeyPayloadFromIntent({ replace: "   " })).toBeUndefined();
+  });
+
+  it("combines form fields and key-intent sentinels in isConnectionDraftDirty without eager key hydration", () => {
+    const base = textForm({ apiKey: "" });
+    const same = textForm({ apiKey: "" });
+
+    expect(isConnectionDraftDirty(same, base, "unchanged", true)).toBe(false);
+    expect(isConnectionDraftDirty(same, base, "clear", true)).toBe(true);
+    expect(isConnectionDraftDirty(same, base, "clear", false)).toBe(false);
+    expect(
+      isConnectionDraftDirty(same, base, { replace: "sk-rotated" }, true),
+    ).toBe(true);
+
+    // Non-key field change marks draft dirty even when keyIntent is unchanged
+    const editedModel = textForm({ model: "llama-4" });
+    expect(isConnectionDraftDirty(editedModel, base, "unchanged", true)).toBe(
       true,
     );
 
-    // Against itself, and against the form that was just saved: both clean, so
-    // closing the editor (and the modal) stops asking to discard stored work.
-    expect(isConnectionDirty(clean, clean)).toBe(false);
-    expect(isConnectionDirty(form, clean)).toBe(false);
-  });
-
-  it("keeps the form's key, which the stored row cannot carry", () => {
-    const form = textForm({ apiKey: "sk-test-secret" });
-    // The public row has no secret at all; the mapper yields an empty key. Taking
-    // the clean key from the ROW would leave the form dirty on the key field and
-    // the bug would survive its own fix.
-    const clean = cleanStateAfterSave(textForm({ apiKey: "" }), form, true);
-
-    expect(clean.apiKey).toBe("sk-test-secret");
-    expect(isConnectionDirty(form, clean)).toBe(false);
-  });
-
-  it("spends a pending key CLEAR once the save has happened", () => {
-    // `null` means "clear the stored key on the next Save". The row now reports no
-    // key, so the intent is spent and the clean state holds none either.
-    const form = textForm({ apiKey: null });
-    const clean = cleanStateAfterSave(textForm({ apiKey: "" }), form, false);
-
-    expect(clean.apiKey).toBe("");
-    expect(isConnectionDirty(form, clean)).toBe(false);
-  });
-
-  it("keeps the form's key when the row still has one", () => {
-    // A clear the server did not act on leaves the key stored, so the form keeps
-    // the only copy of it — and stays clean, because it is unchanged.
-    const form = textForm({ apiKey: "sk-test-secret" });
-    const clean = cleanStateAfterSave(textForm({ apiKey: "" }), form, true);
-    expect(clean.apiKey).toBe("sk-test-secret");
-  });
-
-  it("takes every other field from the stored row, so the form snaps to what was saved", () => {
-    const form = textForm({
-      label: "Renamed",
-      baseUrl: "http://localhost:9999/v1",
-    });
-    const stored = textForm({
-      label: "Renamed",
-      baseUrl: "http://localhost:9999/v1",
-    });
-    const clean = cleanStateAfterSave(stored, form, true);
-
-    expect(clean.label).toBe("Renamed");
-    expect(clean.baseUrl).toBe("http://localhost:9999/v1");
-    expect(clean.model).toBe(stored.model);
-  });
-
-  it("still reports a form edited AGAIN after the save as dirty", () => {
-    // The guard is not weakened by this: it only stops lying about work that is
-    // already stored.
-    const clean = cleanStateAfterSave(textForm(), textForm(), true);
-    expect(isConnectionDirty(textForm({ model: "llama-5" }), clean)).toBe(true);
-  });
-
-  it("does not mutate the form it was given", () => {
-    const form = textForm({ label: "Renamed", apiKey: "sk-test-secret" });
-    const snapshot = { ...form };
-    cleanStateAfterSave(textForm({ apiKey: "" }), form, false);
-    expect(form).toEqual(snapshot);
+    // Resetting form + baseline to saved row with keyIntent="unchanged" is immediately clean
+    const intentAfterSave: ApiKeyIntent = "unchanged";
+    expect(
+      isConnectionDraftDirty(editedModel, editedModel, intentAfterSave, true),
+    ).toBe(false);
   });
 });

@@ -1,42 +1,62 @@
+import type { ApiKeyIntent } from "../../../utils/connectionDraft";
 import { Button, Icon, Stack, StatusMessage, TextInput } from "../../base";
 
 /**
- * The API-key field block: masked input, reveal/hide toggle, and the
- * stored-in-vault / marked-for-removal status rows.
+ * API-key input wired to strict key-intent sentinels (`"unchanged" | "clear" | { replace }`).
  *
- * Lifted verbatim out of `ProviderConnections.tsx` so the text and image
- * editors share one implementation. The container still owns the state
- * (`showKey`, `keyBusy`, the payload's `apiKey`) because it is also the thing
- * that talks to `getProviderApiKey`, so this stays presentational.
+ * Opening Edit never hydrates plaintext keys from the server. Clicking **Show**
+ * fetches the stored key on demand into ephemeral `revealedKey` state; clicking
+ * **Hide**, saving, or leaving clears that plaintext immediately.
  */
 export type ApiKeyFieldProps = {
-  /** Current field value. `null` means "clear the stored key on Save"; an
-   *  empty string means "no key typed yet". */
-  value: string | null | undefined;
-  onChange: (value: string) => void;
+  keyIntent: ApiKeyIntent;
+  hasStoredKey: boolean;
+  apiKeyMasked?: string | null;
+  /** Ephemeral plaintext fetched ONLY when the user clicks Show on an unchanged stored key. */
+  revealedKey: string | null;
   showKey: boolean;
+  /** True only while an on-demand Show fetch is in flight (never suppresses dirty state). */
+  revealingKey: boolean;
+  onChange: (nextValue: string) => void;
   onToggleShowKey: () => void;
-  /** A `getProviderApiKey` request is in flight (reveal is disabled). */
-  keyBusy: boolean;
-  /** The stored key is marked for removal on the next Save. */
-  isKeyCleared: boolean;
-  /** A key is stored in the vault and the field still holds it. */
-  isStoredKeyActive: boolean;
   onClearKey: () => void;
-  onRestoreKey: () => void;
+  onUndoClear: () => void;
 };
 
 export function ApiKeyField({
-  value,
-  onChange,
+  keyIntent,
+  hasStoredKey,
+  apiKeyMasked,
+  revealedKey,
   showKey,
+  revealingKey,
+  onChange,
   onToggleShowKey,
-  keyBusy,
-  isKeyCleared,
-  isStoredKeyActive,
   onClearKey,
-  onRestoreKey,
+  onUndoClear,
 }: ApiKeyFieldProps) {
+  const isCleared = keyIntent === "clear";
+  const isReplacing = typeof keyIntent === "object";
+  const isStoredActive = hasStoredKey && keyIntent === "unchanged";
+
+  const displayValue = isReplacing
+    ? keyIntent.replace
+    : showKey && revealedKey !== null
+      ? revealedKey
+      : "";
+
+  const placeholder = isCleared
+    ? "Cleared on Save"
+    : isStoredActive
+      ? apiKeyMasked
+        ? `${apiKeyMasked} — enter new key to replace`
+        : "Stored in vault — enter new key to replace"
+      : "Enter API key";
+
+  const canReveal = isReplacing
+    ? keyIntent.replace.length > 0
+    : isStoredActive;
+
   return (
     <Stack direction="column" align="stretch" gap="2xs">
       <TextInput
@@ -44,9 +64,9 @@ export function ApiKeyField({
         tooltip="Your provider API key. Stored encrypted in your local vault; leave blank for local servers that do not require authentication."
         size="sm"
         type={showKey ? "text" : "password"}
-        value={value ?? ""}
+        value={displayValue}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={isKeyCleared ? "Cleared on Save" : "Enter API key"}
+        placeholder={placeholder}
         leftIcon={<Icon name="KeyRound" size={13} />}
         rightElement={
           <Button
@@ -54,15 +74,16 @@ export function ApiKeyField({
             variant="secondary"
             size="sm"
             onClick={onToggleShowKey}
-            disabled={keyBusy}
-            isLoading={keyBusy}
+            disabled={revealingKey || (!showKey && !canReveal)}
+            isLoading={revealingKey}
             leftIcon={showKey ? "EyeOff" : "Eye"}
+            aria-label={showKey ? "Hide" : "Show"}
           >
             {showKey ? "Hide" : "Show"}
           </Button>
         }
       />
-      {isKeyCleared ? (
+      {isCleared ? (
         <Stack direction="row" align="center" justify="between" gap="xs">
           <StatusMessage variant="inline" tone="warn" icon="AlertTriangle">
             Key marked for removal on Save
@@ -71,13 +92,13 @@ export function ApiKeyField({
             type="button"
             variant="ghost"
             size="xs"
-            onClick={onRestoreKey}
+            onClick={onUndoClear}
             leftIcon="RotateCcw"
           >
             Undo
           </Button>
         </Stack>
-      ) : isStoredKeyActive ? (
+      ) : isStoredActive ? (
         <Stack direction="row" align="center" justify="between" gap="xs">
           <StatusMessage variant="inline" tone="neutral" icon="LockKeyhole">
             Stored in encrypted vault
@@ -90,6 +111,21 @@ export function ApiKeyField({
             leftIcon="Trash2"
           >
             Clear stored key
+          </Button>
+        </Stack>
+      ) : isReplacing && hasStoredKey ? (
+        <Stack direction="row" align="center" justify="between" gap="xs">
+          <StatusMessage variant="inline" tone="neutral" icon="KeyRound">
+            Replacing stored key on Save
+          </StatusMessage>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={onUndoClear}
+            leftIcon="RotateCcw"
+          >
+            Keep stored
           </Button>
         </Stack>
       ) : null}

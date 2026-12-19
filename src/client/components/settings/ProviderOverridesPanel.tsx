@@ -1,28 +1,29 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import type { AiTaskKey } from "../../../schemas/settingsDefaults";
+import {
+  setEmbeddingTextProvider,
+  setTaskProviderOverrides,
+} from "../../api";
+import { useProviderRegistry } from "../../hooks/useProviderRegistry";
 import {
   Badge,
   Button,
   Card,
   FormSection,
   Icon,
+  type IconName,
   Separator,
   SimpleSelect,
+  type SimpleSelectOption,
   Stack,
   StatusMessage,
   Text,
   TextInput,
-  type IconName,
-  type SimpleSelectOption,
 } from "../base";
 import {
-  listProviderConnections,
-  setEmbeddingTextProvider,
-  setTaskProviderOverrides,
-  updateProviderConnection,
-  type ProviderConnection,
-  type ProviderRegistry,
-} from "../../api";
-import type { AiTaskKey } from "../../../schemas/settingsDefaults";
+  AI_TASK_OVERRIDE_DESCRIPTORS,
+  getTaskOverrideId,
+} from "./providers/providerOverrideDescriptors";
 
 type OverrideFieldRowProps = {
   icon: IconName;
@@ -75,12 +76,19 @@ function OverrideFieldRow({
 
 export type ProviderOverridesPanelProps = {
   active?: boolean;
+  /** Jumps directly to editing an image connection inside the Image Providers sub-tab. */
+  onEditImageConnection?: (connectionId: string) => void;
 };
 
 export function ProviderOverridesPanel({
   active = true,
+  onEditImageConnection,
 }: ProviderOverridesPanelProps) {
-  const [registry, setRegistry] = useState<ProviderRegistry | null>(null);
+  const {
+    registry,
+    error: registryError,
+    setRegistry,
+  } = useProviderRegistry(active);
   const [embeddingModelDraft, setEmbeddingModelDraft] = useState<string>("");
   const [savingEmbeddingModel, setSavingEmbeddingModel] = useState(false);
   const [status, setStatus] = useState<{
@@ -89,19 +97,15 @@ export function ProviderOverridesPanel({
   } | null>(null);
 
   useEffect(() => {
-    if (!active) return;
-    listProviderConnections()
-      .then((reg) => {
-        setRegistry(reg);
-        setEmbeddingModelDraft(reg.embeddingModel ?? "");
-      })
-      .catch((err) =>
-        setStatus({
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err),
-        }),
-      );
-  }, [active]);
+    if (!registry) return;
+    setEmbeddingModelDraft(registry.embeddingModel ?? "");
+  }, [registry?.embeddingModel]);
+
+  useEffect(() => {
+    if (registryError) {
+      setStatus({ kind: "err", text: registryError });
+    }
+  }, [registryError]);
 
   const textConnections = useMemo(
     () => (registry?.connections ?? []).filter((c) => c.kind === "text"),
@@ -130,47 +134,6 @@ export function ProviderOverridesPanel({
     ],
     [textConnections, activeText],
   );
-
-  async function handleImagePromptWriterChange(
-    img: ProviderConnection,
-    nextProviderId: string,
-  ) {
-    setStatus(null);
-    try {
-      await updateProviderConnection(img.id, {
-        kind: "image",
-        label: img.label,
-        baseUrl: img.baseUrl,
-        model: img.model,
-        apiStyle: img.apiStyle ?? "openai",
-        safeMode: img.safeMode,
-        size: img.size,
-        aspectRatio: img.aspectRatio,
-        promptProviderId: nextProviderId || null,
-        stylePreset: img.stylePreset,
-        hideWatermark: img.hideWatermark,
-        variants: img.variants,
-        seed: img.seed,
-        steps: img.steps,
-        cfgScale: img.cfgScale,
-        sampler: img.sampler,
-        scheduler: img.scheduler,
-        timeoutMs: img.timeoutMs,
-        regionsEnabled: img.regionsEnabled,
-        regionDirection: img.regionDirection,
-        temperature: img.temperature,
-        maxTokens: img.maxTokens,
-        contextWindow: img.contextWindow,
-      });
-      const updated = await listProviderConnections();
-      setRegistry(updated);
-    } catch (err) {
-      setStatus({
-        kind: "err",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
 
   const isTextOverrideMissing = (id: string) =>
     registry !== null && !!id && !textConnections.some((t) => t.id === id);
@@ -210,23 +173,10 @@ export function ProviderOverridesPanel({
     );
   }
 
-  const genProviderId =
-    registry?.taskProviders?.generation ??
-    registry?.generationTextProviderId ??
-    "";
-  const chapterProviderId =
-    registry?.taskProviders?.chapter ?? registry?.chapterTextProviderId ?? "";
-  const charProviderId =
-    registry?.taskProviders?.character ??
-    registry?.characterTextProviderId ??
-    "";
-  const brainstormProviderId = registry?.taskProviders?.brainstorm ?? "";
-  const convertProviderId = registry?.taskProviders?.characterConvert ?? "";
-  const tagProviderId =
-    registry?.taskProviders?.tag ?? registry?.tagTextProviderId ?? "";
   const embeddingProviderId = registry?.embeddingTextProviderId ?? "";
 
   function handleTaskOverrideChange(task: AiTaskKey, val: string) {
+    setStatus(null);
     void setTaskProviderOverrides({ [task]: val || null })
       .then(setRegistry)
       .catch((err) =>
@@ -236,10 +186,12 @@ export function ProviderOverridesPanel({
         }),
       );
   }
+
   const selectedEmbeddingConn = useMemo(
     () => textConnections.find((c) => c.id === embeddingProviderId) ?? null,
     [textConnections, embeddingProviderId],
   );
+
   const embeddingOptions = useMemo(() => {
     const base: SimpleSelectOption[] = [
       { value: "", label: "Disabled — Keyword Only" },
@@ -311,89 +263,26 @@ export function ProviderOverridesPanel({
               </Text>
             ) : (
               <Stack direction="column" align="stretch" gap="xs">
-                <OverrideFieldRow
-                  icon="Sparkles"
-                  label="New Story Setup"
-                  value={genProviderId}
-                  options={textOptionsFor(genProviderId)}
-                  ariaLabel="New Story Setup Provider"
-                  badges={renderOverrideStatusBadge(
-                    genProviderId,
-                    isTextOverrideMissing(genProviderId),
-                  )}
-                  onChange={(val) =>
-                    handleTaskOverrideChange("generation", val)
-                  }
-                />
-
-                <OverrideFieldRow
-                  icon="BookOpen"
-                  label="Close Chapter & Summary"
-                  value={chapterProviderId}
-                  options={textOptionsFor(chapterProviderId)}
-                  ariaLabel="Close Chapter Provider"
-                  badges={renderOverrideStatusBadge(
-                    chapterProviderId,
-                    isTextOverrideMissing(chapterProviderId),
-                  )}
-                  onChange={(val) => handleTaskOverrideChange("chapter", val)}
-                />
-
-                <OverrideFieldRow
-                  icon="UserPlus"
-                  label="Character Creator & NPCs"
-                  value={charProviderId}
-                  options={textOptionsFor(charProviderId)}
-                  ariaLabel="Character Creator Provider"
-                  badges={renderOverrideStatusBadge(
-                    charProviderId,
-                    isTextOverrideMissing(charProviderId),
-                  )}
-                  onChange={(val) => handleTaskOverrideChange("character", val)}
-                />
-
-                <OverrideFieldRow
-                  icon="Bot"
-                  label="AI Brainstorm Assistant"
-                  value={brainstormProviderId}
-                  options={textOptionsFor(brainstormProviderId)}
-                  ariaLabel="AI Brainstorm Assistant Provider"
-                  badges={renderOverrideStatusBadge(
-                    brainstormProviderId,
-                    isTextOverrideMissing(brainstormProviderId),
-                  )}
-                  onChange={(val) =>
-                    handleTaskOverrideChange("brainstorm", val)
-                  }
-                />
-
-                <OverrideFieldRow
-                  icon="RefreshCw"
-                  label="Character Card Conversion"
-                  value={convertProviderId}
-                  options={textOptionsFor(convertProviderId)}
-                  ariaLabel="Character Card Conversion Provider"
-                  badges={renderOverrideStatusBadge(
-                    convertProviderId,
-                    isTextOverrideMissing(convertProviderId),
-                  )}
-                  onChange={(val) =>
-                    handleTaskOverrideChange("characterConvert", val)
-                  }
-                />
-
-                <OverrideFieldRow
-                  icon="Tag"
-                  label="AI Tagging (Playthroughs & Characters)"
-                  value={tagProviderId}
-                  options={textOptionsFor(tagProviderId)}
-                  ariaLabel="AI Tagging Provider"
-                  badges={renderOverrideStatusBadge(
-                    tagProviderId,
-                    isTextOverrideMissing(tagProviderId),
-                  )}
-                  onChange={(val) => handleTaskOverrideChange("tag", val)}
-                />
+                {AI_TASK_OVERRIDE_DESCRIPTORS.map((task) => {
+                  const selectedId = getTaskOverrideId(registry, task.key);
+                  return (
+                    <OverrideFieldRow
+                      key={task.key}
+                      icon={task.icon}
+                      label={task.label}
+                      value={selectedId}
+                      options={textOptionsFor(selectedId)}
+                      ariaLabel={task.ariaLabel}
+                      badges={renderOverrideStatusBadge(
+                        selectedId,
+                        isTextOverrideMissing(selectedId),
+                      )}
+                      onChange={(val) =>
+                        handleTaskOverrideChange(task.key, val)
+                      }
+                    />
+                  );
+                })}
 
                 <Card variant="panel" padding="xs">
                   <Stack direction="column" align="stretch" gap="xs">
@@ -519,8 +408,8 @@ export function ProviderOverridesPanel({
 
           <FormSection
             icon="Wand2"
-            title="Image Prompt Writer Overrides"
-            description="Choose which text connection writes scene image prompts for each configured image provider."
+            title="Image Prompt Writers"
+            description="Each image connection owns its Prompt Writer setting. Review effective prompt writers below or jump straight into editing a connection."
           >
             {imageConnections.length === 0 ? (
               <Text as="p" size="sm" tone="secondary">
@@ -532,37 +421,74 @@ export function ProviderOverridesPanel({
                 {imageConnections.map((img) => {
                   const isActiveImg =
                     img.id === registry?.activeImageProviderId;
+                  const explicitWriter = img.promptProviderId
+                    ? textConnections.find((t) => t.id === img.promptProviderId)
+                    : null;
                   const missingWriter =
-                    !!img.promptProviderId &&
-                    !textConnections.some((t) => t.id === img.promptProviderId);
-                  const selectedWriterId = missingWriter
-                    ? ""
-                    : (img.promptProviderId ?? "");
+                    !!img.promptProviderId && !explicitWriter;
+                  const effectiveLabel = explicitWriter
+                    ? explicitWriter.label
+                    : activeText
+                      ? `Following active (${activeText.label})`
+                      : "Following active text provider";
+
                   return (
-                    <OverrideFieldRow
-                      key={img.id}
-                      icon="Image"
-                      label={img.label}
-                      value={selectedWriterId}
-                      options={textOptions}
-                      ariaLabel={`Image Prompt Writer for ${img.label}`}
-                      badges={
-                        <>
-                          {isActiveImg && (
-                            <Badge variant="accent" size="xs" leftIcon="Check">
-                              Active
-                            </Badge>
-                          )}
-                          {renderOverrideStatusBadge(
-                            img.promptProviderId,
-                            missingWriter,
-                          )}
-                        </>
-                      }
-                      onChange={(val) =>
-                        void handleImagePromptWriterChange(img, val)
-                      }
-                    />
+                    <Card key={img.id} variant="panel" padding="xs">
+                      <Stack
+                        direction="row"
+                        align="center"
+                        justify="between"
+                        gap="xs"
+                        wrap
+                      >
+                        <Stack direction="column" align="stretch" gap="2xs">
+                          <Stack direction="row" align="center" gap="xs" wrap>
+                            <Icon
+                              name="Image"
+                              size={14}
+                              className="text-accent-highlight"
+                            />
+                            <Text
+                              as="span"
+                              size="xs"
+                              weight="semibold"
+                              tone="primary"
+                            >
+                              {img.label}
+                            </Text>
+                            {isActiveImg && (
+                              <Badge
+                                variant="accent"
+                                size="xs"
+                                leftIcon="Check"
+                              >
+                                Active
+                              </Badge>
+                            )}
+                            {renderOverrideStatusBadge(
+                              img.promptProviderId,
+                              missingWriter,
+                            )}
+                          </Stack>
+                          <Text as="span" size="xs" tone="secondary">
+                            Prompt writer: {effectiveLabel}
+                          </Text>
+                        </Stack>
+
+                        {onEditImageConnection && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            leftIcon="Pencil"
+                            onClick={() => onEditImageConnection(img.id)}
+                            aria-label={`Edit ${img.label}`}
+                          >
+                            Edit
+                          </Button>
+                        )}
+                      </Stack>
+                    </Card>
                   );
                 })}
               </Stack>

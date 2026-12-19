@@ -207,6 +207,10 @@ export function SettingsModal(props: SettingsModalProps) {
     text: false,
     image: false,
   });
+  const [requestedImageEdit, setRequestedImageEdit] = useState<{
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const promptPanelRef = useRef<PromptPanelHandle>(null);
@@ -249,6 +253,17 @@ export function SettingsModal(props: SettingsModalProps) {
     [setLastSettingsProviderKind],
   );
 
+  const handleEditImageConnection = useCallback(
+    (connectionId: string) => {
+      handleSelectProviderKind("image");
+      setRequestedImageEdit((prev) => ({
+        id: connectionId,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    },
+    [handleSelectProviderKind],
+  );
+
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = open;
@@ -264,6 +279,7 @@ export function SettingsModal(props: SettingsModalProps) {
         setIsClosing(false);
         setConfirmClose(false);
         setDirtyKinds({ text: false, image: false });
+        setRequestedImageEdit(null);
         setVisitedTabs(new Set<SettingsTab>());
         setVisitedKinds(new Set<SettingsProviderKind>());
         setTagTaxonomyRequest(DEFAULT_TAG_TAXONOMY_REQUEST);
@@ -501,6 +517,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       kind="image"
                       active={providerKind === "image"}
                       onDirtyChange={handleDirtyChange}
+                      requestedEditConnection={requestedImageEdit}
                     />
                   )}
                 </Tabs.Panel>
@@ -508,6 +525,7 @@ export function SettingsModal(props: SettingsModalProps) {
                   {visitedKinds.has("overrides") && (
                     <ProviderOverridesPanel
                       active={providerKind === "overrides"}
+                      onEditImageConnection={handleEditImageConnection}
                     />
                   )}
                 </Tabs.Panel>

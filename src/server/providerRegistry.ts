@@ -97,19 +97,19 @@ export type ProviderConnectionDraft = {
   apiStyle?: ImageApiStyle;
   safeMode?: boolean;
   size?: string;
-  aspectRatio?: string;
+  aspectRatio?: string | null;
   promptProviderId?: string | null;
-  stylePreset?: string;
+  stylePreset?: string | null;
   hideWatermark?: boolean;
   variants?: number;
   /** `null` clears the stored seed (the editor's empty field), the same
    *  convention `apiKey` uses — an absent key cannot overwrite a stored value. */
   seed?: number | null;
   // ── a1111-only sampling controls; absent = the WebUI's own defaults ──
-  steps?: number;
-  cfgScale?: number;
-  sampler?: string;
-  scheduler?: string;
+  steps?: number | null;
+  cfgScale?: number | null;
+  sampler?: string | null;
+  scheduler?: string | null;
   // ── a1111-only: Forge Couple regions (absent = on, Horizontal) ──
   regionsEnabled?: boolean;
   regionDirection?: RegionDirection;
@@ -543,18 +543,18 @@ export function createConnection(
     apiStyle: input.apiStyle,
     safeMode: input.safeMode,
     size: input.size,
-    aspectRatio: input.aspectRatio,
+    aspectRatio: input.aspectRatio ?? undefined,
     promptProviderId: input.promptProviderId,
-    stylePreset: input.stylePreset,
+    stylePreset: input.stylePreset ?? undefined,
     hideWatermark: input.hideWatermark,
     variants: input.variants,
     // Never a null on disk: null is only the write-side "clear" signal.
     seed: input.seed ?? undefined,
     // a1111-only; absent fields stay absent so the WebUI keeps its own defaults
-    steps: input.steps,
-    cfgScale: input.cfgScale,
-    sampler: input.sampler,
-    scheduler: input.scheduler,
+    steps: input.steps ?? undefined,
+    cfgScale: input.cfgScale ?? undefined,
+    sampler: input.sampler ?? undefined,
+    scheduler: input.scheduler ?? undefined,
     timeoutMs: input.timeoutMs ?? undefined,
     // Forge Couple regions. `undefined` is meaningful here: an absent
     // regionsEnabled means ON, and an absent direction means Horizontal — the
@@ -595,6 +595,12 @@ export function updateConnection(
   // persisted row.
   const {
     apiKey,
+    aspectRatio,
+    stylePreset,
+    steps,
+    cfgScale,
+    sampler,
+    scheduler,
     seed,
     timeoutMs,
     textSource,
@@ -624,6 +630,18 @@ export function updateConnection(
   if (apiKey === null) delete next.apiKey;
   else if (typeof apiKey === "string" && apiKey.trim().length > 0)
     next.apiKey = apiKey.trim();
+  if (aspectRatio === null || aspectRatio === "") delete next.aspectRatio;
+  else if (aspectRatio !== undefined) next.aspectRatio = aspectRatio;
+  if (stylePreset === null || stylePreset === "") delete next.stylePreset;
+  else if (stylePreset !== undefined) next.stylePreset = stylePreset;
+  if (steps === null) delete next.steps;
+  else if (steps !== undefined) next.steps = steps;
+  if (cfgScale === null) delete next.cfgScale;
+  else if (cfgScale !== undefined) next.cfgScale = cfgScale;
+  if (sampler === null || sampler === "") delete next.sampler;
+  else if (sampler !== undefined) next.sampler = sampler;
+  if (scheduler === null || scheduler === "") delete next.scheduler;
+  else if (scheduler !== undefined) next.scheduler = scheduler;
   // null clears a stored seed — an absent field cannot overwrite one, so the
   // editor's emptied Seed box has no other way to go back to a random seed.
   if (seed === null) delete next.seed;

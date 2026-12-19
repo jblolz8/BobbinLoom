@@ -6,6 +6,9 @@ import {
   type TextJsonMode,
   type TextProviderSource,
 } from "../schemas";
+import { normalizeBaseUrl, normalizeImageBaseUrl } from "../schemas/imageDialects";
+
+export { normalizeBaseUrl, normalizeImageBaseUrl };
 
 export type ResolvedProviderConfig = {
   providerId: string;
@@ -47,23 +50,6 @@ export function isValidHttpBaseUrl(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
-  if (!trimmed) return trimmed;
-  return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
-}
-
-/** A1111 is served from the WebUI root (/sdapi/v1/...), NOT from an
- *  OpenAI-style /v1 prefix — appending one turns every path into /v1/sdapi/... */
-export function normalizeImageBaseUrl(
-  baseUrl: string,
-  apiStyle: ImageApiStyle = "openai",
-): string {
-  return apiStyle === "a1111"
-    ? baseUrl.trim().replace(/\/+$/, "")
-    : normalizeBaseUrl(baseUrl);
 }
 
 /** A local WebUI rendering a 1024x1024 SDXL batch at 30 steps takes minutes,

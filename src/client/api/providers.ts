@@ -81,9 +81,9 @@ export type ProviderConnectionPayload = {
   apiStyle?: ImageApiStyle;
   safeMode?: boolean;
   size?: string;
-  aspectRatio?: string;
+  aspectRatio?: string | null;
   promptProviderId?: string | null;
-  stylePreset?: string;
+  stylePreset?: string | null;
   hideWatermark?: boolean;
   variants?: number;
   /** Venice `seed`, sent with every generation. Empty = let the provider pick;
@@ -92,13 +92,13 @@ export type ProviderConnectionPayload = {
   // ── a1111-only sampling controls; absent = the WebUI's own defaults ──
   /** 1–150. Absent means the field is omitted and the WebUI's own default
    *  applies, which is what a user who tuned the WebUI expects. */
-  steps?: number;
+  steps?: number | null;
   /** 0–30. */
-  cfgScale?: number;
+  cfgScale?: number | null;
   /** Free text: a fork may ship samplers we do not know. The UI offers the
    *  server's own list (`dialectOptions.samplers`) as suggestions only. */
-  sampler?: string;
-  scheduler?: string;
+  sampler?: string | null;
+  scheduler?: string | null;
   /** Per-connection request timeout in ms (≥1000). Absent = the dialect
    *  default — 10 minutes for a1111, 180 s otherwise. */
   timeoutMs?: number | null;
@@ -246,23 +246,25 @@ export function resolveActiveImageConnection(
 }
 export async function createProviderConnection(
   p: ProviderConnectionPayload,
+  options?: { notify?: boolean },
 ): Promise<ProviderConnection> {
   const res = await request<ProviderConnection>("/api/settings/providers", {
     method: "POST",
     body: JSON.stringify(p),
   });
-  notifyProvidersUpdated();
+  if (options?.notify !== false) notifyProvidersUpdated();
   return res;
 }
 export async function updateProviderConnection(
   id: string,
   p: ProviderConnectionPayload,
+  options?: { notify?: boolean },
 ): Promise<ProviderConnection> {
   const res = await request<ProviderConnection>(`/api/settings/providers/${id}`, {
     method: "PUT",
     body: JSON.stringify(p),
   });
-  notifyProvidersUpdated();
+  if (options?.notify !== false) notifyProvidersUpdated();
   return res;
 }
 export async function deleteProviderConnection(
@@ -359,8 +361,8 @@ export async function setEmbeddingTextProvider(
 export function testProviderConnection(p: {
   id?: string;
   baseUrl?: string;
-  apiKey?: string;
-  /** Saved `id` wins; a draft states its own dialect so an unsaved a1111
+  apiKey?: string | null;
+  /** Saved `id` wins unless a draft states its own dialect so an unsaved a1111
    *  connection is not tested against `/v1/models`. */
   apiStyle?: ImageApiStyle;
 }): Promise<ConnectionTestResult> {
@@ -395,7 +397,6 @@ export function testProviderResponse(p: {
   frequencyPenalty?: number | null;
   presencePenalty?: number | null;
   repetitionPenalty?: number | null;
-  stop?: string[] | null;
   prompt?: string | null;
 }): Promise<ConnectionTestResponseResult> {
   return request<ConnectionTestResponseResult>(
@@ -418,7 +419,7 @@ export function testProviderResponse(p: {
 export function fetchProviderModels(p: {
   id?: string;
   baseUrl?: string;
-  apiKey?: string;
+  apiKey?: string | null;
   type?: "text" | "image";
   apiStyle?: ImageApiStyle;
 }): Promise<ConnectionModelsResult> {

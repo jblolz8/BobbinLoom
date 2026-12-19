@@ -1,69 +1,65 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Stack, StatusMessage, Text } from "../base";
-import type {
-  ConnectionModelsResult,
-  ConnectionTestResponseResult,
-  ConnectionTestResult,
-  ProviderConnection,
-  ProviderConnectionPayload,
-  ProviderModelCapabilities,
-  ProviderRegistry,
-} from "../../api";
-import {
-  createProviderConnection,
-  deleteProviderConnection,
-  duplicateProviderConnection,
-  fetchProviderModels,
-  getProviderApiKey,
-  listProviderConnections,
-  setActiveProviderConnection,
-  setProviderTestPrompt,
-  testProviderConnection,
-  testProviderResponse,
-  updateProviderConnection,
-} from "../../api";
-import {
-  PROVIDER_PREFERENCE_DEFAULTS,
-  getViewPreferences,
-  resolveProviderPreferences,
-  updateViewPreferences,
-} from "../../api";
 import type {
   ImageApiStyle,
   ProviderKind,
   ViewPreferences,
 } from "../../../schemas";
 import {
+  IMAGE_DIALECTS,
+  isImageFeatureSupported,
+  normalizeImageBaseUrl,
+  resolveImageDialect,
+} from "../../../schemas/imageDialects";
+import {
   DEFAULT_PROVIDER_TEST_PROMPT,
-  TEXT_PROVIDER_SOURCES,
   resolveTextProviderSource,
+  TEXT_PROVIDER_SOURCES,
 } from "../../../schemas/textProviderSources";
-import { ApiKeyField, type ApiKeyFieldProps } from "./providers/ApiKeyField";
+import {
+  type ConnectionModelsResult,
+  type ConnectionTestResponseResult,
+  createProviderConnection,
+  deleteProviderConnection,
+  duplicateProviderConnection,
+  fetchProviderModels,
+  getProviderApiKey,
+  type ProviderConnection,
+  type ProviderConnectionPayload,
+  type ProviderModelCapabilities,
+  setActiveProviderConnection,
+  setProviderTestPrompt,
+  testProviderResponse,
+  updateProviderConnection,
+  updateViewPreferences,
+} from "../../api";
+import { useProviderRegistry } from "../../hooks/useProviderRegistry";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import {
+  type ApiKeyIntent,
+  apiKeyPayloadFromIntent,
+  isConnectionDraftDirty,
+} from "../../utils/connectionDraft";
+import { Badge, Stack, StatusMessage, Text } from "../base";
+import { ConfirmModal } from "../common";
+import type { ApiKeyFieldProps } from "./providers/ApiKeyField";
+import type { EditorStatusMessage } from "./providers/ConnectionEditorShell";
 import { ImageConnectionEditor } from "./providers/ImageConnectionEditor";
 import {
   ProviderConnectionList,
   type ProviderSortBy,
   type SortDirection,
 } from "./providers/ProviderConnectionList";
-import { TextConnectionEditor } from "./providers/TextConnectionEditor";
-import { ConfirmModal } from "../common";
 import {
-  cleanStateAfterSave,
-  isConnectionDirty,
-} from "../../utils/connectionDraft";
+  AI_TASK_OVERRIDE_DESCRIPTORS,
+  getTaskOverrideId,
+} from "./providers/providerOverrideDescriptors";
+import { TextConnectionEditor } from "./providers/TextConnectionEditor";
 
 type EditorState =
   | { mode: "closed" }
   | { mode: "create" }
   | { mode: "edit"; connection: ProviderConnection };
 
-type EditorStatus = { kind: "ok" | "err"; text: string } | null;
-
-/**
- * Which two leaves of the `providers` group this kind owns. The text and image
- * lists sit side by side, so one shared value meant sorting one re-sorted the
- * other — each kind names its own pair here rather than branching per setter.
- */
 const SORT_LEAVES: Record<
   ProviderKind,
   { by: "sortByText" | "sortByImage"; dir: "sortDirText" | "sortDirImage" }
@@ -72,13 +68,11 @@ const SORT_LEAVES: Record<
   image: { by: "sortByImage", dir: "sortDirImage" },
 };
 
-/** One kind's sort as a `providers` patch. The leaves have different names, so the two keys are
- *  assigned by index off the map above — no cast, and never the other kind's pair. */
 function sortPreferencePatch(
   kind: ProviderKind,
   sortBy: ProviderSortBy,
   sortDir: SortDirection,
-): ViewPreferences["providers"] {
+): NonNullable<ViewPreferences["providers"]> {
   const patch: NonNullable<ViewPreferences["providers"]> = {};
   patch[SORT_LEAVES[kind].by] = sortBy;
   patch[SORT_LEAVES[kind].dir] = sortDir;
@@ -92,7 +86,6 @@ const emptyForm = (kind: ProviderKind): ProviderConnectionPayload =>
         label: "",
         baseUrl: "",
         model: "",
-        apiKey: "",
         apiStyle: "openai",
         safeMode: false,
         size: "auto",
@@ -101,9 +94,6 @@ const emptyForm = (kind: ProviderKind): ProviderConnectionPayload =>
         stylePreset: "",
         hideWatermark: false,
         variants: 1,
-        // Forge Couple regions (a1111 only). Stated rather than left to the
-        // server's default so the switch and the select open in the state the
-        // form actually holds: ON, Horizontal.
         regionsEnabled: true,
         regionDirection: "Horizontal",
         temperature: 0.8,
@@ -115,15 +105,12 @@ const emptyForm = (kind: ProviderKind): ProviderConnectionPayload =>
         label: "",
         baseUrl: "",
         model: "",
-        apiKey: "",
         textSource: "openai_compatible",
         temperature: 0.8,
         maxTokens: 1200,
         contextWindow: 32768,
       };
 
-/** Edit form seeded from a stored row. Image-only fields are carried so saving
- *  an image connection cannot silently drop them. */
 const formFromConnection = (
   c: ProviderConnection,
 ): ProviderConnectionPayload =>
@@ -133,8 +120,7 @@ const formFromConnection = (
         label: c.label,
         baseUrl: c.baseUrl,
         model: c.model,
-        apiKey: "",
-        apiStyle: c.apiStyle ?? "openai",
+        apiStyle: resolveImageDialect(c.apiStyle),
         safeMode: c.safeMode ?? false,
         size: c.size ?? "auto",
         aspectRatio: c.aspectRatio ?? "",
@@ -143,16 +129,11 @@ const formFromConnection = (
         hideWatermark: c.hideWatermark ?? false,
         variants: c.variants ?? 1,
         seed: c.seed,
-        // a1111 sampling controls travel with the row for the same reason: a
-        // save from the editor must never quietly erase the user's settings.
         steps: c.steps,
         cfgScale: c.cfgScale,
         sampler: c.sampler,
         scheduler: c.scheduler,
         timeoutMs: c.timeoutMs,
-        // Forge Couple regions travel with the row too: a field the form does
-        // not carry is a field the next save would quietly clear, which is the
-        // same trap the sampling controls above were caught in.
         regionsEnabled: c.regionsEnabled,
         regionDirection: c.regionDirection,
         temperature: c.temperature,
@@ -164,7 +145,6 @@ const formFromConnection = (
         label: c.label,
         baseUrl: c.baseUrl,
         model: c.model,
-        apiKey: "",
         textSource: resolveTextProviderSource(c.textSource, c.baseUrl),
         timeoutMs: c.timeoutMs,
         topP: c.topP,
@@ -181,124 +161,102 @@ const formFromConnection = (
         contextWindow: c.contextWindow,
       };
 
-/**
- * Settings → Provider, both kinds. One container holds every request and every
- * piece of state (registry, editor mode, sort, probe statuses); the list and the
- * editors are presentational. `kind` selects which half of the registry is
- * listed, which slot the Active badge reads, and which editor opens.
- *
- * The parent mounts this with `key={kind}` so a tab switch remounts it: the
- * lazily-read sort preference is then the new kind's, and a half-filled editor
- * from the other kind cannot linger.
- */
 export type ProviderConnectionsPanelProps = {
   kind: ProviderKind;
-  /** True when this kind's list is the visible one. Gates the fetch so the two
-   *  mounted instances do not both load on open, and refreshes this list after
-   *  a save made in the other kind. */
   active?: boolean;
-  /** Reports whether the currently open editor holds unsaved edits. */
   onDirtyChange?: (kind: ProviderKind, dirty: boolean) => void;
+  /** Optional jump request (e.g. from ProviderOverridesPanel "Edit" button). */
+  requestedEditConnection?: { id: string; nonce: number } | null;
 };
-
-export type ProviderConnectionsProps = ProviderConnectionsPanelProps;
 
 export function ProviderConnectionsPanel({
   kind,
   active = true,
   onDirtyChange,
+  requestedEditConnection = null,
 }: ProviderConnectionsPanelProps) {
-  const [registry, setRegistry] = useState<ProviderRegistry | null>(null);
+  const {
+    registry,
+    error: registryError,
+    setRegistry,
+    refresh,
+  } = useProviderRegistry(active);
+
+  const providerPrefs = usePreferencesStore((s) => s.viewPreferences.providers);
+  const hydrated = usePreferencesStore((s) => s.hydrated);
+  const hydratePreferences = usePreferencesStore((s) => s.hydratePreferences);
+  const applyViewPreferencesPatch = usePreferencesStore(
+    (s) => s.applyViewPreferencesPatch,
+  );
+
+  useEffect(() => {
+    if (!hydrated) void hydratePreferences();
+  }, [hydrated, hydratePreferences]);
+
+  const sortBy: ProviderSortBy = providerPrefs[SORT_LEAVES[kind].by];
+  const sortDir: SortDirection = providerPrefs[SORT_LEAVES[kind].dir];
+
   const [editor, setEditor] = useState<EditorState>({ mode: "closed" });
   const [form, setForm] = useState<ProviderConnectionPayload>(() =>
     emptyForm(kind),
   );
-  /**
-   * The form's CLEAN state, captured when an editor opens rather than derived on
-   * the fly. `openEdit` fills the API key asynchronously afterwards, so a
-   * baseline taken before it lands would report the form dirty the instant the
-   * key arrived — merely opening a connection would look like an edit.
-   */
   const [baseline, setBaseline] = useState<ProviderConnectionPayload>(() =>
     emptyForm(kind),
   );
-  /** Which confirm dialog is open, if any. */
+  const [keyIntent, setKeyIntent] = useState<ApiKeyIntent>("unchanged");
+  const [showKey, setShowKey] = useState(false);
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const [revealingKey, setRevealingKey] = useState(false);
+  const revealSeqRef = useRef(0);
+  const modelsSeqRef = useRef(0);
+  const activeProbeRef = useRef<"idle" | "models" | "connection">("idle");
+  const testResponseSeqRef = useRef(0);
+  const handledEditNonceRef = useRef<number | null>(null);
+
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [pendingEditTarget, setPendingEditTarget] =
+    useState<ProviderConnection | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ProviderConnection | null>(
     null,
   );
-  const [showKey, setShowKey] = useState(false);
-  const [keyBusy, setKeyBusy] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [testingConnection, setTestingConnection] = useState(false);
+  const [activeProbe, setActiveProbe] = useState<
+    "idle" | "models" | "connection"
+  >("idle");
+  const fetchingModels = activeProbe === "models";
+  const testingConnection = activeProbe === "connection";
   const [testingResponse, setTestingResponse] = useState(false);
-  const [testDrawerOpen, setTestDrawerOpen] = useState(false);
   const [testPrompt, setTestPrompt] = useState<string>(
     DEFAULT_PROVIDER_TEST_PROMPT,
   );
   const [testResponseResult, setTestResponseResult] =
     useState<ConnectionTestResponseResult | null>(null);
-  const [status, setStatus] = useState<EditorStatus>(null);
-  const [test, setTest] = useState<EditorStatus>(null);
+  const [status, setStatus] = useState<EditorStatusMessage>(null);
+  const [connectionTestStatus, setConnectionTestStatus] =
+    useState<EditorStatusMessage>(null);
   const [models, setModels] = useState<string[]>([]);
-  // Capabilities for the models in `models`, parsed server-side from the SAME
-  // listing response — the editor never fires a second models request for them.
   const [modelSpecs, setModelSpecs] = useState<ProviderModelCapabilities>({});
-  // a1111 only: the WebUI's own sampler/scheduler names, from the SAME probe
-  // response that filled `models` — the editor offers them as a datalist.
   const [dialectOptions, setDialectOptions] = useState<
     ConnectionModelsResult["dialectOptions"]
   >({});
-  const [modelsStatus, setModelsStatus] = useState<EditorStatus>(null);
-  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelsStatus, setModelsStatus] = useState<EditorStatusMessage>(null);
 
-  const [sortBy, setSortBy] = useState<ProviderSortBy>(
-    () => PROVIDER_PREFERENCE_DEFAULTS[SORT_LEAVES[kind].by],
-  );
-
-  const [sortDir, setSortDir] = useState<SortDirection>(
-    () => PROVIDER_PREFERENCE_DEFAULTS[SORT_LEAVES[kind].dir],
-  );
-
-  /** Set the moment the reader sorts this kind's list, so a read that lands later never overwrites
-   *  the choice they just made. */
-  const providersTouchedRef = useRef(false);
-
-  /** One writer for this kind's sort: state first so the click feels instant, then only the two
-   *  leaves this kind owns. The device keeps nothing. */
-  function writeProviderPreference(
-    nextBy: ProviderSortBy,
-    nextDir: SortDirection,
-  ) {
-    providersTouchedRef.current = true;
-    void updateViewPreferences({
-      providers: sortPreferencePatch(kind, nextBy, nextDir),
-    }).catch(() => {
-      /* The next read reconciles; a failed write must not break the control. */
-    });
-  }
-
-  // Sort preferences live on the server now (adopting whatever this device still holds first), so
-  // they arrive after the first paint. The resolver answers all four leaves; this instance applies
-  // only the two its kind owns, because the other kind's list has its own instance. Keying on
-  // `kind` also covers a caller that swaps it without remounting.
+  // Keep global test prompt synced with shared registry snapshot
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const preferences = await getViewPreferences();
-      if (cancelled || providersTouchedRef.current) return;
-      const resolved = resolveProviderPreferences(preferences);
-      setSortBy(resolved[SORT_LEAVES[kind].by]);
-      setSortDir(resolved[SORT_LEAVES[kind].dir]);
-    })().catch(() => {
-      /* A failed read leaves the defaults; the next load tries again. */
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [kind]);
+    if (!registry) return;
+    setTestPrompt(
+      registry.testPrompt?.trim()
+        ? registry.testPrompt
+        : DEFAULT_PROVIDER_TEST_PROMPT,
+    );
+  }, [registry?.testPrompt]);
 
-  /** Connections of this kind only — never the other kind's rows. */
+  useEffect(() => {
+    if (registryError) {
+      setStatus({ kind: "err", text: registryError });
+    }
+  }, [registryError]);
+
   const connections = useMemo(
     () => (registry?.connections ?? []).filter((c) => c.kind === kind),
     [registry, kind],
@@ -314,16 +272,24 @@ export function ProviderConnectionsPanel({
       ? registry?.activeTextProviderId
       : registry?.activeImageProviderId) ?? "";
 
+  function writeProviderPreference(
+    nextBy: ProviderSortBy,
+    nextDir: SortDirection,
+  ) {
+    const patch = sortPreferencePatch(kind, nextBy, nextDir);
+    applyViewPreferencesPatch({ providers: patch });
+    void updateViewPreferences({ providers: patch }).catch(() => {
+      /* Optimistic state remains; next read reconciles. */
+    });
+  }
+
   function handleSortByChange(newSortBy: ProviderSortBy) {
-    setSortBy(newSortBy);
     const nextDir: SortDirection = newSortBy === "label" ? "asc" : "desc";
-    setSortDir(nextDir);
     writeProviderPreference(newSortBy, nextDir);
   }
 
   function handleToggleSortDir() {
     const nextDir: SortDirection = sortDir === "asc" ? "desc" : "asc";
-    setSortDir(nextDir);
     writeProviderPreference(sortBy, nextDir);
   }
 
@@ -389,50 +355,31 @@ export function ProviderConnectionsPanel({
     });
   }, [connections, activeId, sortBy, sortDir]);
 
-  // Fetches when this kind becomes the VISIBLE one. A mount-only effect would
-  // load the list for a tab the user is not looking at (both kinds stay mounted
-  // now), and would leave this list stale after a save in the other kind — each
-  // instance holds its own registry snapshot.
-  useEffect(() => {
-    if (!active) return;
-    listProviderConnections()
-      .then((r) => {
-        setRegistry(r);
-        setTestPrompt(
-          r.testPrompt?.trim() ? r.testPrompt : DEFAULT_PROVIDER_TEST_PROMPT,
-        );
-      })
-      .catch((e) =>
-        setStatus({
-          kind: "err",
-          text: e instanceof Error ? e.message : String(e),
-        }),
-      );
-  }, [active]);
-
-  async function reload() {
-    const r = await listProviderConnections();
-    setRegistry(r);
-    setTestPrompt(
-      r.testPrompt?.trim() ? r.testPrompt : DEFAULT_PROVIDER_TEST_PROMPT,
-    );
-    return r;
+  function resetTransientEditorState() {
+    revealSeqRef.current += 1;
+    modelsSeqRef.current += 1;
+    activeProbeRef.current = "idle";
+    testResponseSeqRef.current += 1;
+    setKeyIntent("unchanged");
+    setShowKey(false);
+    setRevealedKey(null);
+    setRevealingKey(false);
+    setModels([]);
+    setModelSpecs({});
+    setDialectOptions({});
+    setModelsStatus(null);
+    setActiveProbe("idle");
+    setStatus(null);
+    setConnectionTestStatus(null);
+    setTestResponseResult(null);
+    setTestingResponse(false);
   }
 
   function openCreate() {
     const fresh = emptyForm(kind);
     setForm(fresh);
     setBaseline(fresh);
-    setModels([]);
-    setModelSpecs({});
-    setDialectOptions({});
-    setModelsStatus(null);
-    setShowKey(false);
-    setStatus(null);
-    setTest(null);
-    setTestResponseResult(null);
-    setTestingConnection(false);
-    setTestingResponse(false);
+    resetTransientEditorState();
     setEditor({ mode: "create" });
   }
 
@@ -440,202 +387,327 @@ export function ProviderConnectionsPanel({
     const seeded = formFromConnection(c);
     setForm(seeded);
     setBaseline(seeded);
-    setModels([]);
-    setModelSpecs({});
-    setDialectOptions({});
-    setModelsStatus(null);
-    setShowKey(false);
-    setStatus(null);
-    setTest(null);
-    setTestResponseResult(null);
-    setTestingConnection(false);
-    setTestingResponse(false);
+    resetTransientEditorState();
     setEditor({ mode: "edit", connection: c });
-    void loadModels({ id: c.id });
-
-    if (c.hasApiKey) {
-      setKeyBusy(true);
-      getProviderApiKey(c.id)
-        .then(({ apiKey }) => {
-          // The baseline moves WITH the key. The loaded secret is part of the
-          // form's clean state, so capturing it here (rather than before the
-          // fetch) is what stops a freshly opened connection reading as dirty.
-          const withKey = { ...seeded, apiKey };
-          setForm(withKey);
-          setBaseline(withKey);
-        })
-        .catch((err) => {
-          setStatus({
-            kind: "err",
-            text: err instanceof Error ? err.message : String(err),
-          });
-        })
-        .finally(() => {
-          setKeyBusy(false);
-        });
-    }
+    // Strictly NEVER fetch plaintext API key on openEdit — server handles stored keys!
+    void runModelsProbe({ id: c.id }, "models");
   }
 
+  const editing = editor.mode === "edit" ? editor.connection : null;
+  const hasStoredKey = editor.mode === "edit" && editor.connection.hasApiKey;
+  const dirty =
+    editor.mode !== "closed" &&
+    isConnectionDraftDirty(form, baseline, keyIntent, hasStoredKey);
+
+  // Handle jump-to-edit requests (e.g. from ProviderOverridesPanel "Edit" button)
+  useEffect(() => {
+    if (!requestedEditConnection || !registry) return;
+    if (handledEditNonceRef.current === requestedEditConnection.nonce) return;
+    const target = registry.connections.find(
+      (c) => c.id === requestedEditConnection.id && c.kind === kind,
+    );
+    if (!target) return;
+    handledEditNonceRef.current = requestedEditConnection.nonce;
+    if (editor.mode === "edit" && editor.connection.id === target.id) return;
+    if (dirty) {
+      setPendingEditTarget(target);
+      setConfirmDiscard(true);
+      return;
+    }
+    openEdit(target);
+  }, [requestedEditConnection, registry, kind]);
+
   function closeEditor() {
+    revealSeqRef.current += 1;
+    modelsSeqRef.current += 1;
+    activeProbeRef.current = "idle";
+    testResponseSeqRef.current += 1;
+    setShowKey(false);
+    setRevealedKey(null);
+    setRevealingKey(false);
+    setActiveProbe("idle");
+    setTestingResponse(false);
     setEditor({ mode: "closed" });
   }
 
-  /** Cancel discards the draft just as surely as Close discards the modal, so it
-   *  goes through the same confirm instead of throwing the work away silently. */
   function requestCloseEditor() {
-    if (dirty) setConfirmDiscard(true);
-    else closeEditor();
+    if (dirty) {
+      setPendingEditTarget(null);
+      setConfirmDiscard(true);
+    } else {
+      closeEditor();
+    }
   }
 
-  /** The dialect travels with EVERY probe. Without it the server falls back to
-   *  the OpenAI-compatible path (`<base>/v1/models`) and an a1111 WebUI answers
-   *  404 — which is exactly what "Failed (404): {detail: Not Found}" was: a
-   *  saved `id` uses the STORED style server-side, so an unsaved draft (or one
-   *  whose style was just changed) has to state it. */
+  /** Build probe target using key-intent sentinels:
+   *  - When editing a saved connection whose normalized baseUrl, dialect, and
+   *    key intent are unchanged, send `{ id }` so the server reuses the stored
+   *    secret without the client ever holding plaintext.
+   *  - Whenever the baseUrl host changed, dialect changed, or keyIntent is
+   *    `"clear"` / `{ replace }`, omit `id` so the edited draft target is
+   *    probed directly and a stored secret is never sent to a different host. */
   function probeTarget(): {
     id?: string;
     baseUrl?: string;
-    apiKey?: string;
+    apiKey?: string | null;
     apiStyle?: ImageApiStyle;
   } {
-    const apiStyle = kind === "image" ? (form.apiStyle ?? "openai") : undefined;
+    const apiStyle =
+      kind === "image" ? resolveImageDialect(form.apiStyle) : undefined;
+    const baseUrl = form.baseUrl.trim() || undefined;
+    const apiKey = apiKeyPayloadFromIntent(keyIntent);
     if (editor.mode === "edit") {
-      const baseUrlChanged = form.baseUrl.trim() !== editor.connection.baseUrl;
-      const apiKeyChanged = form.apiKey !== undefined && form.apiKey !== "";
-      const styleChanged =
-        kind === "image" &&
-        apiStyle !== (editor.connection.apiStyle ?? "openai");
-      if (baseUrlChanged || apiKeyChanged || styleChanged) {
-        return {
-          apiStyle,
-          baseUrl: form.baseUrl.trim(),
-          apiKey: form.apiKey !== null ? form.apiKey : undefined,
-        };
+      const savedStyle =
+        kind === "image"
+          ? resolveImageDialect(editor.connection.apiStyle)
+          : undefined;
+      const sameHost =
+        normalizeImageBaseUrl(form.baseUrl, apiStyle) ===
+        normalizeImageBaseUrl(editor.connection.baseUrl, savedStyle);
+      const sameStyle = apiStyle === savedStyle;
+      if (sameHost && sameStyle && keyIntent === "unchanged") {
+        return { id: editor.connection.id, apiStyle };
       }
-      return { id: editor.connection.id, apiStyle };
+      return {
+        baseUrl,
+        apiKey,
+        apiStyle,
+      };
     }
     return {
-      baseUrl: form.baseUrl.trim(),
-      apiKey: form.apiKey ? form.apiKey : undefined,
+      baseUrl,
+      apiKey,
       apiStyle,
     };
   }
 
-  async function loadModels(target: {
-    id?: string;
-    baseUrl?: string;
-    apiKey?: string;
-  }) {
-    if (fetchingModels) return;
-    setFetchingModels(true);
-    setModelsStatus(null);
-    try {
-      // Image endpoints expose their own model family; asking for it keeps the
-      // listing (and the ids you can paste into Model) image-only.
-      const r: ConnectionModelsResult = await fetchProviderModels(
-        kind === "image" ? { ...target, type: "image" } : target,
-      );
-      setModels(r.models);
-      // Capabilities ride along with the ids (same response). A server that
-      // predates the field, or a listing with no specs, simply yields {} —
-      // the editor shows no block rather than an error.
-      setModelSpecs(r.modelSpecs ?? {});
-      // …and so do the dialect's own lists (a1111's samplers/schedulers).
-      setDialectOptions(r.dialectOptions ?? {});
-      // Image endpoints frequently expose no /models listing at all. Keep the
-      // server's message (a 401 must stay visible) and add why it is not fatal.
-      const draftStyle =
-        kind === "image" ? (form.apiStyle ?? "openai") : "openai";
-      const imageHint =
-        kind === "image"
-          ? draftStyle === "a1111"
-            ? " Check that the WebUI is running with --api, and that the URL is its root (http://host:port, no /v1) — the checkpoint list comes from /sdapi/v1/sd-models."
-            : " Image endpoints often do not list models — type the model id instead."
-          : "";
-      setModelsStatus(
+  function applyModelsResult(
+    r: ConnectionModelsResult,
+    options: { updateConnectionTestStatus?: boolean } = {},
+  ) {
+    setModels(r.models);
+    setModelSpecs(r.modelSpecs ?? {});
+    setDialectOptions(r.dialectOptions ?? {});
+    const draftStyle =
+      kind === "image" ? resolveImageDialect(form.apiStyle) : "openai";
+    const imageHint =
+      kind === "image"
+        ? draftStyle === "a1111"
+          ? " Check that the WebUI is running with --api, and that the URL is its root (http://host:port, no /v1)."
+          : " Image endpoints often do not list models — type the model id instead."
+        : "";
+    setModelsStatus(
+      r.ok
+        ? {
+            kind: "ok",
+            text: r.models.length
+              ? `${r.models.length} model${r.models.length === 1 ? "" : "s"} loaded.`
+              : `Connected, but the server returned no models.${imageHint}`,
+          }
+        : {
+            kind: "err",
+            text: r.message
+              ? `Failed (${r.status ?? ""}): ${r.message}${imageHint}`
+              : `Failed to load models.${imageHint}`,
+          },
+    );
+    if (options.updateConnectionTestStatus) {
+      setConnectionTestStatus(
         r.ok
           ? {
               kind: "ok",
-              text: r.models.length
-                ? `${r.models.length} model${r.models.length === 1 ? "" : "s"} loaded.`
-                : `Connected, but the server returned no models.${imageHint}`,
+              text: `Connected (${r.latencyMs ?? "?"}ms)${
+                r.models.length
+                  ? ` — ${r.models.length} model${r.models.length === 1 ? "" : "s"} loaded.`
+                  : "."
+              }`,
             }
           : {
               kind: "err",
               text: r.message
-                ? `Failed (${r.status ?? ""}): ${r.message}${imageHint}`
-                : `Failed to load models.${imageHint}`,
+                ? `Failed (${r.status ?? ""}): ${r.message}`
+                : "Connection failed.",
             },
       );
-    } catch (err) {
-      setModels([]);
-      setModelSpecs({});
-      setDialectOptions({});
-      setModelsStatus({
-        kind: "err",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setFetchingModels(false);
     }
   }
 
-  /** Empty image-only strings are dropped rather than stored as "". */
+  /** Unified single-probe runner for both Fetch models and Test connection.
+   *  `connection` supersedes any in-flight `models` probe so `fetchingModels`
+   *  never wedges while both controls share one active-probe state machine. */
+  async function runModelsProbe(
+    target: {
+      id?: string;
+      baseUrl?: string;
+      apiKey?: string | null;
+      apiStyle?: ImageApiStyle;
+    },
+    probeKind: "models" | "connection",
+  ) {
+    if (probeKind === "models" && activeProbeRef.current !== "idle") return;
+    if (probeKind === "connection" && !target.id && !target.baseUrl?.trim()) {
+      setConnectionTestStatus({ kind: "err", text: "Enter a Base URL first." });
+      return;
+    }
+    const seq = ++modelsSeqRef.current;
+    activeProbeRef.current = probeKind;
+    setActiveProbe(probeKind);
+    if (probeKind === "connection") {
+      setStatus(null);
+      setConnectionTestStatus({ kind: "ok", text: "Testing connection…" });
+    } else {
+      setModelsStatus(null);
+    }
+    try {
+      const r: ConnectionModelsResult = await fetchProviderModels(
+        kind === "image" ? { ...target, type: "image" } : target,
+      );
+      if (modelsSeqRef.current !== seq) return;
+      applyModelsResult(r, {
+        updateConnectionTestStatus: probeKind === "connection",
+      });
+    } catch (err) {
+      if (modelsSeqRef.current !== seq) return;
+      const text = err instanceof Error ? err.message : String(err);
+      if (probeKind === "connection") {
+        setConnectionTestStatus({ kind: "err", text });
+      } else {
+        setModels([]);
+        setModelSpecs({});
+        setDialectOptions({});
+        setModelsStatus({ kind: "err", text });
+      }
+    } finally {
+      if (modelsSeqRef.current === seq) {
+        activeProbeRef.current = "idle";
+        setActiveProbe("idle");
+      }
+    }
+  }
+
+  function testCurrent(e: React.MouseEvent) {
+    e.preventDefault();
+    void runModelsProbe(probeTarget(), "connection");
+  }
+
   function toPayload(
     current: ProviderConnectionPayload,
   ): ProviderConnectionPayload {
-    if (current.kind !== "image") return { ...current };
+    const apiKey = apiKeyPayloadFromIntent(keyIntent);
+    if (current.kind !== "image") {
+      return {
+        ...current,
+        apiKey,
+      };
+    }
+    const emptyClear = editor.mode === "edit" ? null : undefined;
     return {
       ...current,
+      apiKey,
       aspectRatio: current.aspectRatio?.trim()
         ? current.aspectRatio.trim()
-        : undefined,
+        : emptyClear,
       stylePreset: current.stylePreset?.trim()
         ? current.stylePreset.trim()
-        : undefined,
-      // The a1111 sampler/scheduler are free text: an emptied field means "send
-      // nothing and let the WebUI default apply", not an empty string.
-      sampler: current.sampler?.trim() ? current.sampler.trim() : undefined,
+        : emptyClear,
+      sampler: current.sampler?.trim() ? current.sampler.trim() : emptyClear,
       scheduler: current.scheduler?.trim()
         ? current.scheduler.trim()
-        : undefined,
+        : emptyClear,
+      steps: current.steps ?? emptyClear,
+      cfgScale: current.cfgScale ?? emptyClear,
     };
   }
 
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
+  function rebaseSavedConnection(saved: ProviderConnection) {
+    const clean = formFromConnection(saved);
+    revealSeqRef.current += 1;
+    setForm(clean);
+    setBaseline(clean);
+    setKeyIntent("unchanged");
+    setShowKey(false);
+    setRevealedKey(null);
+    setRevealingKey(false);
+    setEditor({ mode: "edit", connection: saved });
+  }
+
+  async function persistConnection(activateAfter: boolean) {
     setBusy(true);
     setStatus(null);
-    setTest(null);
-    const payload: ProviderConnectionPayload = toPayload(form);
+    const payload = toPayload(form);
     try {
       if (editor.mode === "edit") {
-        const p = editor.connection;
-        await updateProviderConnection(p.id, payload);
-        setStatus({ kind: "ok", text: "Saved." });
-      } else {
-        await createProviderConnection(payload);
-        setStatus({ kind: "ok", text: "Provider created." });
-      }
-      const r = await reload();
-      if (editor.mode === "edit" && r.connections.length) {
-        const fresh = r.connections.find((c) => c.id === editor.connection.id);
-        if (fresh) {
-          // The clean state moves WITH the save. Without this the form stays
-          // unequal to the baseline captured when the editor opened, and every
-          // later close — Cancel, the X, and Settings' own Close — keeps offering
-          // to discard work that is already stored.
-          const clean = cleanStateAfterSave(
-            formFromConnection(fresh),
-            form,
-            fresh.hasApiKey,
+        const targetId = editor.connection.id;
+        const saved = activateAfter
+          ? await updateProviderConnection(targetId, payload, { notify: false })
+          : await updateProviderConnection(targetId, payload);
+        // Rebase immediately once step 1 commits so a step-2 failure never leaves
+        // a dirty draft or un-cleared revealed API key behind.
+        rebaseSavedConnection(saved);
+        try {
+          let updatedRegistry;
+          if (activateAfter) {
+            updatedRegistry = await setActiveProviderConnection(targetId);
+            setRegistry(updatedRegistry);
+            setStatus({ kind: "ok", text: "Saved and activated." });
+          } else {
+            updatedRegistry = await refresh();
+            setStatus({ kind: "ok", text: "Saved." });
+          }
+          const fresh = updatedRegistry.connections.find(
+            (c) => c.id === targetId,
           );
-          setForm(clean);
-          setBaseline(clean);
-          setEditor({ mode: "edit", connection: fresh });
+          if (fresh) {
+            rebaseSavedConnection(fresh);
+          }
+        } catch (err) {
+          if (activateAfter) {
+            void refresh().catch(() => {});
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          setStatus({
+            kind: "err",
+            text: activateAfter
+              ? `Saved, but activation failed: ${msg}`
+              : msg,
+          });
         }
       } else {
-        closeEditor();
+        const shouldActivate = activateAfter && connections.length > 0;
+        const created = shouldActivate
+          ? await createProviderConnection(payload, { notify: false })
+          : await createProviderConnection(payload);
+        // Transition out of "create" immediately once POST commits so a step-2
+        // failure never traps the user in a 409 Conflict retry loop.
+        rebaseSavedConnection(created);
+        try {
+          if (shouldActivate) {
+            const updatedRegistry = await setActiveProviderConnection(
+              created.id,
+            );
+            setRegistry(updatedRegistry);
+          } else {
+            await refresh();
+          }
+          setStatus({
+            kind: "ok",
+            text: activateAfter
+              ? "Provider created and activated."
+              : "Provider created.",
+          });
+          closeEditor();
+        } catch (err) {
+          if (shouldActivate) {
+            void refresh().catch(() => {});
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          setStatus({
+            kind: "err",
+            text: shouldActivate
+              ? `Created, but activation failed: ${msg}`
+              : msg,
+          });
+        }
       }
     } catch (err) {
       setStatus({
@@ -647,37 +719,31 @@ export function ProviderConnectionsPanel({
     }
   }
 
-  async function testCurrent(e: React.MouseEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    void persistConnection(false);
+  }
+
+  async function handleActivateInEditor() {
+    if (editor.mode !== "edit") return;
+    setBusy(true);
     setStatus(null);
-    setTest(null);
-    const target = probeTarget();
-    if (!target.id && !target.baseUrl?.trim()) {
-      setTest({ kind: "err", text: "Enter a Base URL first." });
-      return;
-    }
-    setTestingConnection(true);
-    setTest({ kind: "ok", text: "Testing connection…" });
     try {
-      const r: ConnectionTestResult = await testProviderConnection(target);
-      setTest(
-        r.ok
-          ? { kind: "ok", text: `Connected (${r.latencyMs ?? "?"}ms).` }
-          : {
-              kind: "err",
-              text: r.message
-                ? `Failed (${r.status ?? ""}): ${r.message}`
-                : "Connection failed.",
-            },
-      );
-      if (r.ok) void loadModels(target);
+      const targetId = editor.connection.id;
+      const r = await setActiveProviderConnection(targetId);
+      setRegistry(r);
+      const fresh = r.connections.find((c) => c.id === targetId);
+      if (fresh) {
+        setEditor({ mode: "edit", connection: fresh });
+      }
+      setStatus({ kind: "ok", text: "Activated." });
     } catch (err) {
-      setTest({
+      setStatus({
         kind: "err",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setTestingConnection(false);
+      setBusy(false);
     }
   }
 
@@ -697,21 +763,15 @@ export function ProviderConnectionsPanel({
     e.preventDefault();
     if (kind !== "text") return;
     setStatus(null);
-    setTest(null);
-    setTestDrawerOpen(true);
 
-    const apiKeyToSend =
-      editor.mode === "edit"
-        ? form.apiKey !== undefined && form.apiKey !== ""
-          ? (form.apiKey ?? undefined)
-          : undefined
-        : form.apiKey || undefined;
+    const apiKeyToSend = apiKeyPayloadFromIntent(keyIntent);
+    const seq = ++testResponseSeqRef.current;
 
     setTestingResponse(true);
     try {
       const r = await testProviderResponse({
         id: editor.mode === "edit" ? editor.connection.id : undefined,
-        baseUrl: form.baseUrl.trim(),
+        baseUrl: form.baseUrl.trim() || undefined,
         apiKey: apiKeyToSend,
         model: form.model.trim(),
         textSource: form.textSource,
@@ -726,32 +786,23 @@ export function ProviderConnectionsPanel({
         frequencyPenalty: form.frequencyPenalty,
         presencePenalty: form.presencePenalty,
         repetitionPenalty: form.repetitionPenalty,
-        stop: form.stop,
       });
+      if (testResponseSeqRef.current !== seq) return;
       setTestResponseResult(r);
-      setTest(
-        r.ok
-          ? { kind: "ok", text: `Response received (${r.latencyMs ?? "?"}ms).` }
-          : {
-              kind: "err",
-              text: r.message
-                ? `Response failed${r.status ? ` (${r.status})` : ""}: ${r.message}`
-                : "Response test failed.",
-            },
-      );
     } catch (err) {
+      if (testResponseSeqRef.current !== seq) return;
       const message = err instanceof Error ? err.message : String(err);
       setTestResponseResult({ ok: false, message });
-      setTest({ kind: "err", text: message });
     } finally {
-      setTestingResponse(false);
+      if (testResponseSeqRef.current === seq) {
+        setTestingResponse(false);
+      }
     }
   }
 
   async function activate(id: string) {
     setStatus(null);
     try {
-      // Activation answers with the whole registry, so no follow-up reload.
       const r = await setActiveProviderConnection(id);
       setRegistry(r);
     } catch (err) {
@@ -766,7 +817,7 @@ export function ProviderConnectionsPanel({
     setStatus(null);
     try {
       const created = await duplicateProviderConnection(id);
-      const r = await reload();
+      const r = await refresh();
       const fresh = r.connections.find((x) => x.id === created.id);
       setStatus({ kind: "ok", text: `Duplicated as "${created.label}".` });
       if (fresh) openEdit(fresh);
@@ -778,15 +829,14 @@ export function ProviderConnectionsPanel({
     }
   }
 
-  /** Runs only once the ConfirmModal is accepted. The app's own dialog replaces
-   *  the native window.confirm this used to open. */
   async function performRemove(c: ProviderConnection) {
     setStatus(null);
     try {
       const r = await deleteProviderConnection(c.id);
       setRegistry(r);
-      if (editor.mode === "edit" && editor.connection.id === c.id)
+      if (editor.mode === "edit" && editor.connection.id === c.id) {
         closeEditor();
+      }
       setStatus({ kind: "ok", text: `Deleted "${c.label}".` });
     } catch (err) {
       setStatus({
@@ -796,65 +846,88 @@ export function ProviderConnectionsPanel({
     }
   }
 
-  function clearKey() {
-    setForm((f) => ({ ...f, apiKey: null }));
+  function handleApiKeyChange(nextValue: string) {
+    revealSeqRef.current += 1;
+    setRevealedKey(null);
+    setRevealingKey(false);
+    if (nextValue === "") {
+      setKeyIntent("unchanged");
+      setShowKey(false);
+    } else {
+      setKeyIntent({ replace: nextValue });
+    }
+  }
+
+  function handleClearKey() {
+    revealSeqRef.current += 1;
+    setKeyIntent("clear");
     setShowKey(false);
+    setRevealedKey(null);
+    setRevealingKey(false);
   }
 
-  function restoreKey() {
-    if (editor.mode !== "edit" || !editor.connection.hasApiKey) return;
-    setKeyBusy(true);
-    getProviderApiKey(editor.connection.id)
-      .then(({ apiKey }) => {
-        // Re-loading the stored key returns the form to its clean state, so the
-        // baseline has to move with it or the form stays "dirty" forever.
-        setForm((f) => ({ ...f, apiKey }));
-        setBaseline((b) => ({ ...b, apiKey }));
-      })
-      .catch((err) => {
-        setStatus({
-          kind: "err",
-          text: err instanceof Error ? err.message : String(err),
+  function handleUndoClear() {
+    revealSeqRef.current += 1;
+    setKeyIntent("unchanged");
+    setShowKey(false);
+    setRevealedKey(null);
+    setRevealingKey(false);
+  }
+
+  function handleToggleShowKey() {
+    if (showKey) {
+      revealSeqRef.current += 1;
+      setShowKey(false);
+      setRevealedKey(null);
+      setRevealingKey(false);
+      return;
+    }
+    if (typeof keyIntent === "object") {
+      setShowKey(true);
+      return;
+    }
+    if (editor.mode === "edit" && editor.connection.hasApiKey && keyIntent === "unchanged") {
+      const seq = ++revealSeqRef.current;
+      const targetId = editor.connection.id;
+      setRevealingKey(true);
+      void getProviderApiKey(targetId)
+        .then(({ apiKey }) => {
+          if (revealSeqRef.current !== seq) return;
+          setRevealedKey(apiKey);
+          setShowKey(true);
+        })
+        .catch((err) => {
+          if (revealSeqRef.current !== seq) return;
+          setStatus({
+            kind: "err",
+            text: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          if (revealSeqRef.current === seq) {
+            setRevealingKey(false);
+          }
         });
-      })
-      .finally(() => {
-        setKeyBusy(false);
-      });
+    }
   }
-
-  function toggleShowKey() {
-    setShowKey((s) => !s);
-  }
-
-  const editable = editor.mode !== "closed";
-  const editing = editor.mode === "edit" ? editor.connection : null;
-  const isKeyCleared = form.apiKey === null;
-  const isStoredKeyActive =
-    editor.mode === "edit" && editor.connection.hasApiKey && !isKeyCleared;
 
   const apiKeyProps: ApiKeyFieldProps = {
-    value: form.apiKey,
-    onChange: (value) => setForm((f) => ({ ...f, apiKey: value })),
+    keyIntent,
+    hasStoredKey,
+    apiKeyMasked: editing?.apiKeyMasked ?? null,
+    revealedKey,
     showKey,
-    onToggleShowKey: toggleShowKey,
-    keyBusy,
-    isKeyCleared,
-    isStoredKeyActive,
-    onClearKey: clearKey,
-    onRestoreKey: restoreKey,
+    revealingKey,
+    onChange: handleApiKeyChange,
+    onToggleShowKey: handleToggleShowKey,
+    onClearKey: handleClearKey,
+    onUndoClear: handleUndoClear,
   };
-
-  /**
-   * Dirtiness, suppressed while the stored key is still in flight — the form is
-   * mid-seed then and any verdict would be wrong.
-   */
-  const dirty = !keyBusy && isConnectionDirty(form, baseline);
 
   useEffect(() => {
     onDirtyChange?.(kind, dirty);
   }, [dirty, kind, onDirtyChange]);
 
-  // Never leave a stale "dirty" behind for this kind once its editor closes.
   useEffect(() => {
     if (editor.mode === "closed") onDirtyChange?.(kind, false);
   }, [editor.mode, kind, onDirtyChange]);
@@ -874,25 +947,15 @@ export function ProviderConnectionsPanel({
         </Badge>
       );
     }
-    const style = c.apiStyle ?? "openai";
+    const dialect = IMAGE_DIALECTS[resolveImageDialect(c.apiStyle)];
     return (
       <Badge
         variant="info"
         size="xs"
         leftIcon="Palette"
-        title={
-          style === "venice"
-            ? "Venice endpoint (/image/generate)"
-            : style === "a1111"
-              ? "Local AUTOMATIC1111 / Forge WebUI (/sdapi/v1)"
-              : "OpenAI-compatible endpoint (/images/generations)"
-        }
+        title={dialect.badgeTitle}
       >
-        {style === "venice"
-          ? "Venice"
-          : style === "a1111"
-            ? "Automatic1111"
-            : "OpenAI"}
+        {dialect.shortLabel}
       </Badge>
     );
   }
@@ -913,8 +976,8 @@ export function ProviderConnectionsPanel({
         </Badge>
       );
     }
-    const style = c.apiStyle ?? "openai";
-    if (style === "a1111") return null;
+    const style = resolveImageDialect(c.apiStyle);
+    if (!isImageFeatureSupported(style, "safeMode")) return null;
     return (
       <Badge
         variant={c.safeMode ? "warning" : "outline"}
@@ -931,99 +994,109 @@ export function ProviderConnectionsPanel({
     );
   }
 
-  function renderOverrideTags(c: ProviderConnection) {
-    if (kind === "text") {
-      const isGen = registry?.generationTextProviderId === c.id;
-      const isChapter = registry?.chapterTextProviderId === c.id;
-      const isChar = registry?.characterTextProviderId === c.id;
+  function getOverrideInfo(c: ProviderConnection) {
+    if (c.kind === "text") {
+      const assignedTasks = AI_TASK_OVERRIDE_DESCRIPTORS.filter(
+        (desc) => getTaskOverrideId(registry, desc.key) === c.id,
+      );
+      const isEmbedding = registry?.embeddingTextProviderId === c.id;
       const promptWriterImages = (registry?.connections ?? []).filter(
         (img) => img.kind === "image" && img.promptProviderId === c.id,
       );
-      if (!isGen && !isChapter && !isChar && promptWriterImages.length === 0)
-        return null;
-      return (
-        <>
-          {isGen && (
-            <Badge
-              variant="accent"
-              size="xs"
-              leftIcon="Sparkles"
-              title="Dedicated provider for New Story scenario and opening turn generation"
-            >
-              New Story
-            </Badge>
-          )}
-          {isChapter && (
-            <Badge
-              variant="accent"
-              size="xs"
-              leftIcon="BookOpen"
-              title="Dedicated provider for Close Chapter summaries and opening turns"
-            >
-              Close Chapter
-            </Badge>
-          )}
-          {isChar && (
-            <Badge
-              variant="accent"
-              size="xs"
-              leftIcon="UserPlus"
-              title="Dedicated provider for Character Creator and NPC sheet generation"
-            >
-              Character Creator
-            </Badge>
-          )}
-          {promptWriterImages.map((img) => (
-            <Badge
-              key={img.id}
-              variant="accent"
-              size="xs"
-              leftIcon="Wand2"
-              title={`Writes scene image prompts for "${img.label}"`}
-            >
-              Image Prompt Writer: {img.label}
-            </Badge>
-          ))}
-        </>
-      );
+      const hasAny =
+        assignedTasks.length > 0 ||
+        isEmbedding ||
+        promptWriterImages.length > 0;
+      if (!hasAny) return { hasAny: false, node: null };
+      return {
+        hasAny: true,
+        node: (
+          <>
+            {assignedTasks.map((desc) => (
+              <Badge
+                key={desc.key}
+                variant="accent"
+                size="xs"
+                leftIcon={desc.icon}
+                title={desc.badgeTitle}
+              >
+                {desc.badgeLabel}
+              </Badge>
+            ))}
+            {isEmbedding && (
+              <Badge
+                variant="accent"
+                size="xs"
+                leftIcon="Database"
+                title="Dedicated provider for Memory Embeddings (/embeddings)"
+              >
+                Memory Embeddings
+              </Badge>
+            )}
+            {promptWriterImages.map((img) => (
+              <Badge
+                key={img.id}
+                variant="accent"
+                size="xs"
+                leftIcon="Wand2"
+                title={`Writes scene image prompts for "${img.label}"`}
+              >
+                Image Prompt Writer: {img.label}
+              </Badge>
+            ))}
+          </>
+        ),
+      };
     }
 
-    if (!c.promptProviderId) return null;
+    if (!c.promptProviderId) return { hasAny: false, node: null };
     const writer = textConnections.find((t) => t.id === c.promptProviderId);
     if (!writer) {
-      return (
-        <Badge
-          variant="warning"
-          size="xs"
-          leftIcon="AlertTriangle"
-          title={`Prompt writer "${c.promptProviderId}" no longer exists — the active text provider writes the prompt instead`}
-        >
-          prompt writer missing — using active
-        </Badge>
-      );
+      return {
+        hasAny: true,
+        node: (
+          <Badge
+            variant="warning"
+            size="xs"
+            leftIcon="AlertTriangle"
+            title={`Prompt writer "${c.promptProviderId}" no longer exists — the active text provider writes the prompt instead`}
+          >
+            prompt writer missing — using active
+          </Badge>
+        ),
+      };
     }
-    return (
-      <Badge
-        variant="accent"
-        size="xs"
-        leftIcon="Wand2"
-        title={`Scene image prompts are written by "${writer.label}"`}
-      >
-        Image Prompt Writer: {writer.label}
-      </Badge>
-    );
+    return {
+      hasAny: true,
+      node: (
+        <Badge
+          variant="accent"
+          size="xs"
+          leftIcon="Wand2"
+          title={`Scene image prompts are written by "${writer.label}"`}
+        >
+          Image Prompt Writer: {writer.label}
+        </Badge>
+      ),
+    };
   }
+
+  function renderOverrideTags(c: ProviderConnection) {
+    return getOverrideInfo(c).node;
+  }
+
+  const editable = editor.mode !== "closed";
+  const editingIsActive =
+    editor.mode === "edit" && editor.connection.id === activeId;
+  const editingOverrides = editing
+    ? getOverrideInfo(editing)
+    : { hasAny: false, node: null };
+  const isFirstOfKind = connections.length === 0;
 
   const emptyLabel =
     kind === "image"
       ? "No image providers yet. Add one to generate images for an assistant message."
       : "No connections yet. Add one to start generating.";
-
-  const editorFooterStatus = test ?? status;
-  const clearEditorStatuses = () => {
-    setTest(null);
-    setStatus(null);
-  };
 
   return (
     <Stack direction="column" align="stretch" gap="sm">
@@ -1071,24 +1144,34 @@ export function ProviderConnectionsPanel({
       {editable &&
         (kind === "image" ? (
           <ImageConnectionEditor
+            key={editing?.id ?? "create"}
             mode={editor.mode === "create" ? "create" : "edit"}
             editing={editing}
+            isActive={editingIsActive}
+            isFirstOfKind={isFirstOfKind}
+            overrideBadges={editingOverrides.node}
+            hasOverrides={editingOverrides.hasAny}
             form={form}
             setForm={setForm}
+            keyIntent={keyIntent}
             apiKey={apiKeyProps}
             models={models}
             modelSpecs={modelSpecs}
             dialectOptions={dialectOptions}
             modelsStatus={modelsStatus}
             fetchingModels={fetchingModels}
-            onFetchModels={() => void loadModels(probeTarget())}
-            testStatus={editorFooterStatus}
-            onDismissStatus={clearEditorStatuses}
+            onFetchModels={() => void runModelsProbe(probeTarget(), "models")}
+            connectionTestStatus={connectionTestStatus}
+            onDismissConnectionTestStatus={() => setConnectionTestStatus(null)}
+            footerStatus={status}
+            onDismissFooterStatus={() => setStatus(null)}
             testingConnection={testingConnection}
             busy={busy}
             dirty={dirty}
-            onSubmit={save}
-            onTest={(e) => void testCurrent(e)}
+            onSubmit={handleSubmit}
+            onSaveAndActivate={() => void persistConnection(true)}
+            onActivate={() => void handleActivateInEditor()}
+            onTest={(e) => testCurrent(e)}
             onCancel={requestCloseEditor}
             onDelete={() => {
               if (editor.mode === "edit") setPendingDelete(editor.connection);
@@ -1097,8 +1180,13 @@ export function ProviderConnectionsPanel({
           />
         ) : (
           <TextConnectionEditor
+            key={editing?.id ?? "create"}
             mode={editor.mode === "create" ? "create" : "edit"}
             editing={editing}
+            isActive={editingIsActive}
+            isFirstOfKind={isFirstOfKind}
+            overrideBadges={editingOverrides.node}
+            hasOverrides={editingOverrides.hasAny}
             form={form}
             setForm={setForm}
             apiKey={apiKeyProps}
@@ -1106,22 +1194,23 @@ export function ProviderConnectionsPanel({
             modelSpecs={modelSpecs}
             modelsStatus={modelsStatus}
             fetchingModels={fetchingModels}
-            onFetchModels={() => void loadModels(probeTarget())}
-            testStatus={editorFooterStatus}
-            onDismissStatus={clearEditorStatuses}
+            onFetchModels={() => void runModelsProbe(probeTarget(), "models")}
+            connectionTestStatus={connectionTestStatus}
+            onDismissConnectionTestStatus={() => setConnectionTestStatus(null)}
+            footerStatus={status}
+            onDismissFooterStatus={() => setStatus(null)}
             testingConnection={testingConnection}
             testingResponse={testingResponse}
-            testDrawerOpen={testDrawerOpen}
-            onToggleTestDrawer={() => setTestDrawerOpen((v) => !v)}
             testPrompt={testPrompt}
             onTestPromptChange={setTestPrompt}
             onSaveTestPrompt={(p) => void saveGlobalTestPrompt(p)}
             testResponseResult={testResponseResult}
-            onClearTestResponse={() => setTestResponseResult(null)}
             busy={busy}
             dirty={dirty}
-            onSubmit={save}
-            onTest={(e) => void testCurrent(e)}
+            onSubmit={handleSubmit}
+            onSaveAndActivate={() => void persistConnection(true)}
+            onActivate={() => void handleActivateInEditor()}
+            onTest={(e) => testCurrent(e)}
             onTestResponse={(e) => void testResponseCurrent(e)}
             onCancel={requestCloseEditor}
             onDelete={() => {
@@ -1130,8 +1219,6 @@ export function ProviderConnectionsPanel({
           />
         ))}
 
-      {/* Cancel on an editor and Close on the modal are the same act — discarding
-          the draft — so they share one dialog and one wording. */}
       {confirmDiscard && (
         <ConfirmModal
           title="Discard unsaved changes?"
@@ -1140,10 +1227,19 @@ export function ProviderConnectionsPanel({
           cancelLabel="Keep editing"
           danger
           onConfirm={() => {
+            const nextTarget = pendingEditTarget;
             setConfirmDiscard(false);
-            closeEditor();
+            setPendingEditTarget(null);
+            if (nextTarget) {
+              openEdit(nextTarget);
+            } else {
+              closeEditor();
+            }
           }}
-          onCancel={() => setConfirmDiscard(false)}
+          onCancel={() => {
+            setConfirmDiscard(false);
+            setPendingEditTarget(null);
+          }}
         />
       )}
 
@@ -1165,5 +1261,3 @@ export function ProviderConnectionsPanel({
     </Stack>
   );
 }
-
-export const ProviderConnections = ProviderConnectionsPanel;

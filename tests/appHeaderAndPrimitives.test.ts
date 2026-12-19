@@ -317,17 +317,18 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).not.toContain("settings-tab-content");
   });
 
-  it("renders TextConnectionEditor with source-filtered Slider controls and model capability chips", () => {
+  it("renders TextConnectionEditor with Direction A ConnectionEditorShell, Core Generation sliders, and collapsed Advanced Sampling summary chips", () => {
     const apiKeyProps = {
-      value: "",
-      onChange: noop,
+      keyIntent: "unchanged" as const,
+      hasStoredKey: false,
+      apiKeyMasked: null,
+      revealedKey: null,
       showKey: false,
+      revealingKey: false,
+      onChange: noop,
       onToggleShowKey: noop,
-      keyBusy: false,
-      isKeyCleared: false,
-      isStoredKeyActive: false,
       onClearKey: noop,
-      onRestoreKey: noop,
+      onUndoClear: noop,
     };
 
     const deepseekHtml = renderToStaticMarkup(
@@ -337,6 +338,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
         createElement(TextConnectionEditor, {
           mode: "create",
           editing: null,
+          isActive: false,
+          isFirstOfKind: true,
           form: {
             kind: "text",
             label: "DeepSeek Cloud",
@@ -354,10 +357,11 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
           modelsStatus: null,
           fetchingModels: false,
           onFetchModels: noop,
-          testStatus: null,
           busy: false,
           dirty: false,
           onSubmit: noop as never,
+          onSaveAndActivate: noop,
+          onActivate: noop,
           onTest: noop as never,
           onCancel: noop,
           onDelete: noop,
@@ -367,23 +371,20 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
 
     expect(deepseekHtml).toContain("base-slider");
     expect(deepseekHtml).toContain("base-tooltip-icon");
+    expect(deepseekHtml).toContain("Core Generation");
+    expect(deepseekHtml).toContain("Advanced Sampling (DeepSeek)");
+    expect(deepseekHtml).toContain("Provider defaults");
+    expect(deepseekHtml).toContain("Save &amp; Activate");
     expect(deepseekHtml).toContain('aria-label="Context Window slider"');
     expect(deepseekHtml).toContain('aria-label="Max Response Tokens slider"');
+    expect(deepseekHtml).toContain('aria-label="Temperature slider"');
     expect(deepseekHtml).toContain("Default (32,768)");
     expect(deepseekHtml).toContain("Default (1,200)");
     expect(deepseekHtml).not.toContain("Stop Sequences");
     expect(deepseekHtml).not.toContain("Timeout (s)");
-    expect(deepseekHtml).toContain('aria-label="Temperature slider"');
-    expect(deepseekHtml).toContain('aria-label="Top P slider"');
-    expect(deepseekHtml).toContain('aria-label="Frequency Penalty slider"');
-    expect(deepseekHtml).toContain('aria-label="Presence Penalty slider"');
-    // DeepSeek does not render extended local sampler sliders
+    // Optional sampling sliders are collapsed inside the Accordion by default
     expect(deepseekHtml).not.toContain('aria-label="Top K slider"');
     expect(deepseekHtml).not.toContain('aria-label="Min P slider"');
-    expect(deepseekHtml).not.toContain('aria-label="Top A slider"');
-    expect(deepseekHtml).not.toContain(
-      'aria-label="Repetition Penalty slider"',
-    );
 
     const openrouterHtml = renderToStaticMarkup(
       createElement(
@@ -392,6 +393,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
         createElement(TextConnectionEditor, {
           mode: "edit",
           editing: null,
+          isActive: true,
+          isFirstOfKind: false,
           form: {
             kind: "text",
             label: "OpenRouter",
@@ -416,10 +419,11 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
           modelsStatus: null,
           fetchingModels: false,
           onFetchModels: noop,
-          testStatus: null,
           busy: false,
           dirty: false,
           onSubmit: noop as never,
+          onSaveAndActivate: noop,
+          onActivate: noop,
           onTest: noop as never,
           onCancel: noop,
           onDelete: noop,
@@ -427,10 +431,10 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
       ),
     );
 
-    expect(openrouterHtml).toContain("Top K");
-    expect(openrouterHtml).toContain("Min P");
-    expect(openrouterHtml).toContain("Top A");
-    expect(openrouterHtml).toContain("Repetition Penalty");
+    // Collapsed Accordion summary displays active custom override chips
+    expect(openrouterHtml).toContain("2 custom");
+    expect(openrouterHtml).toContain("Min P 0.05");
+    expect(openrouterHtml).toContain("Top A 0.1");
     expect(openrouterHtml).toContain("Model max context:");
     expect(openrouterHtml).toContain("200,000");
     expect(openrouterHtml).toContain("Model max output:");
@@ -483,17 +487,18 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     });
   });
 
-  it("renders unified compact footer status, Test response button, and Global Test Prompt drawer with response metadata", () => {
+  it("renders inline Live Response Test card, Reset test prompt button, and footer status banner", () => {
     const apiKeyProps = {
-      value: "",
-      onChange: noop,
+      keyIntent: "unchanged" as const,
+      hasStoredKey: false,
+      apiKeyMasked: null,
+      revealedKey: null,
       showKey: false,
+      revealingKey: false,
+      onChange: noop,
       onToggleShowKey: noop,
-      keyBusy: false,
-      isKeyCleared: false,
-      isStoredKeyActive: false,
       onClearKey: noop,
-      onRestoreKey: noop,
+      onUndoClear: noop,
     };
 
     const html = renderToStaticMarkup(
@@ -503,6 +508,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
         createElement(TextConnectionEditor, {
           mode: "edit",
           editing: null,
+          isActive: true,
+          isFirstOfKind: false,
           form: {
             kind: "text",
             label: "DeepSeek Cloud",
@@ -520,10 +527,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
           modelsStatus: { kind: "ok", text: "1 model loaded." },
           fetchingModels: false,
           onFetchModels: noop,
-          testStatus: { kind: "ok", text: "Response received (312ms)." },
-          onDismissStatus: noop,
-          testDrawerOpen: true,
-          onToggleTestDrawer: noop,
+          footerStatus: { kind: "ok", text: "Saved." },
+          onDismissFooterStatus: noop,
           testPrompt: "Say hello in one sentence.",
           onTestPromptChange: noop,
           onSaveTestPrompt: noop,
@@ -541,6 +546,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
           busy: false,
           dirty: false,
           onSubmit: noop as never,
+          onSaveAndActivate: noop,
+          onActivate: noop,
           onTest: noop as never,
           onTestResponse: noop as never,
           onCancel: noop,
@@ -551,14 +558,15 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
 
     expect(html).toContain('data-variant="inline" data-tone="ok"');
     expect(html).toContain("1 model loaded.");
-    expect(html).toContain("base-card base-card--panel base-card--pad-xs");
-    expect(html).toContain("Test Response Prompt");
-    expect(html).toContain("Say hello in one sentence.");
+    expect(html).toContain("Live Response Test");
+    expect(html).toContain("Custom test prompt");
+    expect(html).toContain("Global test prompt — shared across connections");
+    expect(html).toContain('aria-label="Reset test prompt"');
     expect(html).toContain("Hello! Systems are online and ready.");
     expect(html).toContain("312ms");
     expect(html).toContain("12 in · 8 out");
     expect(html).toContain('data-variant="banner" data-tone="ok"');
-    expect(html).toContain("Response received (312ms).");
+    expect(html).toContain("Saved.");
     expect(html).toContain("Test response");
   });
 
@@ -665,17 +673,18 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(html).not.toContain("base-form-grid");
   });
 
-  it("renders ImageConnectionEditor with vertical connection stack, SimpleSelect rightElement, SwitchRow tooltip, and A1111 Slider controls", () => {
+  it("renders ImageConnectionEditor with Direction A shell, IMAGE_DIALECTS gating, collapsed Additional Options, and calm Forge Couple summary", () => {
     const apiKeyProps = {
-      value: "",
-      onChange: noop,
+      keyIntent: "unchanged" as const,
+      hasStoredKey: false,
+      apiKeyMasked: null,
+      revealedKey: null,
       showKey: false,
+      revealingKey: false,
+      onChange: noop,
       onToggleShowKey: noop,
-      keyBusy: false,
-      isKeyCleared: false,
-      isStoredKeyActive: false,
       onClearKey: noop,
-      onRestoreKey: noop,
+      onUndoClear: noop,
     };
 
     const veniceHtml = renderToStaticMarkup(
@@ -685,6 +694,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
         createElement(ImageConnectionEditor, {
           mode: "create",
           editing: null,
+          isActive: false,
+          isFirstOfKind: true,
           form: {
             kind: "image",
             label: "Venice Images",
@@ -700,6 +711,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
             hideWatermark: true,
           },
           setForm: noop as never,
+          keyIntent: "unchanged",
           apiKey: apiKeyProps,
           models: ["flux-dev"],
           modelSpecs: {
@@ -711,10 +723,11 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
           modelsStatus: null,
           fetchingModels: false,
           onFetchModels: noop,
-          testStatus: null,
           busy: false,
           dirty: false,
           onSubmit: noop as never,
+          onSaveAndActivate: noop,
+          onActivate: noop,
           onTest: noop as never,
           onCancel: noop,
           onDelete: noop,
@@ -723,11 +736,15 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
       ),
     );
 
-    expect(veniceHtml).toContain("API Style &amp; Connection");
+    expect(veniceHtml).toContain("Connection &amp; Endpoint");
     expect(veniceHtml).toContain("Connection Name");
+    expect(veniceHtml).toContain("Canvas &amp; Prompting");
     expect(veniceHtml).toContain("Style Preset");
     expect(veniceHtml).toContain("Fetch styles");
-    expect(veniceHtml).toContain("Hide Watermark");
+    expect(veniceHtml).toContain("Aspect Ratio");
+    // Hide Watermark is folded into collapsed Additional Options with summary chip
+    expect(veniceHtml).toContain("Additional Options");
+    expect(veniceHtml).toContain("Hide watermark");
     expect(veniceHtml).toContain("base-tooltip-icon");
     expect(veniceHtml).toContain("Prompt limit: 1500 characters.");
     expect(veniceHtml).not.toContain('aria-label="Steps slider"');
@@ -739,6 +756,8 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
         createElement(ImageConnectionEditor, {
           mode: "edit",
           editing: null,
+          isActive: true,
+          isFirstOfKind: false,
           form: {
             kind: "image",
             label: "Local Forge SDXL",
@@ -752,6 +771,7 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
             cfgScale: 6.5,
           },
           setForm: noop as never,
+          keyIntent: "unchanged",
           apiKey: apiKeyProps,
           models: ["sd_xl_base_1.0.safetensors"],
           modelSpecs: {},
@@ -763,10 +783,11 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
           modelsStatus: { kind: "ok", text: "1 checkpoint loaded." },
           fetchingModels: false,
           onFetchModels: noop,
-          testStatus: null,
           busy: false,
           dirty: false,
           onSubmit: noop as never,
+          onSaveAndActivate: noop,
+          onActivate: noop,
           onTest: noop as never,
           onCancel: noop,
           onDelete: noop,
@@ -778,7 +799,9 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(a1111Html).toContain("Checkpoint");
     expect(a1111Html).toContain('aria-label="Steps slider"');
     expect(a1111Html).toContain('aria-label="CFG scale slider"');
-    expect(a1111Html).toContain("Forge Couple detected in this WebUI");
+    expect(a1111Html).toContain("Character Regions (Forge Couple)");
+    expect(a1111Html).toContain("Active · Horizontal");
+    expect(a1111Html).not.toContain("What this WebUI offers");
     expect(a1111Html).not.toContain("Style Preset");
     expect(a1111Html).not.toContain("Hide Watermark");
   });

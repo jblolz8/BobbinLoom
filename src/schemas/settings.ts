@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IMAGE_API_STYLE_IDS } from "./imageDialects";
 import { AI_TASK_KEYS } from "./settingsDefaults";
 import { TEXT_PROVIDER_SOURCE_IDS } from "./textProviderSources";
 import {
@@ -26,8 +27,18 @@ export type ProviderKind = z.infer<typeof ProviderKindSchema>;
  *  (negative_prompt, seed, variants, style_preset, safe_mode); `a1111` =
  *  AUTOMATIC1111 / Forge's native /sdapi/v1 API, served from the WebUI ROOT
  *  (no /v1 prefix), with the checkpoint chosen per request. */
-export const ImageApiStyleSchema = z.enum(["openai", "venice", "a1111"]);
+export const ImageApiStyleSchema = z.enum(IMAGE_API_STYLE_IDS);
 export type ImageApiStyle = z.infer<typeof ImageApiStyleSchema>;
+
+export {
+  IMAGE_API_STYLE_IDS,
+  IMAGE_DIALECTS,
+  IMAGE_DIALECT_LIST,
+  isImageFeatureSupported,
+  resolveImageDialect,
+  type ImageDialectFeature,
+  type ImageDialectSpec,
+} from "./imageDialects";
 
 /** Which way Forge Couple splits the canvas, in its OWN spelling: the value
  *  goes on the wire verbatim (`direction` in the 17-argument alwayson

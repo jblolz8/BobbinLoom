@@ -57,9 +57,9 @@ const ProviderConnectionBody = z
     apiStyle: ImageApiStyleSchema.optional(),
     safeMode: z.boolean().optional(),
     size: z.string().optional(),
-    aspectRatio: z.string().optional(),
+    aspectRatio: z.string().nullable().optional(),
     promptProviderId: z.string().nullable().optional(),
-    stylePreset: z.string().optional(),
+    stylePreset: z.string().nullable().optional(),
     hideWatermark: z.boolean().optional(),
     variants: z.number().int().min(1).max(4).optional(),
     /** Venice `seed` for every generation this connection makes. On the body
@@ -69,10 +69,10 @@ const ProviderConnectionBody = z
     /** A1111 sampling controls and its per-connection timeout. On the body
      *  schema for the same reason as every field above: zod strips what is not
      *  declared, so an undeclared field is a setting the editor can never save. */
-    steps: z.number().int().min(1).max(150).optional(),
-    cfgScale: z.number().min(0).max(30).optional(),
-    sampler: z.string().optional(),
-    scheduler: z.string().optional(),
+    steps: z.number().int().min(1).max(150).nullable().optional(),
+    cfgScale: z.number().min(0).max(30).nullable().optional(),
+    sampler: z.string().nullable().optional(),
+    scheduler: z.string().nullable().optional(),
     timeoutMs: z.number().int().min(1000).nullable().optional(),
     /** Forge Couple regions (a1111 only). On the body schema for the same reason
      *  as every field above: zod strips what is not declared, so an undeclared
@@ -102,9 +102,9 @@ const TestConnectionBody = z
   .object({
     id: z.string().optional(),
     baseUrl: HttpBaseUrlSchema.optional(),
-    apiKey: z.string().optional(),
-    /** Same dialect rule as the models probe: a saved `id` wins, a draft states
-     *  its own style so an unsaved a1111 connection is not tested against
+    apiKey: z.string().nullable().optional(),
+    /** Same dialect rule as the models probe: a saved `id` wins unless a draft
+     *  overrides its style so an unsaved a1111 connection is not tested against
      *  `/v1/models`. */
     apiStyle: ImageApiStyleSchema.optional(),
   })
@@ -126,7 +126,7 @@ const ModelsBody = z
   .object({
     id: z.string().optional(),
     baseUrl: HttpBaseUrlSchema.optional(),
-    apiKey: z.string().optional(),
+    apiKey: z.string().nullable().optional(),
     /** Optional model-list flavor, forwarded upstream as `?type=` — image
      *  endpoints (Venice) list image checkpoints under `type=image`. */
     type: z.string().optional(),

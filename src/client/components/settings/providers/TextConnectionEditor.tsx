@@ -2,15 +2,35 @@ import {
   type Dispatch,
   type FormEvent,
   type MouseEvent,
+  type ReactNode,
   type SetStateAction,
 } from "react";
+import type { TextJsonMode } from "../../../../schemas";
 import {
+  DEFAULT_PROVIDER_TEST_PROMPT,
+  getSourceParamSpec,
+  isBuiltInCloudBaseUrl,
+  isParamSupportedBySource,
+  OPTIONAL_TEXT_SAMPLER_KEYS,
+  type OptionalTextSamplerKey,
+  resolveTextProviderSource,
+  TEXT_PROVIDER_SOURCE_LIST,
+  TEXT_PROVIDER_SOURCES,
+  type TextProviderSource,
+} from "../../../../schemas/textProviderSources";
+import type {
+  ConnectionTestResponseResult,
+  ProviderConnection,
+  ProviderConnectionPayload,
+  ProviderModelCapabilities,
+} from "../../../api";
+import {
+  Accordion,
   Badge,
   Button,
   Card,
   FormGrid,
   FormSection,
-  Header,
   Icon,
   SimpleSelect,
   Slider,
@@ -19,33 +39,11 @@ import {
   Text,
   TextInput,
 } from "../../base";
-import type {
-  ConnectionTestResponseResult,
-  ProviderConnection,
-  ProviderConnectionPayload,
-  ProviderModelCapabilities,
-} from "../../../api";
-import type { TextJsonMode } from "../../../../schemas";
-import {
-  DEFAULT_PROVIDER_TEST_PROMPT,
-  OPTIONAL_TEXT_SAMPLER_KEYS,
-  TEXT_PROVIDER_SOURCES,
-  TEXT_PROVIDER_SOURCE_LIST,
-  getSourceParamSpec,
-  isBuiltInCloudBaseUrl,
-  isParamSupportedBySource,
-  resolveTextProviderSource,
-  type OptionalTextSamplerKey,
-  type TextProviderSource,
-} from "../../../../schemas/textProviderSources";
 import { ApiKeyField, type ApiKeyFieldProps } from "./ApiKeyField";
-import { EditorActionBar, type EditorFooterStatus } from "./EditorActionBar";
-
-type EditorStatus = {
-  kind: "ok" | "err" | "warn";
-  text: string;
-  detail?: string;
-} | null;
+import {
+  ConnectionEditorShell,
+  type EditorStatusMessage,
+} from "./ConnectionEditorShell";
 
 const SOURCE_OPTIONS = TEXT_PROVIDER_SOURCE_LIST.map((src) => ({
   value: src.id,
@@ -55,34 +53,34 @@ const SOURCE_OPTIONS = TEXT_PROVIDER_SOURCE_LIST.map((src) => ({
 
 export type TextConnectionEditorProps = {
   mode: "create" | "edit";
-  /** The connection being edited (null while creating). */
   editing: ProviderConnection | null;
+  isActive: boolean;
+  isFirstOfKind: boolean;
+  overrideBadges?: ReactNode;
+  hasOverrides?: boolean;
   form: ProviderConnectionPayload;
   setForm: Dispatch<SetStateAction<ProviderConnectionPayload>>;
   apiKey: ApiKeyFieldProps;
-  /** Models from the last probe, with its status and per-model capabilities. */
   models: string[];
   modelSpecs?: ProviderModelCapabilities;
-  modelsStatus: EditorStatus;
+  modelsStatus: EditorStatusMessage;
   fetchingModels: boolean;
   onFetchModels: () => void;
-  testStatus: EditorFooterStatus;
-  onDismissStatus?: () => void;
+  connectionTestStatus?: EditorStatusMessage;
+  onDismissConnectionTestStatus?: () => void;
+  footerStatus?: EditorStatusMessage;
+  onDismissFooterStatus?: () => void;
   testingConnection?: boolean;
   testingResponse?: boolean;
-  testDrawerOpen?: boolean;
-  onToggleTestDrawer?: () => void;
   testPrompt?: string;
   onTestPromptChange?: (nextPrompt: string) => void;
   onSaveTestPrompt?: (promptToSave: string) => void;
   testResponseResult?: ConnectionTestResponseResult | null;
-  onClearTestResponse?: () => void;
   busy: boolean;
-  /** The form differs from what was loaded/saved. Gates Save in EDIT mode: a
-   *  create form is seeded from its own baseline, so gating that too would make a
-   *  new connection unsaveable. */
   dirty: boolean;
   onSubmit: (e: FormEvent) => void;
+  onSaveAndActivate: () => void;
+  onActivate: () => void;
   onTest: (e: MouseEvent) => void;
   onTestResponse?: (e: MouseEvent) => void;
   onCancel: () => void;
@@ -92,6 +90,10 @@ export type TextConnectionEditorProps = {
 export function TextConnectionEditor({
   mode,
   editing,
+  isActive,
+  isFirstOfKind,
+  overrideBadges,
+  hasOverrides = false,
   form,
   setForm,
   apiKey,
@@ -100,20 +102,21 @@ export function TextConnectionEditor({
   modelsStatus,
   fetchingModels,
   onFetchModels,
-  testStatus,
-  onDismissStatus,
+  connectionTestStatus = null,
+  onDismissConnectionTestStatus,
+  footerStatus = null,
+  onDismissFooterStatus,
   testingConnection = false,
   testingResponse = false,
-  testDrawerOpen = false,
-  onToggleTestDrawer,
   testPrompt = DEFAULT_PROVIDER_TEST_PROMPT,
   onTestPromptChange,
   onSaveTestPrompt,
   testResponseResult = null,
-  onClearTestResponse,
   busy,
   dirty,
   onSubmit,
+  onSaveAndActivate,
+  onActivate,
   onTest,
   onTestResponse,
   onCancel,
@@ -130,9 +133,13 @@ export function TextConnectionEditor({
     isParamSupportedBySource(currentSource, key),
   );
 
-  const activeSamplerCount = supportedOptionalSamplers.filter(
-    (key) => form[key] != null,
-  ).length;
+  const activeSamplers = supportedOptionalSamplers
+    .filter((key) => form[key] != null)
+    .map((key) => ({
+      key,
+      label: getSourceParamSpec(currentSource, key).label,
+      value: form[key] as number,
+    }));
 
   const selectedModelCaps = form.model ? modelSpecs[form.model] : undefined;
   const reportedContextLength = selectedModelCaps?.contextLength;
@@ -145,12 +152,9 @@ export function TextConnectionEditor({
         ...prev,
         textSource: nextSource,
       };
-      // Auto-fill the Base URL when switching to a cloud source if the field is empty
-      // or currently holds one of the built-in cloud URLs, while keeping custom URLs intact.
       if (isBuiltInCloudBaseUrl(prev.baseUrl)) {
         next.baseUrl = nextSpec.defaultBaseUrl;
       }
-      // Clamp temperature if the new source has a stricter ceiling (e.g. Moonshot AI 0–1).
       const nextTempSpec = getSourceParamSpec(nextSource, "temperature");
       if (
         typeof next.temperature === "number" &&
@@ -177,154 +181,213 @@ export function TextConnectionEditor({
     form.baseUrl.trim().replace(/\/+$/, "") !==
       sourceSpec.defaultBaseUrl.replace(/\/+$/, "");
 
-  const isDrawerVisible =
-    testDrawerOpen || Boolean(testResponseResult) || testingResponse;
   const isPromptModified = testPrompt.trim() !== DEFAULT_PROVIDER_TEST_PROMPT;
+  const anyBusy = busy || testingConnection || testingResponse;
 
   return (
-    <Card as="form" variant="elevated" padding="md" onSubmit={onSubmit}>
-      <Stack direction="column" align="stretch" gap="sm">
-        <Header
-          variant="panel"
-          bordered
-          title={
-            mode === "create"
-              ? "New Text Provider Connection"
-              : `Edit: ${editing?.label ?? ""}`
+    <ConnectionEditorShell
+      kind="text"
+      mode={mode}
+      title={mode === "edit" ? (editing?.label ?? form.label) : form.label}
+      isActive={isActive}
+      isFirstOfKind={isFirstOfKind}
+      overrideBadges={overrideBadges}
+      hasOverrides={hasOverrides}
+      dirty={dirty}
+      busy={busy}
+      testingConnection={testingConnection}
+      testingResponse={testingResponse}
+      connectionTestStatus={connectionTestStatus}
+      onDismissConnectionTestStatus={onDismissConnectionTestStatus}
+      onTestConnection={onTest}
+      footerStatus={footerStatus}
+      onDismissFooterStatus={onDismissFooterStatus}
+      onSubmit={onSubmit}
+      onSaveAndActivate={onSaveAndActivate}
+      onActivate={onActivate}
+      onCancel={onCancel}
+      onDelete={onDelete}
+      sourceControl={
+        <SimpleSelect<TextProviderSource>
+          label="Chat Completion Source"
+          tooltip={sourceSpec.description}
+          size="sm"
+          variant="filled"
+          fullWidth
+          value={currentSource}
+          onChange={handleSourceChange}
+          options={SOURCE_OPTIONS}
+          aria-label="Chat Completion Source"
+        />
+      }
+      nameControl={
+        <TextInput
+          label="Connection Name"
+          tooltip="A friendly display name to identify this connection in your provider list."
+          size="sm"
+          value={form.label}
+          onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
+          placeholder={`e.g. ${sourceSpec.label}`}
+        />
+      }
+      baseUrlControl={
+        <TextInput
+          label="Base URL"
+          tooltip="The root OpenAI-compatible API endpoint (e.g. https://openrouter.ai/api/v1 or http://localhost:1234/v1)."
+          size="sm"
+          value={form.baseUrl}
+          onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
+          placeholder={sourceSpec.baseUrlPlaceholder}
+          leftIcon={<Icon name="Globe" size={13} />}
+          rightElement={
+            showResetBaseUrl ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                leftIcon="RotateCcw"
+                onClick={() =>
+                  setForm((f) => ({
+                    ...f,
+                    baseUrl: sourceSpec.defaultBaseUrl,
+                  }))
+                }
+                title={`Reset to default ${sourceSpec.label} URL (${sourceSpec.defaultBaseUrl})`}
+              >
+                Default
+              </Button>
+            ) : undefined
           }
         />
+      }
+      apiKeyControl={<ApiKeyField {...apiKey} />}
+      modelControl={
+        <Stack direction="column" align="stretch" gap="2xs">
+          <FormGrid cols={models.length > 0 ? "2-asymmetric" : 1} gap="xs">
+            <TextInput
+              label="Model ID"
+              tooltip="The model identifier sent in chat completion requests. Click Fetch models to query available models from the server."
+              size="sm"
+              value={form.model}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, model: e.target.value }))
+              }
+              placeholder={sourceSpec.modelPlaceholder}
+              leftIcon={<Icon name="Cpu" size={13} />}
+              rightElement={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={onFetchModels}
+                  disabled={
+                    fetchingModels ||
+                    testingConnection ||
+                    busy ||
+                    (mode !== "edit" && !form.baseUrl.trim())
+                  }
+                  isLoading={fetchingModels}
+                  leftIcon="RefreshCw"
+                  aria-label="Fetch models"
+                >
+                  Fetch models
+                </Button>
+              }
+            />
+            {models.length > 0 && (
+              <SimpleSelect
+                label={`Fetched Models (${models.length})`}
+                size="sm"
+                variant="filled"
+                fullWidth
+                value={models.includes(form.model) ? form.model : ""}
+                onChange={(selectedModel) => {
+                  if (selectedModel) {
+                    setForm((f) => ({
+                      ...f,
+                      model: selectedModel,
+                    }));
+                  }
+                }}
+                placeholder={`Select fetched model (${models.length})…`}
+                options={models.map((m) => {
+                  const caps = modelSpecs[m];
+                  const ctxLabel = caps?.contextLength
+                    ? ` (${Math.round(caps.contextLength / 1024)}k ctx)`
+                    : "";
+                  return {
+                    value: m,
+                    label: `${m}${ctxLabel}`,
+                    icon: <Icon name="Cpu" size={12} />,
+                  };
+                })}
+                aria-label="Fetched models"
+              />
+            )}
+          </FormGrid>
+          {modelsStatus && (
+            <StatusMessage variant="inline" tone={modelsStatus.kind}>
+              {modelsStatus.text}
+            </StatusMessage>
+          )}
+        </Stack>
+      }
+    >
+      {/* Core Generation (always visible, roomy 2-up rows) */}
+      <FormSection icon="Sliders" title="Core Generation">
+        <Stack direction="column" align="stretch" gap="xs">
+          <FormGrid cols={2} gap="sm">
+            <Slider
+              label={tempSpec.label}
+              rangeHint={tempSpec.rangeHint}
+              description={tempSpec.description}
+              min={tempSpec.min}
+              max={tempSpec.max}
+              step={tempSpec.step}
+              defaultPreview={tempSpec.defaultPreview}
+              value={form.temperature}
+              onChange={(val) =>
+                setForm((f) => ({
+                  ...f,
+                  temperature:
+                    val === null || val === undefined ? undefined : val,
+                }))
+              }
+            />
 
-        <FormSection icon="Plug" title="Chat Completion Source & Connection">
-          <Stack direction="column" align="stretch" gap="xs">
-            <SimpleSelect<TextProviderSource>
-              label="Chat Completion Source"
-              tooltip={sourceSpec.description}
+            <SimpleSelect
+              label="JSON Response Mode"
+              tooltip="Controls whether requests include response_format: { type: 'json_object' }. Keep on Auto for standard APIs; switch to Off for local GGUF or reasoning models that reject json_object."
               size="sm"
               variant="filled"
               fullWidth
-              value={currentSource}
-              onChange={handleSourceChange}
-              options={SOURCE_OPTIONS}
-              aria-label="Chat Completion Source"
-              helperText={sourceSpec.description}
+              value={form.jsonMode === "off" ? "off" : "auto"}
+              onChange={(val) => {
+                const nextMode: TextJsonMode | null =
+                  val === "off" ? "off" : null;
+                setForm((f) => ({ ...f, jsonMode: nextMode }));
+              }}
+              options={[
+                {
+                  value: "auto",
+                  label: "Auto (json_object)",
+                  icon: <Icon name="Braces" size={12} />,
+                },
+                {
+                  value: "off",
+                  label: "Off — Prompt-only (GGUF / Reasoning)",
+                  icon: <Icon name="FileText" size={12} />,
+                },
+              ]}
+              aria-label="JSON Response Mode"
             />
+          </FormGrid>
 
-            <TextInput
-              label="Connection Name"
-              tooltip="A friendly display name to identify this connection in your provider list."
-              size="sm"
-              value={form.label}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, label: e.target.value }))
-              }
-              placeholder={`e.g. ${sourceSpec.label}`}
-            />
-
-            <TextInput
-              label="Base URL"
-              tooltip="The root OpenAI-compatible API endpoint (e.g. https://openrouter.ai/api/v1 or http://localhost:1234/v1)."
-              size="sm"
-              value={form.baseUrl}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, baseUrl: e.target.value }))
-              }
-              placeholder={sourceSpec.baseUrlPlaceholder}
-              leftIcon={<Icon name="Globe" size={13} />}
-              rightElement={
-                showResetBaseUrl ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    leftIcon="RotateCcw"
-                    onClick={() =>
-                      setForm((f) => ({
-                        ...f,
-                        baseUrl: sourceSpec.defaultBaseUrl,
-                      }))
-                    }
-                    title={`Reset to default ${sourceSpec.label} URL (${sourceSpec.defaultBaseUrl})`}
-                  >
-                    Default
-                  </Button>
-                ) : undefined
-              }
-            />
-
-            <ApiKeyField {...apiKey} />
-
-            <Stack direction="column" align="stretch" gap="2xs">
-              <TextInput
-                label="Model ID"
-                tooltip="The model identifier sent in chat completion requests. Click Fetch to query available models from the server."
-                size="sm"
-                value={form.model}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, model: e.target.value }))
-                }
-                placeholder={sourceSpec.modelPlaceholder}
-                leftIcon={<Icon name="Cpu" size={13} />}
-                rightElement={
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={onFetchModels}
-                    disabled={
-                      fetchingModels ||
-                      busy ||
-                      (mode !== "edit" && !form.baseUrl.trim())
-                    }
-                    isLoading={fetchingModels}
-                    leftIcon="RefreshCw"
-                  >
-                    Fetch
-                  </Button>
-                }
-              />
-              {models.length > 0 && (
-                <SimpleSelect
-                  size="xs"
-                  variant="filled"
-                  fullWidth
-                  value={models.includes(form.model) ? form.model : ""}
-                  onChange={(selectedModel) => {
-                    if (selectedModel) {
-                      setForm((f) => ({
-                        ...f,
-                        model: selectedModel,
-                      }));
-                    }
-                  }}
-                  placeholder={`Select fetched model (${models.length})…`}
-                  options={models.map((m) => {
-                    const caps = modelSpecs[m];
-                    const ctxLabel = caps?.contextLength
-                      ? ` (${Math.round(caps.contextLength / 1024)}k ctx)`
-                      : "";
-                    return {
-                      value: m,
-                      label: `${m}${ctxLabel}`,
-                      icon: <Icon name="Cpu" size={12} />,
-                    };
-                  })}
-                />
-              )}
-              {modelsStatus && (
-                <StatusMessage variant="inline" tone={modelsStatus.kind}>
-                  {modelsStatus.text}
-                </StatusMessage>
-              )}
-            </Stack>
-          </Stack>
-        </FormSection>
-
-        <FormSection icon="Sliders" title="Context, Output & Format">
-          <FormGrid cols={2} gap="xs">
+          <FormGrid cols={2} gap="sm">
             <Slider
               label="Context Window"
               rangeHint="tokens"
-              description="Total token budget for prompt assembly (system modules, lorebooks, character state, and chat history). Defaults to 32,768 tokens."
+              description="Total token budget for prompt assembly. Defaults to 32,768 tokens."
               min={2048}
               max={2000000}
               sliderMax={
@@ -402,64 +465,40 @@ export function TextConnectionEditor({
               }
             />
           </FormGrid>
+        </Stack>
+      </FormSection>
 
-          <SimpleSelect
-            label="JSON Response Mode"
-            tooltip="Controls whether requests include response_format: { type: 'json_object' }. Keep on Auto for standard APIs; switch to Off for local GGUF or reasoning models that reject json_object."
-            size="sm"
-            variant="filled"
-            fullWidth
-            value={form.jsonMode === "off" ? "off" : "auto"}
-            onChange={(val) => {
-              const nextMode: TextJsonMode | null =
-                val === "off" ? "off" : null;
-              setForm((f) => ({ ...f, jsonMode: nextMode }));
-            }}
-            options={[
-              {
-                value: "auto",
-                label: "Auto (json_object)",
-                icon: <Icon name="Braces" size={12} />,
-              },
-              {
-                value: "off",
-                label: "Off — Prompt-only (GGUF / Reasoning)",
-                icon: <Icon name="FileText" size={12} />,
-              },
-            ]}
-          />
-        </FormSection>
-
-        <FormSection
+      {/* Progressive Disclosure: Optional Sampling Parameters */}
+      {supportedOptionalSamplers.length > 0 && (
+        <Accordion
           icon="Sparkles"
-          title={`Sampling & Penalties (${sourceSpec.shortLabel})`}
+          title={`Advanced Sampling (${sourceSpec.shortLabel})`}
+          variant="panel"
+          defaultOpen={false}
           badge={
-            activeSamplerCount > 0 ? (
+            activeSamplers.length > 0 ? (
               <Badge variant="accent" size="xs" pill>
-                {activeSamplerCount} custom
+                {activeSamplers.length} custom
               </Badge>
             ) : undefined
           }
+          summary={
+            <Stack direction="row" align="center" gap="2xs" wrap>
+              {activeSamplers.length > 0 ? (
+                activeSamplers.map((item) => (
+                  <Badge key={item.key} variant="neutral" size="xs">
+                    {item.label} {item.value}
+                  </Badge>
+                ))
+              ) : (
+                <Badge variant="outline" size="xs">
+                  Provider defaults
+                </Badge>
+              )}
+            </Stack>
+          }
         >
           <FormGrid cols={2} gap="xs">
-            <Slider
-              label={tempSpec.label}
-              rangeHint={tempSpec.rangeHint}
-              description={tempSpec.description}
-              min={tempSpec.min}
-              max={tempSpec.max}
-              step={tempSpec.step}
-              defaultPreview={tempSpec.defaultPreview}
-              value={form.temperature}
-              onChange={(val) =>
-                setForm((f) => ({
-                  ...f,
-                  temperature:
-                    val === null || val === undefined ? undefined : val,
-                }))
-              }
-            />
-
             {supportedOptionalSamplers.map((paramKey) => {
               const spec = getSourceParamSpec(currentSource, paramKey);
               return (
@@ -482,198 +521,170 @@ export function TextConnectionEditor({
               );
             })}
           </FormGrid>
-        </FormSection>
+        </Accordion>
+      )}
 
-        <EditorActionBar
-          mode={mode}
-          busy={busy}
-          dirty={dirty}
-          testingConnection={testingConnection}
-          testingResponse={testingResponse}
-          testDrawerOpen={isDrawerVisible}
-          drawerContent={
-            isDrawerVisible ? (
-              <Card variant="panel" padding="xs">
-                <Stack direction="column" align="stretch" gap="xs">
-                  <Stack
-                    direction="row"
-                    align="center"
-                    justify="between"
-                    gap="xs"
-                  >
-                    <Stack direction="row" align="center" gap="2xs">
-                      <Icon
-                        name="MessageSquare"
-                        size={13}
-                        className="text-accent-highlight"
-                      />
-                      <Text
-                        as="span"
-                        size="xs"
-                        weight="semibold"
-                        tone="primary"
-                      >
-                        Test Response Prompt
-                      </Text>
-                      <Badge variant="neutral" size="xs">
-                        Global
-                      </Badge>
-                    </Stack>
-                    <Stack direction="row" align="center" gap="2xs">
-                      {isPromptModified && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          leftIcon="RotateCcw"
-                          onClick={() => {
-                            onTestPromptChange?.(DEFAULT_PROVIDER_TEST_PROMPT);
-                            onSaveTestPrompt?.(DEFAULT_PROVIDER_TEST_PROMPT);
-                          }}
-                          title="Reset to default global test prompt"
-                        >
-                          Reset
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        iconOnly
-                        leftIcon="X"
-                        onClick={() => {
-                          onClearTestResponse?.();
-                          if (testDrawerOpen) onToggleTestDrawer?.();
-                        }}
-                        aria-label="Close test prompt drawer"
-                        title="Close"
-                      />
-                    </Stack>
-                  </Stack>
+      {/* Dedicated Inline Live Response Test Card */}
+      {onTestResponse && (
+        <Card variant="panel" padding="sm">
+          <Stack direction="column" align="stretch" gap="xs">
+            <Stack
+              direction="row"
+              align="center"
+              justify="between"
+              gap="xs"
+              wrap
+            >
+              <Stack direction="row" align="center" gap="xs">
+                <Icon
+                  name="MessageSquare"
+                  size={14}
+                  className="text-accent-highlight"
+                />
+                <Text as="span" size="xs" weight="semibold" tone="primary">
+                  Live Response Test
+                </Text>
+              </Stack>
 
-                  <TextInput
+              <Stack direction="row" align="center" gap="2xs">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={onTestResponse}
+                  disabled={anyBusy}
+                  isLoading={testingResponse}
+                  leftIcon="Send"
+                >
+                  Test response
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  leftIcon="RotateCcw"
+                  disabled={anyBusy || !isPromptModified}
+                  onClick={() => {
+                    onTestPromptChange?.(DEFAULT_PROVIDER_TEST_PROMPT);
+                    onSaveTestPrompt?.(DEFAULT_PROVIDER_TEST_PROMPT);
+                  }}
+                  aria-label="Reset test prompt"
+                  title="Reset test prompt to default"
+                />
+              </Stack>
+            </Stack>
+
+            <Accordion
+              title="Custom test prompt"
+              size="sm"
+              variant="ghost"
+              titleTone="subtle"
+              defaultOpen={false}
+              badge={
+                <Badge variant="neutral" size="xs">
+                  Global test prompt — shared across connections
+                </Badge>
+              }
+            >
+              <TextInput
+                size="sm"
+                fullWidth
+                value={testPrompt}
+                onChange={(e) => onTestPromptChange?.(e.target.value)}
+                onBlur={() => onSaveTestPrompt?.(testPrompt)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSaveTestPrompt?.(testPrompt);
+                  }
+                }}
+                placeholder={DEFAULT_PROVIDER_TEST_PROMPT}
+                aria-label="Global test prompt"
+                rightElement={
+                  <Button
+                    type="button"
+                    variant="secondary"
                     size="sm"
-                    fullWidth
-                    value={testPrompt}
-                    onChange={(e) => onTestPromptChange?.(e.target.value)}
-                    onBlur={() => onSaveTestPrompt?.(testPrompt)}
-                    placeholder={DEFAULT_PROVIDER_TEST_PROMPT}
-                    aria-label="Global test prompt"
-                    rightElement={
-                      onTestResponse ? (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          leftIcon="Send"
-                          isLoading={testingResponse}
-                          disabled={busy || testingConnection || testingResponse}
-                          onClick={onTestResponse}
-                        >
-                          Send
-                        </Button>
-                      ) : undefined
-                    }
-                  />
+                    leftIcon="Send"
+                    isLoading={testingResponse}
+                    disabled={anyBusy}
+                    onClick={onTestResponse}
+                  >
+                    Send
+                  </Button>
+                }
+              />
+            </Accordion>
 
-                  {(testingResponse || testResponseResult) && (
-                    <Card variant="elevated" padding="xs">
-                      {testingResponse ? (
-                        <StatusMessage variant="inline" loading>
-                          Waiting for model completion…
-                        </StatusMessage>
-                      ) : (
-                        testResponseResult && (
-                          <Stack direction="column" align="stretch" gap="2xs">
-                            <Stack
-                              direction="row"
-                              align="center"
-                              gap="2xs"
-                              wrap
-                            >
-                              <Badge
-                                variant={
-                                  testResponseResult.ok ? "success" : "danger"
-                                }
-                                size="xs"
-                                leftIcon={
-                                  testResponseResult.ok
-                                    ? "CheckCircle2"
-                                    : "AlertCircle"
-                                }
-                              >
-                                {testResponseResult.ok
-                                  ? "Reply"
-                                  : `Failed${testResponseResult.status ? ` (${testResponseResult.status})` : ""}`}
-                              </Badge>
-                              {typeof testResponseResult.latencyMs ===
-                                "number" && (
-                                <Badge
-                                  variant="neutral"
-                                  size="xs"
-                                  leftIcon="Timer"
-                                >
-                                  {testResponseResult.latencyMs}ms
-                                </Badge>
-                              )}
-                              {testResponseResult.model && (
-                                <Badge
-                                  variant="outline"
-                                  size="xs"
-                                  leftIcon="Cpu"
-                                >
-                                  {testResponseResult.model}
-                                </Badge>
-                              )}
-                              {testResponseResult.usage &&
-                                (testResponseResult.usage.promptTokens !==
-                                  undefined ||
-                                  testResponseResult.usage.completionTokens !==
-                                    undefined) && (
-                                  <Badge
-                                    variant="neutral"
-                                    size="xs"
-                                    leftIcon="Hash"
-                                  >
-                                    {testResponseResult.usage.promptTokens ??
-                                      "?"}{" "}
-                                    in ·{" "}
-                                    {testResponseResult.usage
-                                      .completionTokens ?? "?"}{" "}
-                                    out
-                                  </Badge>
-                                )}
-                            </Stack>
-                            <Text
-                              as="div"
-                              size="xs"
-                              leading="snug"
-                              preWrap
-                              tone={testResponseResult.ok ? "primary" : "danger"}
-                            >
-                              {testResponseResult.ok
-                                ? testResponseResult.reply || "(Empty response)"
-                                : testResponseResult.message ||
-                                  "Request failed."}
-                            </Text>
-                          </Stack>
-                        )
-                      )}
-                    </Card>
-                  )}
-                </Stack>
+            {(testingResponse || testResponseResult) && (
+              <Card variant="elevated" padding="xs">
+                {testingResponse ? (
+                  <StatusMessage variant="inline" loading>
+                    Waiting for model completion…
+                  </StatusMessage>
+                ) : (
+                  testResponseResult && (
+                    <Stack direction="column" align="stretch" gap="2xs">
+                      <Stack direction="row" align="center" gap="2xs" wrap>
+                        <Badge
+                          variant={
+                            testResponseResult.ok ? "success" : "danger"
+                          }
+                          size="xs"
+                          leftIcon={
+                            testResponseResult.ok
+                              ? "CheckCircle2"
+                              : "AlertCircle"
+                          }
+                        >
+                          {testResponseResult.ok
+                            ? "Reply"
+                            : `Failed${testResponseResult.status ? ` (${testResponseResult.status})` : ""}`}
+                        </Badge>
+                        {typeof testResponseResult.latencyMs === "number" && (
+                          <Badge variant="neutral" size="xs" leftIcon="Timer">
+                            {testResponseResult.latencyMs}ms
+                          </Badge>
+                        )}
+                        {testResponseResult.model && (
+                          <Badge variant="outline" size="xs" leftIcon="Cpu">
+                            {testResponseResult.model}
+                          </Badge>
+                        )}
+                        {testResponseResult.usage &&
+                          (testResponseResult.usage.promptTokens !==
+                            undefined ||
+                            testResponseResult.usage.completionTokens !==
+                              undefined) && (
+                            <Badge variant="neutral" size="xs" leftIcon="Hash">
+                              {testResponseResult.usage.promptTokens ?? "?"} in
+                              ·{" "}
+                              {testResponseResult.usage.completionTokens ?? "?"}{" "}
+                              out
+                            </Badge>
+                          )}
+                      </Stack>
+                      <Text
+                        as="div"
+                        size="xs"
+                        leading="snug"
+                        preWrap
+                        tone={testResponseResult.ok ? "primary" : "danger"}
+                      >
+                        {testResponseResult.ok
+                          ? testResponseResult.reply || "(Empty response)"
+                          : testResponseResult.message || "Request failed."}
+                      </Text>
+                    </Stack>
+                  )
+                )}
               </Card>
-            ) : undefined
-          }
-          status={testStatus}
-          onDismissStatus={onDismissStatus}
-          onTest={onTest}
-          onTestResponse={onTestResponse}
-          onToggleTestDrawer={onToggleTestDrawer}
-          onCancel={onCancel}
-          onDelete={onDelete}
-        />
-      </Stack>
-    </Card>
+            )}
+          </Stack>
+        </Card>
+      )}
+    </ConnectionEditorShell>
   );
 }
