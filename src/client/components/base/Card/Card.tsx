@@ -144,28 +144,27 @@ export interface CardBodyProps extends HTMLAttributes<HTMLDivElement> {
 }
 
 /** Structured body container inside a Card (useful when the Card itself has `padding="none"` for full-bleed covers). */
-export function CardBody({
-  padding = "sm",
-  gap = "xs",
-  className = "",
-  children,
-  ...props
-}: CardBodyProps) {
-  const classNames = [
-    "base-card__body",
-    `base-card--pad-${padding}`,
-    `base-card__body--gap-${gap}`,
-    className,
-  ]
-    .filter(Boolean)
-    .join(" ");
+export const CardBody = forwardRef<HTMLDivElement, CardBodyProps>(
+  function CardBody(
+    { padding = "sm", gap = "xs", className = "", children, ...props },
+    ref,
+  ) {
+    const classNames = [
+      "base-card__body",
+      `base-card--pad-${padding}`,
+      `base-card__body--gap-${gap}`,
+      className,
+    ]
+      .filter(Boolean)
+      .join(" ");
 
-  return (
-    <div className={classNames} {...props}>
-      {children}
-    </div>
-  );
-}
+    return (
+      <div ref={ref} className={classNames} {...props}>
+        {children}
+      </div>
+    );
+  },
+);
 
 export interface CardTitleButtonProps
   extends ButtonHTMLAttributes<HTMLButtonElement> {

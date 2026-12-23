@@ -9,6 +9,11 @@
     padding: 0.45rem 0.65rem;
   }
 
+  textarea.base-form-input.base-form-textarea--shrink,
+  .base-form-textarea.base-form-textarea--shrink {
+    min-height: 0;
+  }
+
   textarea.base-form-input--sm,
   .base-form-textarea--sm {
     height: auto;

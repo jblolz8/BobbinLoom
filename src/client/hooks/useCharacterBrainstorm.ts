@@ -89,6 +89,8 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   >(null);
   const [brainstormAllowNewSections, setBrainstormAllowNewSections] =
     useState(true);
+  const [brainstormConfirmReset, setBrainstormConfirmReset] = useState(true);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [brainstormSettingsOpen, setBrainstormSettingsOpen] = useState(false);
   const [brainstormSettingsError, setBrainstormSettingsError] = useState<
     string | null
@@ -115,7 +117,12 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   const aiAbortControllerRef = useRef<AbortController | null>(null);
   const turnTokenRef = useRef<number>(0);
   const draftTokenRef = useRef<number>(0);
-  const settingsSeqRef = useRef({ include: 0, allow: 0, provider: 0 });
+  const settingsSeqRef = useRef({
+    include: 0,
+    allow: 0,
+    provider: 0,
+    confirmReset: 0,
+  });
 
   // Last-committed appliedChanges per message ID (initialized on load and updated ONLY on Save).
   const savedAppliedByMsgRef = useRef<Map<string, Record<string, boolean>>>(
@@ -126,6 +133,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
+    brainstormConfirmReset,
     targetFormat,
     taxonomyConfig,
   });
@@ -133,6 +141,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
+    brainstormConfirmReset,
     targetFormat,
     taxonomyConfig,
   };
@@ -149,25 +158,68 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   const formatSectionOptsRef = useRef(formatSectionOpts);
   formatSectionOptsRef.current = formatSectionOpts;
 
+  const brainstormSettingsOpenRef = useRef(brainstormSettingsOpen);
+  brainstormSettingsOpenRef.current = brainstormSettingsOpen;
+  const confirmedSettingsRef = useRef<{
+    includeOriginalCard: boolean;
+    textProviderId: string | null;
+    allowNewSections: boolean;
+    confirmReset: boolean;
+  }>({
+    includeOriginalCard: false,
+    textProviderId: null,
+    allowNewSections: true,
+    confirmReset: true,
+  });
+  const refreshSettingsSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
   const refreshSettings = useCallback(() => {
-    let cancelled = false;
+    const refreshSeq = ++refreshSettingsSeqRef.current;
+    const seqSnapshot = { ...settingsSeqRef.current };
     getBrainstormSettings()
       .then((settings) => {
-        if (cancelled) return;
-        setIncludeOriginalCcv2(settings.includeOriginalCard);
-        setBrainstormProviderId(settings.textProviderId);
-        setBrainstormAllowNewSections(settings.allowNewSections);
+        if (!mountedRef.current || refreshSettingsSeqRef.current !== refreshSeq) {
+          return;
+        }
+        if (settingsSeqRef.current.include === seqSnapshot.include) {
+          confirmedSettingsRef.current.includeOriginalCard =
+            settings.includeOriginalCard;
+          setIncludeOriginalCcv2(settings.includeOriginalCard);
+        }
+        if (settingsSeqRef.current.provider === seqSnapshot.provider) {
+          confirmedSettingsRef.current.textProviderId = settings.textProviderId;
+          setBrainstormProviderId(settings.textProviderId);
+        }
+        if (settingsSeqRef.current.allow === seqSnapshot.allow) {
+          confirmedSettingsRef.current.allowNewSections =
+            settings.allowNewSections;
+          setBrainstormAllowNewSections(settings.allowNewSections);
+        }
+        if (settingsSeqRef.current.confirmReset === seqSnapshot.confirmReset) {
+          confirmedSettingsRef.current.confirmReset = settings.confirmReset;
+          setBrainstormConfirmReset(settings.confirmReset);
+        }
       })
       .catch(() => {
         /* Defaults apply when settings cannot be read. */
       });
     return () => {
-      cancelled = true;
+      if (refreshSettingsSeqRef.current === refreshSeq) {
+        refreshSettingsSeqRef.current += 1;
+      }
     };
   }, []);
 
-  // Load settings on mount.
-  useEffect(() => refreshSettings(), [refreshSettings]);
+  // Load settings on mount and track unmount cleanup.
+  useEffect(() => {
+    mountedRef.current = true;
+    const cancel = refreshSettings();
+    return () => {
+      mountedRef.current = false;
+      cancel();
+    };
+  }, [refreshSettings]);
 
   const recordCommittedApplied = useCallback(
     (messages: BrainstormChatMessage[]) => {
@@ -220,6 +272,8 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
       return;
     }
 
+    setResetConfirmOpen(false);
+
     if (!editingId) {
       aiAbortControllerRef.current?.abort();
       aiAbortControllerRef.current = null;
@@ -229,6 +283,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
       setLoadingStartedAt(null);
       setAiError(null);
       setRevertRetryTarget(null);
+      setResetConfirmOpen(false);
       return;
     }
 
@@ -598,50 +653,134 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     const seq = ++settingsSeqRef.current.include;
     setIncludeOriginalCcv2(include);
     setBrainstormSettingsError(null);
-    setBrainstormSettings({ includeOriginalCard: include }).catch(
-      (error: unknown) => {
-        if (settingsSeqRef.current.include !== seq) return;
-        setIncludeOriginalCcv2(!include);
+    setBrainstormSettings({ includeOriginalCard: include })
+      .then((saved) => {
+        if (!mountedRef.current || settingsSeqRef.current.include !== seq) {
+          return;
+        }
+        confirmedSettingsRef.current.includeOriginalCard =
+          saved.includeOriginalCard;
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current || settingsSeqRef.current.include !== seq) {
+          return;
+        }
+        setIncludeOriginalCcv2(
+          confirmedSettingsRef.current.includeOriginalCard,
+        );
         setBrainstormSettingsError(
           error instanceof Error
             ? error.message
             : "Could not save that preference",
         );
-      },
-    );
+      });
   }, []);
 
   const handleToggleAllowNewSections = useCallback((allow: boolean) => {
     const seq = ++settingsSeqRef.current.allow;
     setBrainstormAllowNewSections(allow);
     setBrainstormSettingsError(null);
-    setBrainstormSettings({ allowNewSections: allow }).catch(
-      (error: unknown) => {
-        if (settingsSeqRef.current.allow !== seq) return;
-        setBrainstormAllowNewSections(!allow);
+    setBrainstormSettings({ allowNewSections: allow })
+      .then((saved) => {
+        if (!mountedRef.current || settingsSeqRef.current.allow !== seq) {
+          return;
+        }
+        confirmedSettingsRef.current.allowNewSections = saved.allowNewSections;
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current || settingsSeqRef.current.allow !== seq) {
+          return;
+        }
+        setBrainstormAllowNewSections(
+          confirmedSettingsRef.current.allowNewSections,
+        );
         setBrainstormSettingsError(
           error instanceof Error
             ? error.message
             : "Could not save that preference",
         );
-      },
-    );
+      });
+  }, []);
+
+  const handleToggleBrainstormConfirmReset = useCallback((confirm: boolean) => {
+    const seq = ++settingsSeqRef.current.confirmReset;
+    setBrainstormConfirmReset(confirm);
+    setBrainstormSettingsError(null);
+    setBrainstormSettings({ confirmReset: confirm })
+      .then((saved) => {
+        if (
+          !mountedRef.current ||
+          settingsSeqRef.current.confirmReset !== seq
+        ) {
+          return;
+        }
+        confirmedSettingsRef.current.confirmReset = saved.confirmReset;
+      })
+      .catch((error: unknown) => {
+        if (
+          !mountedRef.current ||
+          settingsSeqRef.current.confirmReset !== seq
+        ) {
+          return;
+        }
+        setBrainstormConfirmReset(confirmedSettingsRef.current.confirmReset);
+        const msg =
+          error instanceof Error
+            ? error.message
+            : "Could not save that preference";
+        if (brainstormSettingsOpenRef.current) {
+          setBrainstormSettingsError(msg);
+        } else {
+          setAiError(`Could not save reset confirmation preference: ${msg}`);
+        }
+      });
+  }, []);
+
+  const handleRequestClearBrainstormChat = useCallback(() => {
+    if (!settingsRef.current.brainstormConfirmReset) {
+      handleClearBrainstormChat();
+      return;
+    }
+    setResetConfirmOpen(true);
+  }, [handleClearBrainstormChat]);
+
+  const handleConfirmClearBrainstormChat = useCallback(
+    (neverAskAgain: boolean) => {
+      setResetConfirmOpen(false);
+      handleClearBrainstormChat();
+      if (neverAskAgain) {
+        handleToggleBrainstormConfirmReset(false);
+      }
+    },
+    [handleClearBrainstormChat, handleToggleBrainstormConfirmReset],
+  );
+
+  const handleCancelClearBrainstormChat = useCallback(() => {
+    setResetConfirmOpen(false);
   }, []);
 
   const handleBrainstormProviderChange = useCallback((id: string | null) => {
     const seq = ++settingsSeqRef.current.provider;
-    const previous = settingsRef.current.brainstormProviderId;
     setBrainstormProviderId(id);
     setBrainstormSettingsError(null);
-    setBrainstormSettings({ textProviderId: id }).catch((error: unknown) => {
-      if (settingsSeqRef.current.provider !== seq) return;
-      setBrainstormProviderId(previous);
-      setBrainstormSettingsError(
-        error instanceof Error
-          ? error.message
-          : "Could not save that connection",
-      );
-    });
+    setBrainstormSettings({ textProviderId: id })
+      .then((saved) => {
+        if (!mountedRef.current || settingsSeqRef.current.provider !== seq) {
+          return;
+        }
+        confirmedSettingsRef.current.textProviderId = saved.textProviderId;
+      })
+      .catch((error: unknown) => {
+        if (!mountedRef.current || settingsSeqRef.current.provider !== seq) {
+          return;
+        }
+        setBrainstormProviderId(confirmedSettingsRef.current.textProviderId);
+        setBrainstormSettingsError(
+          error instanceof Error
+            ? error.message
+            : "Could not save that connection",
+        );
+      });
   }, []);
 
   return {
@@ -653,6 +792,8 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
+    brainstormConfirmReset,
+    resetConfirmOpen,
     brainstormSettingsOpen,
     brainstormSettingsError,
     revertRetryTarget,
@@ -668,10 +809,14 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     handleApplyBrainstormField,
     handleApplyAllProposed,
     handleClearBrainstormChat,
+    handleRequestClearBrainstormChat,
+    handleConfirmClearBrainstormChat,
+    handleCancelClearBrainstormChat,
     handleOpenBrainstormSettings,
     handleCloseBrainstormSettings,
     handleToggleIncludeOriginalCard,
     handleToggleAllowNewSections,
+    handleToggleBrainstormConfirmReset,
     handleBrainstormProviderChange,
   };
 }

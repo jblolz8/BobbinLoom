@@ -110,6 +110,7 @@ export async function patchAppSettings(
       | "chapterOpeningMode"
       | "brainstormIncludeOriginalCard"
       | "brainstormAllowNewSections"
+      | "brainstormConfirmReset"
       | "tagTaxonomy"
       | "viewPreferences"
     >
@@ -363,12 +364,14 @@ export async function updateTagTaxonomy(
   return res;
 }
 
-/** The brainstorm assistant's preferences: the original-card context, and its chosen connection. */
+/** The brainstorm assistant's preferences: original-card context, section policy, reset confirmation, and chosen connection. */
 export type BrainstormSettings = {
   includeOriginalCard: boolean;
   textProviderId: string | null;
   /** Whether the assistant may propose a section the format does not list. */
   allowNewSections: boolean;
+  /** Whether clicking Reset prompts for confirmation before permanently clearing the session. */
+  confirmReset: boolean;
 };
 
 export function getBrainstormSettings(): Promise<BrainstormSettings> {

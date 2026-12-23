@@ -126,7 +126,7 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
       </TooltipProvider>,
     );
     expect(
-      screen.getByRole("button", { name: /Card Interop & Greetings/i }),
+      screen.getByRole("tab", { name: /Greetings & Interop/i }),
     ).toBeInTheDocument();
     unmountEmpty();
 
@@ -151,11 +151,11 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
       </TooltipProvider>,
     );
 
-    // Open collapsible "Card Interop & Greetings" accordion
-    const accordionTrigger = screen.getByRole("button", {
-      name: /Card Interop & Greetings/i,
+    // Open "Greetings & Interop" tab
+    const interopTab = screen.getByRole("tab", {
+      name: /Greetings & Interop/i,
     });
-    fireEvent.click(accordionTrigger);
+    fireEvent.click(interopTab);
 
     // Verify populated values appear
     const personalityInput = screen.getByLabelText(
@@ -213,11 +213,14 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
       );
     });
 
-    // Trigger CCv2 export (.png and .json)
-    const exportPngBtn = screen.getByRole("button", {
+    // Trigger CCv2 export (.png and .json) via unified Export dropdown menu
+    const exportTrigger = screen.getByRole("button", { name: /^Export$/i });
+    fireEvent.pointerDown(exportTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(exportTrigger);
+    const exportPngItem = await screen.findByRole("menuitem", {
       name: /Export CCv2 \(\.png\)/i,
     });
-    fireEvent.click(exportPngBtn);
+    fireEvent.click(exportPngItem);
     await waitFor(() => {
       expect(mockDownloadCharacterCcv2Export).toHaveBeenCalledWith(
         "char_aria",
@@ -226,10 +229,12 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
       );
     });
 
-    const exportJsonBtn = screen.getByRole("button", {
+    fireEvent.pointerDown(exportTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(exportTrigger);
+    const exportJsonItem = await screen.findByRole("menuitem", {
       name: /Export CCv2 \(\.json\)/i,
     });
-    fireEvent.click(exportJsonBtn);
+    fireEvent.click(exportJsonItem);
     await waitFor(() => {
       expect(mockDownloadCharacterCcv2Export).toHaveBeenCalledWith(
         "char_aria",
@@ -529,7 +534,7 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: /Card Interop & Greetings/i }),
+      screen.getByRole("tab", { name: /Greetings & Interop/i }),
     );
     expect(
       (screen.getByLabelText(/Personality \(CCv2\)/i) as HTMLTextAreaElement)

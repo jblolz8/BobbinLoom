@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MutableRefObject,
 } from "react";
 import type {
@@ -13,274 +14,95 @@ import type {
 } from "../../../../../schemas";
 import {
   createCharacter,
-  deleteCharacterProfileAvatar,
   downloadCharacterCcv2Export,
-  getCharacterAvatarUrl,
+  downloadCharacterExport,
   listLorebooks,
   onLorebooksUpdated,
-  restoreOriginalCharacterAvatar,
-  suggestCharacterTags,
   updateCharacter,
-  uploadCharacterAvatar,
+  type CharacterBrainstormResult,
   type CharacterTemplateUpdate,
   type Preset,
+  type ProposedSectionChange,
 } from "../../../../api";
 import { useCharacterBrainstorm } from "../../../../hooks/useCharacterBrainstorm";
+import type { BrainstormFieldKey } from "../../../../../engine/brainstorm";
 import { displayTitle } from "../../../../../engine/characterCards";
 import { isFormatAligned } from "../../../../../engine/characterFormat";
-import { CHARACTER_SHEET_EXAMPLE } from "../../../../../engine/characterSections";
 import {
   sortTags,
   type TagTaxonomyConfig,
 } from "../../../../../engine/tagTaxonomy";
 import type { EditorStatus } from "../../../../engine/editorDrafts";
 import {
-  Accordion,
   Badge,
   Button,
   Card,
+  CharacterAvatar,
+  Checkbox,
   FormGrid,
-  Header,
-  Icon,
-  IconButton,
-  Separator,
-  SimpleSelect,
   Stack,
+  StatusMessage,
   Tabs,
-  TagChip,
-  TagInput,
-  Text,
-  TextArea,
   TextInput,
-  Tooltip,
+  type TabItem,
 } from "../../../base";
-import {
-  CharacterPortraitDrawer,
-  ConfirmModal,
-  EditTagsModal,
-  TwoPaneDiff,
-  type EditTagsAiContextOption,
-} from "../../../common";
+import { ConfirmModal } from "../../../common";
 import { BrainstormSettingsModal } from "./BrainstormSettingsModal";
 import { CharacterBrainstormPanel } from "./CharacterBrainstormPanel";
+import {
+  CharacterEditorHeader,
+  type CharacterExportFormatKey,
+} from "./CharacterEditorHeader";
+import { CharacterInteropTab } from "./CharacterInteropTab";
+import { CharacterMetaArtTab } from "./CharacterMetaArtTab";
+import {
+  CharacterOriginalDiffTab,
+  type OriginalDiffViewMode,
+} from "./CharacterOriginalDiffTab";
+import { CharacterSheetTab } from "./CharacterSheetTab";
+import { CharacterTagAiModal } from "./CharacterTagAiModal";
+import {
+  blankCharacterForm,
+  buildTemplateSyncSignature,
+  characterFormToUpdate,
+  getCharacterDirtyFlags,
+  reconcileExternalTemplateForm,
+  templateToCharacterForm,
+  type CharacterEditorTab,
+  type CharacterForm,
+} from "./characterEditorForm";
 
-export type CharacterForm = {
-  name: string;
-  title: string;
-  creator: string;
-  cardVersion: string;
-  creatorNotes: string;
-  tags: string[];
-  content: string;
-  personality: string;
-  mesExample: string;
-  firstMes: string;
-  alternateGreetings: string[];
-  linkedLorebookIds: string[];
+export {
+  blankCharacterForm,
+  characterFormToUpdate,
+  templateToCharacterForm,
+  type CharacterEditorTab,
+  type CharacterForm,
 };
 
-export function blankCharacterForm(): CharacterForm {
-  return {
-    name: "",
-    title: "",
-    creator: "",
-    cardVersion: "",
-    creatorNotes: "",
-    tags: [],
-    content: "",
-    personality: "",
-    mesExample: "",
-    firstMes: "",
-    alternateGreetings: [],
-    linkedLorebookIds: [],
-  };
-}
+const WORKSPACE_BODY_STYLE = {
+  "--sticky-aside-top": "calc(var(--editor-header-h, 58px) + 0.95rem)",
+  "--sticky-aside-height":
+    "max(240px, calc(100dvh - var(--editor-header-h, 58px) - 5.25rem))",
+  "--sticky-aside-modal-height":
+    "max(240px, calc(max(80dvh, min(90dvh, 680px)) - var(--editor-header-h, 58px) - 7.5rem))",
+} as CSSProperties;
 
-export function templateToCharacterForm(t: CharacterTemplate): CharacterForm {
-  const distinctTitle =
-    t.title && t.title.trim().toLowerCase() !== t.name.trim().toLowerCase()
-      ? t.title.trim()
-      : "";
-  return {
-    name: t.name,
-    title: distinctTitle,
-    creator: t.creator ?? "",
-    cardVersion: t.cardVersion ?? "",
-    creatorNotes: t.creatorNotes ?? "",
-    tags: t.tags ?? [],
-    content: t.content,
-    personality: t.personality ?? "",
-    mesExample: t.mesExample ?? "",
-    firstMes: t.firstMes ?? "",
-    alternateGreetings: [...(t.alternateGreetings ?? [])],
-    linkedLorebookIds: [...(t.linkedLorebookIds ?? [])],
-  };
-}
-
-function buildTemplateSyncSignature(t: CharacterTemplate | null): string {
-  return t
-    ? JSON.stringify([
-        t.id,
-        t.version,
-        t.format ?? "",
-        t.content,
-        t.creator ?? "",
-        t.cardVersion ?? "",
-        t.updatedAt ?? "",
-        t.personality ?? "",
-        t.mesExample ?? "",
-        t.firstMes ?? "",
-        t.alternateGreetings ?? [],
-        t.linkedLorebookIds ?? [],
-      ])
-    : "new";
-}
-
-export function characterFormToUpdate(
-  form: CharacterForm,
-): CharacterTemplateUpdate {
-  const trimmedTitle = form.title.trim();
-  const trimmedName = form.name.trim();
-  return {
-    name: form.name,
-    title:
-      trimmedTitle && trimmedTitle.toLowerCase() !== trimmedName.toLowerCase()
-        ? trimmedTitle
-        : "",
-    creator: form.creator.trim(),
-    cardVersion: form.cardVersion.trim(),
-    creatorNotes: form.creatorNotes,
-    tags: form.tags,
-    content: form.content,
-    personality: form.personality,
-    mesExample: form.mesExample,
-    firstMes: form.firstMes,
-    alternateGreetings: form.alternateGreetings
-      .map((g) => g.trim())
-      .filter(Boolean),
-    linkedLorebookIds: Array.from(
-      new Set(form.linkedLorebookIds.map((id) => id.trim()).filter(Boolean)),
-    ),
-  };
-}
-
-/** Side-by-side tag diff viewer for the "Both" tab with restore button, built on base primitives */
-function TagDiffViewer({
-  originalTags,
-  currentTags,
-  onRestore,
-  taxonomyConfig,
-}: {
-  originalTags: string[];
-  currentTags: string[];
-  onRestore: () => void;
-  taxonomyConfig?: TagTaxonomyConfig | null;
-}) {
-  const normOriginal = useMemo(
-    () => originalTags.map((t) => t.toLowerCase()),
-    [originalTags],
-  );
-  const normCurrent = useMemo(
-    () => currentTags.map((t) => t.toLowerCase()),
-    [currentTags],
-  );
-
-  const added = normCurrent.filter((t) => !normOriginal.includes(t));
-  const removed = normOriginal.filter((t) => !normCurrent.includes(t));
-
+function TabDirtyDot({ tabId }: { tabId: string }) {
   return (
-    <Stack direction="column" gap="xs" fullWidth>
-      <Stack
-        direction="row"
-        justify="between"
-        align="center"
-        gap="sm"
-        fullWidth
-      >
-        <Text as="span" size="xs" weight="semibold" tone="secondary">
-          Tags Comparison
-        </Text>
-        {originalTags.length > 0 ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            leftIcon="RotateCcw"
-            onClick={onRestore}
-            title="Restore original CCv2 tags"
-          >
-            Restore Original Tags
-          </Button>
-        ) : null}
-      </Stack>
-
-      <FormGrid cols={2} gap="sm">
-        <Card variant="panel" padding="sm">
-          <Stack direction="column" gap="xs">
-            <Text as="span" size="xs" weight="semibold" tone="secondary">
-              Original CCv2 Tags ({originalTags.length})
-            </Text>
-            <Stack direction="row" gap="2xs" wrap align="center">
-              {originalTags.length === 0 ? (
-                <Text as="span" size="xs" tone="muted" italic>
-                  (no original tags)
-                </Text>
-              ) : (
-                originalTags.map((tag) => {
-                  const isRemoved = removed.includes(tag.toLowerCase());
-                  return (
-                    <span
-                      key={tag}
-                      style={
-                        isRemoved
-                          ? { opacity: 0.5, textDecoration: "line-through" }
-                          : undefined
-                      }
-                    >
-                      <TagChip tag={tag} userConfig={taxonomyConfig} size="sm" />
-                    </span>
-                  );
-                })
-              )}
-            </Stack>
-          </Stack>
-        </Card>
-
-        <Card variant="panel" padding="sm">
-          <Stack direction="column" gap="xs">
-            <Text as="span" size="xs" weight="semibold" tone="secondary">
-              BL Format Tags ({currentTags.length})
-            </Text>
-            <Stack direction="row" gap="2xs" wrap align="center">
-              {currentTags.length === 0 ? (
-                <Text as="span" size="xs" tone="muted" italic>
-                  (none)
-                </Text>
-              ) : (
-                currentTags.map((tag) => {
-                  const isAdded = added.includes(tag.toLowerCase());
-                  return (
-                    <span
-                      key={tag}
-                      style={
-                        isAdded
-                          ? {
-                              filter:
-                                "drop-shadow(0 0 4px rgba(74, 222, 128, 0.35))",
-                            }
-                          : undefined
-                      }
-                    >
-                      <TagChip tag={tag} userConfig={taxonomyConfig} size="sm" />
-                    </span>
-                  );
-                })
-              )}
-            </Stack>
-          </Stack>
-        </Card>
-      </FormGrid>
-    </Stack>
+    <span
+      data-testid={`tab-dirty-dot-${tabId}`}
+      title="Unsaved changes on this tab"
+      aria-label="Unsaved changes"
+      style={{
+        width: 6,
+        height: 6,
+        borderRadius: "50%",
+        background: "var(--status-warning, #f59e0b)",
+        display: "inline-block",
+        flexShrink: 0,
+      }}
+    />
   );
 }
 
@@ -326,6 +148,8 @@ export function CharacterEditor({
 }: CharacterEditorProps) {
   const editingId = template?.id ?? null;
   const editingIsCcv2 = template?.format === "ccv2";
+  const isConverted =
+    editingId !== null && Boolean(template?.ccv2Content) && !editingIsCcv2;
 
   const [form, setForm] = useState<CharacterForm>(() =>
     template ? templateToCharacterForm(template) : blankCharacterForm(),
@@ -337,14 +161,33 @@ export function CharacterEditor({
   const [status, setStatus] = useState<EditorStatus | null>(() =>
     initialStatus ? { text: initialStatus, isError: false } : null,
   );
-  const [viewTab, setViewTab] = useState<"bl" | "original" | "both">("bl");
+  const [activeTab, setActiveTab] = useState<CharacterEditorTab>("sheet");
+  const [diffViewMode, setDiffViewMode] =
+    useState<OriginalDiffViewMode>("diff");
+  const [aiTabNotice, setAiTabNotice] = useState<string | null>(null);
   const [discardConfirm, setDiscardConfirm] = useState<boolean>(false);
+  const [neverAskReset, setNeverAskReset] = useState<boolean>(false);
   const [availableLorebooks, setAvailableLorebooks] = useState<
     LorebookSummary[]
   >([]);
-  const [ccv2Exporting, setCcv2Exporting] = useState<"png" | "json" | null>(
+  const [exporting, setExporting] = useState<CharacterExportFormatKey | null>(
     null,
   );
+
+  const activeTabRef = useRef<CharacterEditorTab>(activeTab);
+  activeTabRef.current = activeTab;
+
+  useEffect(() => {
+    if (!isConverted && activeTab === "diff") {
+      setActiveTab("sheet");
+    }
+  }, [isConverted, activeTab]);
+
+  useEffect(() => {
+    if (activeTab === "sheet" && aiTabNotice) {
+      setAiTabNotice(null);
+    }
+  }, [activeTab, aiTabNotice]);
 
   useEffect(() => {
     let cancelled = false;
@@ -364,6 +207,7 @@ export function CharacterEditor({
       unsubscribe();
     };
   }, []);
+
   /** Captures a newly created ID before `commitSession`/`onSaved` finishes so a
    *  retry after a secondary error updates the existing card instead of minting
    *  a duplicate stub (`BUG-062`). */
@@ -388,60 +232,15 @@ export function CharacterEditor({
     if (template) {
       const next = templateToCharacterForm(template);
       if (prevId === template.id) {
-        // Same character externally updated (e.g. reformat/convert): adopt new content/format
-        // while preserving any unrelated dirty draft edits.
         const prevInit = initialFormRef.current;
-        setForm((prev) => ({
-          name: prev.name !== prevInit.name ? prev.name : next.name,
-          title: prev.title !== prevInit.title ? prev.title : next.title,
-          creator: prev.creator !== prevInit.creator ? prev.creator : next.creator,
-          cardVersion:
-            prev.cardVersion !== prevInit.cardVersion
-              ? prev.cardVersion
-              : next.cardVersion,
-          creatorNotes:
-            prev.creatorNotes !== prevInit.creatorNotes
-              ? prev.creatorNotes
-              : next.creatorNotes,
-          content: next.content,
-          tags:
-            prev.tags.length !== prevInit.tags.length ||
-            prev.tags.some((t, i) => t !== prevInit.tags[i])
-              ? prev.tags
-              : next.tags,
-          personality:
-            prev.personality !== prevInit.personality
-              ? prev.personality
-              : next.personality,
-          mesExample:
-            prev.mesExample !== prevInit.mesExample
-              ? prev.mesExample
-              : next.mesExample,
-          firstMes:
-            prev.firstMes !== prevInit.firstMes ? prev.firstMes : next.firstMes,
-          alternateGreetings:
-            prev.alternateGreetings.length !==
-              prevInit.alternateGreetings.length ||
-            prev.alternateGreetings.some(
-              (g, i) => g !== prevInit.alternateGreetings[i],
-            )
-              ? prev.alternateGreetings
-              : next.alternateGreetings,
-          linkedLorebookIds:
-            prev.linkedLorebookIds.length !==
-              prevInit.linkedLorebookIds.length ||
-            prev.linkedLorebookIds.some(
-              (id, i) => id !== prevInit.linkedLorebookIds[i],
-            )
-              ? prev.linkedLorebookIds
-              : next.linkedLorebookIds,
-        }));
+        setForm((prev) => reconcileExternalTemplateForm(prev, prevInit, next));
         setInitialForm(next);
-        setViewTab("bl");
       } else {
         setForm(next);
         setInitialForm(next);
-        setViewTab("bl");
+        setActiveTab("sheet");
+        setDiffViewMode("diff");
+        setAiTabNotice(null);
         createdIdRef.current = null;
         // Preserve the post-create confirmation banner when transitioning
         // directly from `"new"` -> `savedId` (`BUG-062`).
@@ -455,7 +254,9 @@ export function CharacterEditor({
       const blank = blankCharacterForm();
       setForm(blank);
       setInitialForm(blank);
-      setViewTab("bl");
+      setActiveTab("sheet");
+      setDiffViewMode("diff");
+      setAiTabNotice(null);
       createdIdRef.current = null;
       setStatus(null);
     }
@@ -495,6 +296,8 @@ export function CharacterEditor({
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
+    brainstormConfirmReset,
+    resetConfirmOpen,
     brainstormSettingsOpen,
     brainstormSettingsError,
     revertRetryTarget,
@@ -506,14 +309,17 @@ export function CharacterEditor({
     handleRevertAndRetryBrainstorm,
     handleRegenerateBrainstorm,
     performRevertRetry,
-    handleApplySection,
-    handleApplyBrainstormField,
-    handleApplyAllProposed,
-    handleClearBrainstormChat,
+    handleApplySection: applyBrainstormSectionRaw,
+    handleApplyBrainstormField: applyBrainstormFieldRaw,
+    handleApplyAllProposed: applyAllProposedRaw,
+    handleRequestClearBrainstormChat,
+    handleConfirmClearBrainstormChat,
+    handleCancelClearBrainstormChat,
     handleOpenBrainstormSettings,
     handleCloseBrainstormSettings,
     handleToggleIncludeOriginalCard,
     handleToggleAllowNewSections,
+    handleToggleBrainstormConfirmReset,
     handleBrainstormProviderChange,
   } = useCharacterBrainstorm({
     editingId,
@@ -524,6 +330,63 @@ export function CharacterEditor({
     taxonomyConfig,
   });
 
+  // Always start the "Never ask again" checkbox unchecked whenever the Reset modal opens.
+  useEffect(() => {
+    if (resetConfirmOpen) {
+      setNeverAskReset(false);
+    }
+  }, [resetConfirmOpen]);
+
+  const handleApplySectionWithNotice = useCallback(
+    (section: ProposedSectionChange, messageId: string) => {
+      applyBrainstormSectionRaw(section, messageId);
+      if (activeTabRef.current !== "sheet") {
+        setAiTabNotice(`Updated [${section.header}] on Sheet`);
+      }
+    },
+    [applyBrainstormSectionRaw],
+  );
+
+  const handleApplyFieldWithNotice = useCallback(
+    (
+      field: BrainstormFieldKey,
+      proposed: NonNullable<CharacterBrainstormResult["proposedChanges"]>,
+      messageId: string,
+    ) => {
+      applyBrainstormFieldRaw(field, proposed, messageId);
+      if (activeTabRef.current !== "sheet") {
+        if (field === "creatorNotes") {
+          setAiTabNotice("Updated Creator's Notes on Sheet");
+        } else if (field === "tags") {
+          setAiTabNotice("Updated Tags on Sheet");
+        } else if (field === "fullContent") {
+          setAiTabNotice("Updated Content on Sheet");
+        }
+      }
+    },
+    [applyBrainstormFieldRaw],
+  );
+
+  const handleApplyAllWithNotice = useCallback(
+    (
+      proposed: CharacterBrainstormResult["proposedChanges"],
+      messageId: string,
+    ) => {
+      applyAllProposedRaw(proposed, messageId);
+      if (
+        proposed &&
+        activeTabRef.current !== "sheet" &&
+        (proposed.fullContent ||
+          (proposed.sections && proposed.sections.length > 0) ||
+          proposed.creatorNotes !== undefined ||
+          Array.isArray(proposed.tags))
+      ) {
+        setAiTabNotice("Updated Sheet fields from AI proposal");
+      }
+    },
+    [applyAllProposedRaw],
+  );
+
   const handleCloseBrainstormPanel = useCallback(() => {
     setAiBrainstormOpen(false);
   }, []);
@@ -531,48 +394,19 @@ export function CharacterEditor({
   // ── Edit Tags Modal State ──
   const [editTagsModalOpen, setEditTagsModalOpen] = useState(false);
 
-  const isFormDirty = useMemo(() => {
-    if (form.name !== initialForm.name) return true;
-    if (form.title !== initialForm.title) return true;
-    if (form.creator !== initialForm.creator) return true;
-    if (form.cardVersion !== initialForm.cardVersion) return true;
-    if (form.creatorNotes !== initialForm.creatorNotes) return true;
-    if (form.content !== initialForm.content) return true;
-    if (form.personality !== initialForm.personality) return true;
-    if (form.mesExample !== initialForm.mesExample) return true;
-    if (form.firstMes !== initialForm.firstMes) return true;
-    if (form.tags.length !== initialForm.tags.length) return true;
-    for (let i = 0; i < form.tags.length; i++) {
-      if (form.tags[i] !== initialForm.tags[i]) return true;
-    }
-    if (
-      form.alternateGreetings.length !== initialForm.alternateGreetings.length
-    ) {
-      return true;
-    }
-    for (let i = 0; i < form.alternateGreetings.length; i++) {
-      if (form.alternateGreetings[i] !== initialForm.alternateGreetings[i]) {
-        return true;
-      }
-    }
-    if (
-      form.linkedLorebookIds.length !== initialForm.linkedLorebookIds.length
-    ) {
-      return true;
-    }
-    for (let i = 0; i < form.linkedLorebookIds.length; i++) {
-      if (form.linkedLorebookIds[i] !== initialForm.linkedLorebookIds[i]) {
-        return true;
-      }
-    }
-    return false;
-  }, [form, initialForm]);
-
+  // ── Per-Tab & Global Dirty Tracking ──
+  const { sheetDirty, interopDirty, metaDirty, isFormDirty } = useMemo(
+    () => getCharacterDirtyFlags(form, initialForm),
+    [form, initialForm],
+  );
   const hasUnsavedWork = isFormDirty || (!editingId && aiMessages.length > 0);
 
   const formatAligned = useMemo(
-    () => isFormatAligned(form.content, targetFormat),
-    [form.content, targetFormat],
+    () =>
+      !editingId || editingIsCcv2
+        ? true
+        : isFormatAligned(form.content, targetFormat),
+    [editingId, editingIsCcv2, form.content, targetFormat],
   );
 
   useEffect(() => {
@@ -591,7 +425,7 @@ export function CharacterEditor({
     };
   }, [unsavedGuardRef, hasUnsavedWork, handleCancelBrainstorm]);
 
-  function handleCancelClick() {
+  function handleBackClick() {
     if (hasUnsavedWork) {
       setDiscardConfirm(true);
     } else {
@@ -674,10 +508,31 @@ export function CharacterEditor({
     }
   }
 
+  async function handleExportNative(format: "webp" | "png" | "json") {
+    const targetId = editingId ?? createdIdRef.current;
+    if (!targetId) return;
+    setExporting(format);
+    setStatus(null);
+    try {
+      const label =
+        form.title.trim() ||
+        form.name.trim() ||
+        (template ? displayTitle(template) : "character");
+      await downloadCharacterExport(targetId, label, { format });
+    } catch (e) {
+      setStatus({
+        text: e instanceof Error ? e.message : String(e),
+        isError: true,
+      });
+    } finally {
+      setExporting(null);
+    }
+  }
+
   async function handleExportCcv2(format: "png" | "json") {
     const targetId = editingId ?? createdIdRef.current;
     if (!targetId) return;
-    setCcv2Exporting(format);
+    setExporting(format === "png" ? "ccv2-png" : "ccv2-json");
     setStatus(null);
     try {
       const label =
@@ -694,7 +549,7 @@ export function CharacterEditor({
         isError: true,
       });
     } finally {
-      setCcv2Exporting(null);
+      setExporting(null);
     }
   }
 
@@ -705,18 +560,6 @@ export function CharacterEditor({
     form.alternateGreetings.filter((g) => g.trim()).length +
     form.linkedLorebookIds.length;
 
-  const unlinkableLorebooks = useMemo(
-    () =>
-      availableLorebooks.filter(
-        (lb) => !form.linkedLorebookIds.includes(lb.id),
-      ),
-    [availableLorebooks, form.linkedLorebookIds],
-  );
-
-  const hasOriginalCcv2 = template?.cardRef?.kind === "png";
-  const updatedAt = template?.avatarUpdatedAt;
-  const isConverted =
-    editingId !== null && Boolean(template?.ccv2Content) && !editingIsCcv2;
   const originalCreatorNotes =
     template?.ccv2CreatorNotes ?? template?.creatorNotes ?? "";
   const originalTags =
@@ -724,195 +567,153 @@ export function CharacterEditor({
     (template?.format === "ccv2" ? (template.tags ?? []) : []) ??
     [];
 
-  const aiTagsButton = !editingIsCcv2 ? (
-    <Button
-      type="button"
-      variant="ai"
-      size="xs"
-      onClick={() => setEditTagsModalOpen(true)}
-      leftIcon={<Icon name="Sparkles" size={13} />}
-      title="Open Edit Tags & AI Tag Suggestions modal"
-    >
-      Edit Tags by AI
-    </Button>
-  ) : undefined;
+  const editorTabs = useMemo<TabItem<CharacterEditorTab>[]>(() => {
+    const interopBadges =
+      interopFieldCount > 0 || editingIsCcv2 || interopDirty ? (
+        <Stack inline direction="row" align="center" gap="2xs">
+          {interopFieldCount > 0 ? (
+            <Badge variant="accent" size="xs" pill>
+              {interopFieldCount}
+            </Badge>
+          ) : null}
+          {editingIsCcv2 ? (
+            <Badge variant="outline" size="xs" pill>
+              Read-only
+            </Badge>
+          ) : null}
+          {interopDirty ? <TabDirtyDot tabId="interop" /> : null}
+        </Stack>
+      ) : undefined;
+
+    const items: TabItem<CharacterEditorTab>[] = [
+      {
+        id: "sheet",
+        label: "Sheet",
+        icon: "FileText",
+        badge: sheetDirty ? <TabDirtyDot tabId="sheet" /> : undefined,
+      },
+      {
+        id: "interop",
+        label: "Greetings & Interop",
+        icon: "Layers",
+        badge: interopBadges,
+      },
+      {
+        id: "meta",
+        label: "Meta & Art",
+        icon: "Image",
+        badge: metaDirty ? <TabDirtyDot tabId="meta" /> : undefined,
+      },
+    ];
+
+    if (isConverted) {
+      items.push({
+        id: "diff",
+        label: "Original Diff",
+        icon: "GitCompare",
+      });
+    }
+
+    return items;
+  }, [
+    editingIsCcv2,
+    interopDirty,
+    interopFieldCount,
+    isConverted,
+    metaDirty,
+    sheetDirty,
+  ]);
+
+  // Track sticky header height directly into `--editor-header-h` on the Card.Body DOM node
+  // while AI Brainstorm is open (zero React re-renders; keeps both side-by-side sticky offsets
+  // and stacked `scrollMarginTop` clearance accurate when the header wraps).
+  const editorHeaderRef = useRef<HTMLElement | null>(null);
+  const workspaceBodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!aiBrainstormOpen) return;
+    const headerEl = editorHeaderRef.current;
+    const bodyEl = workspaceBodyRef.current;
+    if (!headerEl || !bodyEl) return;
+
+    let lastWritten: number | null = null;
+    const measure = (observedHeight?: number) => {
+      const raw =
+        observedHeight !== undefined &&
+        Number.isFinite(observedHeight) &&
+        observedHeight > 0
+          ? observedHeight
+          : headerEl.offsetHeight;
+      if (!Number.isFinite(raw) || raw <= 0) return;
+      const next = Math.ceil(raw);
+      if (next !== lastWritten) {
+        lastWritten = next;
+        bodyEl.style.setProperty("--editor-header-h", `${next}px`);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const borderBox = entry?.borderBoxSize?.[0];
+      const height =
+        borderBox?.blockSize ??
+        (headerEl.offsetHeight > 0
+          ? headerEl.offsetHeight
+          : entry?.contentRect?.height);
+      measure(height);
+    });
+    observer.observe(headerEl);
+    return () => observer.disconnect();
+  }, [aiBrainstormOpen]);
+
+  // Stack form & brainstorm panes vertically when Side-by-side Diff is open alongside AI Brainstorm
+  // so 3 prose columns never get crushed horizontally.
+  const shouldStackBrainstorm =
+    aiBrainstormOpen && activeTab === "diff" && diffViewMode === "diff";
+
+  const displayName = form.title.trim() || form.name.trim();
 
   return (
-    <Card variant="elevated" padding="lg" fullWidth>
-      <Stack direction="column" align="stretch" gap="md" fullWidth>
-        <Header
-          variant="panel"
-          leading={
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              leftIcon="ArrowLeft"
-              onClick={handleCancelClick}
-              disabled={saving}
-              title="Return to Character Library"
-            >
-              Back to List
-            </Button>
-          }
-          title={
-            editingId
-              ? `Edit: ${form.title.trim() || form.name || "Untitled"}`
-              : "New Character"
-          }
-          badge={
-            status ? (
-              <Badge
-                variant={status.isError ? "danger" : "success"}
-                size="xs"
-                pill
-                leftIcon={status.isError ? "AlertCircle" : "Check"}
-              >
-                {status.text}
-              </Badge>
-            ) : undefined
-          }
-          actions={
-            <Stack direction="row" align="center" gap="sm" wrap>
-              <Stack direction="row" align="center" gap="xs" wrap>
-                {presetOptions.length > 0 ? (
-                  <SimpleSelect<string>
-                    size="sm"
-                    value={targetFormatId ?? (presetOptions[0]?.id || "")}
-                    onChange={onTargetFormatChange}
-                    aria-label="Target Character Format"
-                    options={presetOptions.map((p) => ({
-                      value: p.id,
-                      label: `Format: ${p.name}`,
-                    }))}
-                  />
-                ) : null}
-
-                {!editingIsCcv2 && editingId && !formatAligned ? (
-                  <Button
-                    type="button"
-                    variant="ai"
-                    size="sm"
-                    onClick={() => onRequestReformat(form.content)}
-                    disabled={convertLoading}
-                    title="Restructure this sheet to match the selected format, with a preview before applying"
-                    leftIcon={
-                      <Icon
-                        name="Sparkles"
-                        size={14}
-                        pulse={convertLoading}
-                      />
-                    }
-                  >
-                    {convertLoading
-                      ? "Updating…"
-                      : "Update into Newer Format with AI"}
-                  </Button>
-                ) : null}
-
-                {editingIsCcv2 && template ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    leftIcon="Sparkles"
-                    onClick={() => onRequestConvert(template)}
-                    disabled={convertLoading}
-                  >
-                    {convertLoading ? "Converting…" : "Convert to BL Format"}
-                  </Button>
-                ) : null}
-              </Stack>
-
-              <Stack direction="row" align="center" gap="xs" wrap>
-                {!editingIsCcv2 ? (
-                  <Button
-                    type="button"
-                    variant="ai"
-                    size="sm"
-                    onClick={() => setAiBrainstormOpen((v) => !v)}
-                    leftIcon={
-                      <Icon
-                        name="Sparkles"
-                        size={14}
-                        pulse={aiLoading}
-                      />
-                    }
-                    title={
-                      aiBrainstormOpen
-                        ? "Hide AI Assistant"
-                        : "Open AI Brainstorm Assistant"
-                    }
-                  >
-                    <span>AI Assistant</span>
-                    {aiMessages.length > 0 ? (
-                      <Badge variant="neutral" size="xs" pill>
-                        {aiMessages.length}
-                      </Badge>
-                    ) : null}
-                  </Button>
-                ) : null}
-
-                {editingId ? (
-                  <>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      leftIcon="Download"
-                      onClick={() => void handleExportCcv2("png")}
-                      disabled={saving || ccv2Exporting !== null}
-                      isLoading={ccv2Exporting === "png"}
-                      title="Export as standard SillyTavern chara_card_v2 PNG"
-                    >
-                      Export CCv2 (.png)
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      leftIcon="FileJson"
-                      onClick={() => void handleExportCcv2("json")}
-                      disabled={saving || ccv2Exporting !== null}
-                      isLoading={ccv2Exporting === "json"}
-                      title="Export as standard SillyTavern chara_card_v2 JSON"
-                    >
-                      Export CCv2 (.json)
-                    </Button>
-                  </>
-                ) : null}
-
-                <Tooltip
-                  content={
-                    !isFormDirty ? "No changes to save" : "Save character card"
-                  }
-                >
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    leftIcon="Check"
-                    onClick={() => void handleSave()}
-                    disabled={saving || !form.name.trim() || !isFormDirty}
-                    isLoading={saving}
-                  >
-                    Save
-                  </Button>
-                </Tooltip>
-              </Stack>
-            </Stack>
-          }
+    <>
+      <Card variant="elevated" padding="none" fullWidth>
+        <CharacterEditorHeader
+          ref={editorHeaderRef}
+          editingId={editingId}
+          editingIsCcv2={editingIsCcv2}
+          template={template}
+          displayName={displayName}
+          isDirty={isFormDirty}
+          canSave={Boolean(form.name.trim())}
+          saving={saving}
+          status={status}
+          convertLoading={convertLoading}
+          exporting={exporting}
+          aiBrainstormOpen={aiBrainstormOpen}
+          aiLoading={aiLoading}
+          aiMessageCount={aiMessages.length}
+          onBack={handleBackClick}
+          onToggleAiBrainstorm={() => setAiBrainstormOpen((v) => !v)}
+          onRequestConvert={onRequestConvert}
+          onExportNative={(fmt) => void handleExportNative(fmt)}
+          onExportCcv2={(fmt) => void handleExportCcv2(fmt)}
+          onSave={() => void handleSave()}
         />
 
-        <Separator />
-
-        <Stack
-          direction="row"
-          align="start"
-          gap="lg"
-          fullWidth
-          stackBelow="md"
+        <Card.Body
+          ref={workspaceBodyRef}
+          padding="lg"
+          style={WORKSPACE_BODY_STYLE}
         >
+          <Stack
+            data-testid="character-editor-workspace"
+            data-stacked-layout={shouldStackBrainstorm ? "true" : "false"}
+            direction={shouldStackBrainstorm ? "column" : "row"}
+            align={shouldStackBrainstorm ? "stretch" : "start"}
+            gap="lg"
+            fullWidth
+            stackBelow="md"
+          >
           <Stack
             ref={formPaneRef}
             direction="column"
@@ -920,670 +721,155 @@ export function CharacterEditor({
             gap="md"
             flex1
           >
-            <CharacterPortraitDrawer
-              entityId={template?.id}
-              entityName={form.name}
-              entityLabel="character card"
-              portraitUrl={
-                template
-                  ? getCharacterAvatarUrl(template.id, "portrait", updatedAt)
-                  : null
-              }
-              profileUrl={
-                template
-                  ? getCharacterAvatarUrl(template.id, "profile", updatedAt)
-                  : null
-              }
-              originalUrl={
-                template && hasOriginalCcv2
-                  ? getCharacterAvatarUrl(template.id, "original", updatedAt)
-                  : null
-              }
-              hasOriginalCcv2={hasOriginalCcv2}
-              hasCustomPortrait={Boolean(template?.customPortrait)}
-              hasProfileImage={Boolean(template?.profileImage)}
-              onUploadPortrait={async (dataBase64, fileName) => {
-                if (!editingId) return;
-                const res = await uploadCharacterAvatar(
-                  editingId,
-                  "portrait",
-                  dataBase64,
-                  fileName,
-                );
-                onTemplateUpdated(res.record);
-              }}
-              onUploadProfile={async (dataBase64, fileName) => {
-                if (!editingId) return;
-                const res = await uploadCharacterAvatar(
-                  editingId,
-                  "profile",
-                  dataBase64,
-                  fileName,
-                );
-                onTemplateUpdated(res.record);
-              }}
-              onRestoreOriginalPortrait={async () => {
-                if (!editingId) return;
-                const res = await restoreOriginalCharacterAvatar(editingId);
-                onTemplateUpdated(res.record);
-              }}
-              onDeletePortrait={async () => {
-                if (!editingId) return;
-                const res = await restoreOriginalCharacterAvatar(editingId);
-                onTemplateUpdated(res.record);
-              }}
-              onDeleteProfile={async () => {
-                if (!editingId) return;
-                const res = await deleteCharacterProfileAvatar(editingId);
-                onTemplateUpdated(res.record);
-              }}
-              disabled={saving}
-            />
-
-            <FormGrid cols={2} gap="sm">
-              <TextInput
-                label="Character Name (In-Story / AI)"
-                value={form.name}
-                placeholder="e.g. Miku"
-                helperText="The name used inside stories and seen by the AI."
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, name: e.target.value }))
-                }
-              />
-              <TextInput
-                label="Card Title / Variant (Optional)"
-                value={form.title}
-                placeholder={
-                  form.name.trim()
-                    ? `e.g. ${form.name.trim()} — Anthro Fox`
-                    : "e.g. Miku — Anthro Fox"
-                }
-                helperText="Displayed in the library only (hidden from the AI). Defaults to Character Name if blank."
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, title: e.target.value }))
-                }
-                rightElement={
-                  !form.title.trim() && form.name.trim() ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() =>
-                        setForm((f) => ({ ...f, title: f.name.trim() }))
-                      }
-                      title="Copy current Character Name into Card Title so you can shorten the in-story Character Name"
-                    >
-                      Copy Name
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </FormGrid>
-
-            <FormGrid cols={2} gap="sm">
-              <TextInput
-                label="Creator / Author (Optional)"
-                value={form.creator}
-                placeholder="e.g. @author or Anonymous"
-                helperText="Credit for the original card author or creator."
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, creator: e.target.value }))
-                }
-              />
-              <TextInput
-                label="Card Version (Optional)"
-                value={form.cardVersion}
-                placeholder="e.g. 1.0"
-                helperText="Displayed on the card badge in the library when set (hidden if blank)."
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, cardVersion: e.target.value }))
-                }
-              />
-            </FormGrid>
-
-            {!isConverted ? (
-              <Stack direction="column" align="stretch" gap="md" fullWidth>
-                <TextArea
-                  label={
-                    <Stack direction="row" align="center" gap="xs">
-                      <span>Creator&apos;s Notes</span>
-                      {editingIsCcv2 ? (
-                        <Badge variant="outline" size="xs" pill>
-                          Read-only CCv2 sheet
-                        </Badge>
-                      ) : null}
-                    </Stack>
-                  }
-                  rows={3}
-                  autoGrow
-                  value={form.creatorNotes}
-                  onChange={(e) =>
-                    setForm((f) => ({
-                      ...f,
-                      creatorNotes: e.target.value,
-                    }))
-                  }
-                  placeholder="Optional notes from the creator (e.g. usage guidelines, character background, tags)..."
-                  disabled={editingIsCcv2}
-                />
-
-                <TagInput
-                  label="Tags"
-                  headerAction={aiTagsButton}
-                  value={form.tags}
-                  onChange={(tags) => setForm((f) => ({ ...f, tags }))}
-                  suggestions={allLibraryTags}
-                  sortOnChange
-                  chipSize="md"
-                  disabled={editingIsCcv2}
-                  userConfig={taxonomyConfig}
-                  placeholder="Add tags (e.g. species:elf, rating:sfw)…"
-                />
-
-                <TextArea
-                  label={
-                    <Stack direction="row" align="center" gap="xs">
-                      <span>Content (full character sheet)</span>
-                      {editingIsCcv2 ? (
-                        <Badge variant="outline" size="xs" pill>
-                          Read-only CCv2 sheet
-                        </Badge>
-                      ) : null}
-                    </Stack>
-                  }
-                  rows={16}
-                  autoGrow
-                  value={form.content}
-                  onChange={(e) =>
-                    setForm((f) => ({
-                      ...f,
-                      content: e.target.value,
-                    }))
-                  }
-                  placeholder={CHARACTER_SHEET_EXAMPLE}
-                  disabled={editingIsCcv2}
-                />
-              </Stack>
-            ) : (
-              <Stack direction="column" align="stretch" gap="md" fullWidth>
-                <Tabs<"bl" | "original" | "both">
-                  variant="underline"
-                  activeTab={viewTab}
-                  onChange={setViewTab}
-                  tabs={[
-                    { id: "bl", label: "BL Format" },
-                    { id: "original", label: "Original" },
-                    { id: "both", label: "Both" },
-                  ]}
-                />
-
-                {viewTab === "bl" ? (
-                  <Stack direction="column" align="stretch" gap="md" fullWidth>
-                    <TextArea
-                      label="Creator's Notes (BL format — editable)"
-                      rows={3}
-                      autoGrow
-                      value={form.creatorNotes}
-                      onChange={(e) =>
-                        setForm((f) => ({
-                          ...f,
-                          creatorNotes: e.target.value,
-                        }))
-                      }
-                      placeholder="Optional notes from the creator (e.g. usage guidelines, character background, tags)..."
-                    />
-
-                    <TagInput
-                      label="Tags"
-                      headerAction={aiTagsButton}
-                      value={form.tags}
-                      onChange={(tags) => setForm((f) => ({ ...f, tags }))}
-                      suggestions={allLibraryTags}
-                      sortOnChange
-                      chipSize="md"
-                      userConfig={taxonomyConfig}
-                      placeholder="Add tags (e.g. species:elf, rating:sfw)…"
-                    />
-
-                    <TextArea
-                      label="Content (BL format — editable)"
-                      rows={16}
-                      autoGrow
-                      value={form.content}
-                      onChange={(e) =>
-                        setForm((f) => ({
-                          ...f,
-                          content: e.target.value,
-                        }))
-                      }
-                    />
-                  </Stack>
-                ) : viewTab === "original" ? (
-                  <Stack direction="column" align="stretch" gap="md" fullWidth>
-                    <TextArea
-                      label={
-                        <Stack direction="row" align="center" gap="xs">
-                          <span>Original Creator&apos;s Notes</span>
-                          <Badge variant="outline" size="xs" pill>
-                            Read-only
-                          </Badge>
-                        </Stack>
-                      }
-                      rows={3}
-                      autoGrow
-                      value={originalCreatorNotes}
-                      readOnly
-                      placeholder="(no original creator notes)"
-                    />
-
-                    <Stack direction="column" gap="xs" fullWidth>
-                      <Stack
-                        direction="row"
-                        justify="between"
-                        align="center"
-                        gap="sm"
-                        fullWidth
-                      >
-                        <Text
-                          as="span"
-                          size="xs"
-                          weight="semibold"
-                          tone="secondary"
-                        >
-                          Original CCv2 Tags
-                        </Text>
-                        {originalTags.length > 0 ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="secondary"
-                            leftIcon="RotateCcw"
-                            onClick={() =>
-                              setForm((f) => ({
-                                ...f,
-                                tags: [...originalTags],
-                              }))
-                            }
-                            title="Restore original CCv2 tags to current character sheet"
-                          >
-                            Restore Original Tags
-                          </Button>
-                        ) : null}
-                      </Stack>
-                      <Card variant="panel" padding="sm">
-                        <Stack direction="row" gap="xs" wrap align="center">
-                          {originalTags.length > 0 ? (
-                            originalTags.map((tag) => (
-                              <TagChip
-                                key={tag}
-                                tag={tag}
-                                userConfig={taxonomyConfig}
-                                size="sm"
-                              />
-                            ))
-                          ) : (
-                            <Text as="span" size="xs" tone="muted" italic>
-                              (no original tags)
-                            </Text>
-                          )}
-                        </Stack>
-                      </Card>
-                    </Stack>
-
-                    <TextArea
-                      label={
-                        <Stack direction="row" align="center" gap="xs">
-                          <span>Original CCv2 Content</span>
-                          <Badge variant="outline" size="xs" pill>
-                            Read-only
-                          </Badge>
-                        </Stack>
-                      }
-                      rows={16}
-                      autoGrow
-                      value={template?.ccv2Content ?? ""}
-                      readOnly
-                    />
-                  </Stack>
-                ) : (
-                  <Stack direction="column" align="stretch" gap="md" fullWidth>
-                    <Stack direction="column" gap="xs" fullWidth>
-                      <Text
-                        as="span"
-                        size="xs"
-                        weight="semibold"
-                        tone="secondary"
-                      >
-                        Creator&apos;s Notes
-                      </Text>
-                      <TwoPaneDiff
-                        leftLabel="Original Creator's Notes"
-                        rightLabel="BL Format"
-                        leftContent={originalCreatorNotes}
-                        rightContent={form.creatorNotes}
-                        size="sm"
-                      />
-                    </Stack>
-
-                    <TagDiffViewer
-                      originalTags={originalTags}
-                      currentTags={form.tags}
-                      onRestore={() =>
-                        setForm((f) => ({
-                          ...f,
-                          tags: [...originalTags],
-                        }))
-                      }
-                      taxonomyConfig={taxonomyConfig}
-                    />
-
-                    <Stack direction="column" gap="xs" fullWidth>
-                      <Text
-                        as="span"
-                        size="xs"
-                        weight="semibold"
-                        tone="secondary"
-                      >
-                        Content
-                      </Text>
-                      <TwoPaneDiff
-                        leftLabel="Original CCv2"
-                        rightLabel="BL Format"
-                        leftContent={template?.ccv2Content ?? ""}
-                        rightContent={form.content}
-                        size="md"
-                      />
-                    </Stack>
-                  </Stack>
-                )}
-              </Stack>
-            )}
-
-            <Accordion
-              variant="panel"
-              icon="Layers"
-              title="Card Interop & Greetings"
-              description="Optional CCv2/CCv3 personality, dialogue examples, opening/alternate greetings, and linked lorebooks."
-              badge={
-                interopFieldCount > 0 ? (
-                  <Badge variant="accent" size="xs" pill>
-                    {interopFieldCount} configured
-                  </Badge>
-                ) : undefined
-              }
-            >
-              <Stack direction="column" align="stretch" gap="md" fullWidth>
-                <TextArea
-                  label="Personality (CCv2)"
-                  rows={3}
-                  autoGrow
-                  value={form.personality}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, personality: e.target.value }))
-                  }
-                  placeholder="Optional concise personality summary injected via Character Personality marker / {{personality}}..."
-                  disabled={editingIsCcv2}
-                />
-
-                <TextArea
-                  label="Dialogue Examples (mes_example)"
-                  rows={4}
-                  autoGrow
-                  value={form.mesExample}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, mesExample: e.target.value }))
-                  }
-                  placeholder="<START>\n{{char}}: Example dialogue showing speech patterns..."
-                  disabled={editingIsCcv2}
-                />
-
-                <TextArea
-                  label="Opening Greeting (first_mes)"
-                  rows={4}
-                  autoGrow
-                  value={form.firstMes}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, firstMes: e.target.value }))
-                  }
-                  placeholder="First opening message for Start from Card Greeting (supports {{char}} and {{user}})..."
-                  disabled={editingIsCcv2}
-                />
-
-                <Stack direction="column" align="stretch" gap="xs" fullWidth>
-                  <Stack
-                    direction="row"
-                    align="center"
-                    justify="between"
-                    gap="sm"
-                    fullWidth
-                  >
-                    <Text as="span" size="xs" weight="semibold" tone="secondary">
-                      Alternate Greetings ({form.alternateGreetings.length})
-                    </Text>
-                    {!editingIsCcv2 ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="xs"
-                        leftIcon="Plus"
-                        onClick={() =>
-                          setForm((f) => ({
-                            ...f,
-                            alternateGreetings: [...f.alternateGreetings, ""],
-                          }))
-                        }
-                      >
-                        Add Alternate Greeting
-                      </Button>
-                    ) : null}
-                  </Stack>
-
-                  {form.alternateGreetings.length === 0 ? (
-                    <Text as="span" size="xs" tone="muted" italic>
-                      No alternate greetings configured.
-                    </Text>
-                  ) : (
-                    form.alternateGreetings.map((alt, idx) => (
-                      <Stack
-                        key={`alt-greeting-${idx}`}
-                        direction="column"
-                        align="stretch"
-                        gap="2xs"
-                        fullWidth
-                      >
-                        <Stack
-                          direction="row"
-                          align="center"
-                          justify="between"
-                          gap="xs"
-                          fullWidth
-                        >
-                          <Text
-                            as="span"
-                            size="xs"
-                            weight="medium"
-                            tone="secondary"
-                          >
-                            Alternate Greeting {idx + 1}
-                          </Text>
-                          {!editingIsCcv2 ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              leftIcon="Trash2"
-                              onClick={() =>
-                                setForm((f) => ({
-                                  ...f,
-                                  alternateGreetings:
-                                    f.alternateGreetings.filter(
-                                      (_, i) => i !== idx,
-                                    ),
-                                }))
-                              }
-                            >
-                              Remove
-                            </Button>
-                          ) : null}
-                        </Stack>
-                        <TextArea
-                          aria-label={`Alternate Greeting ${idx + 1}`}
-                          rows={3}
-                          autoGrow
-                          value={alt}
-                          onChange={(e) =>
-                            setForm((f) => {
-                              const next = [...f.alternateGreetings];
-                              next[idx] = e.target.value;
-                              return { ...f, alternateGreetings: next };
-                            })
-                          }
-                          placeholder={`Alternate opening scene #${idx + 1}...`}
-                          disabled={editingIsCcv2}
-                        />
-                      </Stack>
-                    ))
-                  )}
-                </Stack>
-
-                <Stack direction="column" align="stretch" gap="xs" fullWidth>
-                  <Text as="span" size="xs" weight="semibold" tone="secondary">
-                    Linked Lorebooks ({form.linkedLorebookIds.length})
-                  </Text>
-                  {form.linkedLorebookIds.length > 0 ? (
-                    <Stack direction="row" align="center" gap="xs" wrap>
-                      {form.linkedLorebookIds.map((lbId) => {
-                        const match = availableLorebooks.find(
-                          (lb) => lb.id === lbId,
-                        );
-                        const label = match?.name ?? lbId;
-                        return (
-                          <Badge
-                            key={lbId}
-                            variant="accent"
-                            size="sm"
-                            pill
-                            leftIcon="BookOpen"
-                            rightIcon={
-                              !editingIsCcv2 ? (
-                                <IconButton
-                                  icon="X"
-                                  size="xs"
-                                  variant="ghost"
-                                  label={`Unlink ${label}`}
-                                  onClick={() =>
-                                    setForm((f) => ({
-                                      ...f,
-                                      linkedLorebookIds:
-                                        f.linkedLorebookIds.filter(
-                                          (id) => id !== lbId,
-                                        ),
-                                    }))
-                                  }
-                                />
-                              ) : undefined
-                            }
-                          >
-                            {label}
-                          </Badge>
-                        );
-                      })}
-                    </Stack>
-                  ) : (
-                    <Text as="span" size="xs" tone="muted" italic>
-                      No lorebooks linked to this character.
-                    </Text>
-                  )}
-
-                  {!editingIsCcv2 && unlinkableLorebooks.length > 0 ? (
-                    <SimpleSelect
-                      label="Link a Lorebook"
-                      size="sm"
-                      fullWidth
-                      value=""
-                      placeholder="Select a lorebook to link…"
-                      options={unlinkableLorebooks.map((lb) => ({
-                        value: lb.id,
-                        label: `${lb.name} (${lb.entryCount} ${lb.entryCount === 1 ? "entry" : "entries"})`,
-                      }))}
-                      onChange={(lbId) => {
-                        if (!lbId) return;
-                        setForm((f) =>
-                          f.linkedLorebookIds.includes(lbId)
-                            ? f
-                            : {
-                                ...f,
-                                linkedLorebookIds: [
-                                  ...f.linkedLorebookIds,
-                                  lbId,
-                                ],
-                              },
-                        );
-                      }}
-                    />
-                  ) : null}
-                </Stack>
-              </Stack>
-            </Accordion>
-
-            <Separator />
-
+            {/* Pinned Identity Strip */}
             <Stack
               direction="row"
-              align="center"
-              justify="between"
+              align="start"
               gap="sm"
-              wrap
               fullWidth
+              stackBelow="sm"
             >
-              {editingId ? (
-                <Tooltip content="Delete this character card from the library">
-                  <Button
-                    type="button"
-                    variant="danger"
-                    leftIcon="Trash2"
-                    onClick={() => {
-                      const targetName = template
-                        ? displayTitle(template)
-                        : form.name;
-                      onRequestDelete(editingId, targetName);
-                    }}
-                    disabled={saving}
-                  >
-                    Delete
-                  </Button>
-                </Tooltip>
-              ) : (
-                <span />
-              )}
-
-              <Stack direction="row" align="center" gap="sm">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={handleCancelClick}
-                  disabled={saving}
-                >
-                  Cancel
-                </Button>
-                <Tooltip
-                  content={
-                    !isFormDirty ? "No changes to save" : "Save character card"
-                  }
-                >
-                  <Button
-                    type="button"
-                    variant="primary"
-                    leftIcon="Check"
-                    onClick={() => void handleSave()}
-                    disabled={saving || !form.name.trim() || !isFormDirty}
-                    isLoading={saving}
-                  >
-                    Save
-                  </Button>
-                </Tooltip>
-              </Stack>
+              <div style={{ paddingTop: "1.35rem", flexShrink: 0 }}>
+                <CharacterAvatar
+                  template={template ?? undefined}
+                  variant="custom"
+                  size={44}
+                  alt={form.name || "Character"}
+                />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <FormGrid cols={2} gap="sm">
+                  <TextInput
+                    label="Character Name (In-Story / AI)"
+                    value={form.name}
+                    placeholder="e.g. Miku"
+                    helperText="The name used inside stories and seen by the AI."
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, name: e.target.value }))
+                    }
+                  />
+                  <TextInput
+                    label="Card Title / Variant (Optional)"
+                    value={form.title}
+                    placeholder={
+                      form.name.trim()
+                        ? `e.g. ${form.name.trim()} — Anthro Fox`
+                        : "e.g. Miku — Anthro Fox"
+                    }
+                    helperText="Displayed in the library only (hidden from the AI). Defaults to Character Name if blank."
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, title: e.target.value }))
+                    }
+                    rightElement={
+                      !form.title.trim() && form.name.trim() ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          aria-label="Copy Name"
+                          onClick={() =>
+                            setForm((f) => ({ ...f, title: f.name.trim() }))
+                          }
+                          title="Copy current Character Name into Card Title so you can shorten the in-story Character Name"
+                        >
+                          Copy Name
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </FormGrid>
+              </div>
             </Stack>
+
+            {/* Single Peer Tabs Bar */}
+            <Tabs<CharacterEditorTab>
+              variant="underline"
+              ariaLabel="Character editor sections"
+              activeTab={activeTab}
+              onChange={setActiveTab}
+              tabs={editorTabs}
+            />
+
+            {aiTabNotice ? (
+              <StatusMessage
+                variant="banner"
+                tone="ok"
+                icon="Sparkles"
+                onDismiss={() => setAiTabNotice(null)}
+              >
+                <Stack
+                  direction="row"
+                  align="center"
+                  justify="between"
+                  gap="sm"
+                  wrap
+                >
+                  <span>{aiTabNotice}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setActiveTab("sheet")}
+                  >
+                    View Sheet
+                  </Button>
+                </Stack>
+              </StatusMessage>
+            ) : null}
+
+            {activeTab === "sheet" ? (
+              <CharacterSheetTab
+                editingId={editingId}
+                editingIsCcv2={editingIsCcv2}
+                form={form}
+                setForm={setForm}
+                allLibraryTags={allLibraryTags}
+                taxonomyConfig={taxonomyConfig}
+                presetOptions={presetOptions}
+                targetFormatId={targetFormatId}
+                onTargetFormatChange={onTargetFormatChange}
+                targetFormat={targetFormat}
+                formatAligned={formatAligned}
+                convertLoading={convertLoading}
+                onRequestReformat={onRequestReformat}
+                onOpenEditTagsModal={() => setEditTagsModalOpen(true)}
+              />
+            ) : activeTab === "interop" ? (
+              <CharacterInteropTab
+                editingIsCcv2={editingIsCcv2}
+                form={form}
+                setForm={setForm}
+                availableLorebooks={availableLorebooks}
+              />
+            ) : activeTab === "meta" ? (
+              <CharacterMetaArtTab
+                editingId={editingId}
+                template={template}
+                form={form}
+                setForm={setForm}
+                saving={saving}
+                onTemplateUpdated={onTemplateUpdated}
+                onRequestDelete={onRequestDelete}
+              />
+            ) : isConverted ? (
+              <CharacterOriginalDiffTab
+                viewMode={diffViewMode}
+                onViewModeChange={setDiffViewMode}
+                originalCreatorNotes={originalCreatorNotes}
+                currentCreatorNotes={form.creatorNotes}
+                originalTags={originalTags}
+                currentTags={form.tags}
+                originalContent={template?.ccv2Content ?? ""}
+                currentContent={form.content}
+                onRestoreOriginalTags={() =>
+                  setForm((f) => ({
+                    ...f,
+                    tags: [...originalTags],
+                  }))
+                }
+                taxonomyConfig={taxonomyConfig}
+              />
+            ) : null}
           </Stack>
 
           {aiBrainstormOpen ? (
@@ -1591,7 +877,19 @@ export function CharacterEditor({
               ref={brainstormPaneRef}
               direction="column"
               align="stretch"
-              stickyAside
+              stickyAside={!shouldStackBrainstorm}
+              fullWidth={shouldStackBrainstorm}
+              style={
+                shouldStackBrainstorm
+                  ? {
+                      height: "min(560px, 65dvh)",
+                      maxHeight: "min(560px, 65dvh)",
+                      scrollMarginTop: "var(--sticky-aside-top)",
+                    }
+                  : {
+                      scrollMarginTop: "var(--sticky-aside-top)",
+                    }
+              }
             >
               <CharacterBrainstormPanel
                 characterName={form.name}
@@ -1604,10 +902,10 @@ export function CharacterEditor({
                 onEditMessage={handleEditBrainstormMessage}
                 onRevertAndRetry={handleRevertAndRetryBrainstorm}
                 onRegenerate={handleRegenerateBrainstorm}
-                onApplySection={handleApplySection}
-                onApplyField={handleApplyBrainstormField}
-                onApplyAll={handleApplyAllProposed}
-                onClearChat={handleClearBrainstormChat}
+                onApplySection={handleApplySectionWithNotice}
+                onApplyField={handleApplyFieldWithNotice}
+                onApplyAll={handleApplyAllWithNotice}
+                onClearChat={handleRequestClearBrainstormChat}
                 onClose={handleCloseBrainstormPanel}
                 loading={aiLoading}
                 loadingStartedAt={loadingStartedAt}
@@ -1617,166 +915,30 @@ export function CharacterEditor({
               />
             </Stack>
           ) : null}
-        </Stack>
-      </Stack>
+          </Stack>
+        </Card.Body>
+      </Card>
 
       {/* Edit Tags & AI Tag Suggestion Modal */}
-      {editTagsModalOpen
-        ? (() => {
-            const hasOriginalSheetOrScenario = Boolean(
-              (template?.ccv2Content?.trim() &&
-                template.ccv2Content.trim() !== form.content.trim()) ||
-                template?.scenario?.trim(),
-            );
-            const contextOptions: EditTagsAiContextOption[] = [
-              {
-                id: "content",
-                icon: "FileText",
-                title: "Character Sheet / Description",
-                description:
-                  "Personality, appearance, background, and traits from the character sheet.",
-                defaultChecked: true,
-              },
-              {
-                id: "creatorNotes",
-                icon: "MessageSquare",
-                title: "Creator's Notes / Comment",
-                description:
-                  "Author commentary, backstory notes, and usage context.",
-                defaultChecked: Boolean(
-                  form.creatorNotes.trim() || template?.ccv2CreatorNotes?.trim(),
-                ),
-              },
-              ...(hasOriginalSheetOrScenario
-                ? [
-                    {
-                      id: "originalCard",
-                      icon: "BookOpen" as const,
-                      title: "Original CCv2 Sheet & Scenario",
-                      description:
-                        "Include the raw imported CCv2 description and scenario text.",
-                      defaultChecked: true,
-                    },
-                  ]
-                : []),
-              ...(originalTags.length > 0
-                ? [
-                    {
-                      id: "originalTags",
-                      icon: "Tag" as const,
-                      title: "Original CCv2 Tags",
-                      description:
-                        "Include the card's original imported CCv2 tags on the Edit Tags with AI prompt.",
-                      defaultChecked: true,
-                    },
-                  ]
-                : []),
-            ];
-
-            return (
-              <EditTagsModal
-                entityName={
-                  form.title.trim() || form.name.trim() || "New Character"
-                }
-                taxonomy="character"
-                userConfig={taxonomyConfig}
-                initialTags={form.tags}
-                originalTags={
-                  originalTags.length > 0 ? originalTags : undefined
-                }
-                restoreOriginalLabel="Restore CCv2 Tags"
-                libraryTags={allLibraryTags}
-                busy={false}
-                error={null}
-                contextOptions={contextOptions}
-                onSuggestAiTags={async ({
-                  providerId,
-                  currentTags,
-                  guidance,
-                  selectedContext,
-                  signal,
-                }) => {
-                  const contentParts: string[] = [];
-                  if (selectedContext.content ?? true) {
-                    if (form.content.trim()) {
-                      contentParts.push(form.content.trim());
-                    }
-                  }
-                  if (selectedContext.originalCard) {
-                    if (
-                      template?.ccv2Content?.trim() &&
-                      template.ccv2Content.trim() !== form.content.trim()
-                    ) {
-                      contentParts.push(
-                        `[Original CCv2 Description]\n${template.ccv2Content.trim()}`,
-                      );
-                    }
-                    if (template?.scenario?.trim()) {
-                      contentParts.push(
-                        `[Scenario]\n${template.scenario.trim()}`,
-                      );
-                    }
-                  }
-                  const effectiveContent =
-                    contentParts.length > 0
-                      ? contentParts.join("\n\n")
-                      : form.content;
-
-                  const effectiveCreatorNotes = selectedContext.creatorNotes
-                    ? [
-                        form.creatorNotes.trim(),
-                        template?.ccv2CreatorNotes?.trim() &&
-                        template.ccv2CreatorNotes.trim() !==
-                          form.creatorNotes.trim()
-                          ? `[Original CCv2 Creator Notes]\n${template.ccv2CreatorNotes.trim()}`
-                          : undefined,
-                      ]
-                        .filter(Boolean)
-                        .join("\n\n") || undefined
-                    : undefined;
-
-                  const guidanceParts: string[] = [];
-                  if (guidance?.trim()) {
-                    guidanceParts.push(guidance.trim());
-                  }
-                  if (
-                    selectedContext.originalTags &&
-                    originalTags.length > 0
-                  ) {
-                    guidanceParts.push(
-                      `Original imported CCv2 tags on this card: ${originalTags.join(", ")}. Evaluate which of these original tags (or standardized BobbinLoom equivalents) remain accurate and worth keeping.`,
-                    );
-                  }
-
-                  const res = await suggestCharacterTags(
-                    {
-                      providerId,
-                      name: form.title.trim() || form.name.trim() || "Character",
-                      content: effectiveContent,
-                      creatorNotes: effectiveCreatorNotes,
-                      currentTags,
-                      guidance:
-                        guidanceParts.length > 0
-                          ? guidanceParts.join("\n\n")
-                          : undefined,
-                      libraryTags: allLibraryTags,
-                    },
-                    { signal },
-                  );
-                  return res.tags;
-                }}
-                onSave={(nextTags) => {
-                  setForm((f) => ({
-                    ...f,
-                    tags: sortTags(nextTags, taxonomyConfig),
-                  }));
-                  setEditTagsModalOpen(false);
-                }}
-                onClose={() => setEditTagsModalOpen(false)}
-              />
-            );
-          })()
-        : null}
+      {editTagsModalOpen ? (
+        <CharacterTagAiModal
+          entityName={form.title.trim() || form.name.trim() || "New Character"}
+          content={form.content}
+          creatorNotes={form.creatorNotes}
+          tags={form.tags}
+          ccv2Content={template?.ccv2Content}
+          ccv2CreatorNotes={template?.ccv2CreatorNotes}
+          scenario={template?.scenario}
+          originalTags={originalTags}
+          allLibraryTags={allLibraryTags}
+          taxonomyConfig={taxonomyConfig}
+          onSaveTags={(nextTags) => {
+            setForm((f) => ({ ...f, tags: nextTags }));
+            setEditTagsModalOpen(false);
+          }}
+          onClose={() => setEditTagsModalOpen(false)}
+        />
+      ) : null}
 
       {/* Brainstorm Settings Modal */}
       {brainstormSettingsOpen ? (
@@ -1784,13 +946,57 @@ export function CharacterEditor({
           hasOriginalCcv2={Boolean(template?.ccv2Content)}
           includeOriginalCard={includeOriginalCcv2}
           allowNewSections={brainstormAllowNewSections}
+          confirmReset={brainstormConfirmReset}
           providerId={brainstormProviderId}
           errorMessage={brainstormSettingsError}
           onToggleIncludeOriginalCard={handleToggleIncludeOriginalCard}
           onToggleAllowNewSections={handleToggleAllowNewSections}
+          onToggleConfirmReset={handleToggleBrainstormConfirmReset}
           onProviderChange={handleBrainstormProviderChange}
           onClose={handleCloseBrainstormSettings}
         />
+      ) : null}
+
+      {/* Brainstorm Reset Confirmation Modal */}
+      {resetConfirmOpen ? (
+        <ConfirmModal
+          title="Delete Brainstorm Session?"
+          confirmLabel="Delete Session"
+          cancelLabel="Cancel"
+          danger
+          message={
+            editingId ? (
+              <span>
+                This will <strong>permanently delete</strong> the saved
+                brainstorming session for{" "}
+                <strong>&quot;{displayName || "this character"}&quot;</strong>.
+                Your character sheet edits will remain untouched.
+              </span>
+            ) : (
+              <span>
+                This will <strong>permanently clear</strong> the unsaved
+                brainstorming thread for this new character. Your character
+                sheet edits will remain untouched.
+              </span>
+            )
+          }
+          onConfirm={() => {
+            const skipFuture = neverAskReset;
+            setNeverAskReset(false);
+            handleConfirmClearBrainstormChat(skipFuture);
+          }}
+          onCancel={() => {
+            setNeverAskReset(false);
+            handleCancelClearBrainstormChat();
+          }}
+        >
+          <Checkbox
+            id="brainstorm-reset-never-ask"
+            label="Never ask again"
+            checked={neverAskReset}
+            onChange={(e) => setNeverAskReset(e.target.checked)}
+          />
+        </ConfirmModal>
       ) : null}
 
       {/* Revert & Retry Confirmation Modal */}
@@ -1844,6 +1050,6 @@ export function CharacterEditor({
           }
         />
       ) : null}
-    </Card>
+    </>
   );
 }

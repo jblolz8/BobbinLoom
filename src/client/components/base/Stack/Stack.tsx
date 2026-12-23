@@ -27,7 +27,7 @@ export interface StackProps extends HTMLAttributes<HTMLElement> {
   /** Pushes the stack to the bottom of a flex column (`margin-top: auto`). */
   pushBottom?: boolean;
   sticky?: boolean;
-  /** Sticky right-hand aside pane on wide containers; collapses to static bounded height below `md` (820px) and clamps inside modals. */
+  /** Sticky right-hand aside pane on wide containers; collapses to static bounded height below `md` (820px) and clamps inside modals. Supports `--sticky-aside-top`, `--sticky-aside-height`, and `--sticky-aside-modal-height` CSS custom properties for sticky-header offsets. */
   stickyAside?: boolean;
   dimmed?: boolean;
   scrollable?: StackScrollableSize;

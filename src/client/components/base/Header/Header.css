@@ -19,6 +19,14 @@
     background: var(--bg-panel);
   }
 
+  .base-card--elevated > .base-header--panel.base-header--sticky {
+    z-index: 20;
+    padding: 0.75rem 1.1rem;
+    background: var(--bg-surface-elevated);
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+  }
+
   .base-header__row {
     display: flex;
     align-items: center;
@@ -78,9 +86,10 @@
     flex-shrink: 0;
   }
 
-  .base-header:not(.base-header--app) .base-header__actions {
+  .base-header:where(:not(.base-header--app)) .base-header__actions {
     flex-wrap: wrap;
     flex-shrink: 1;
+    margin-left: auto;
     min-width: 0;
     max-width: 100%;
   }

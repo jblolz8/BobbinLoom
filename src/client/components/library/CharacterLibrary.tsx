@@ -18,7 +18,6 @@ import {
   convertCharacterGenerate,
   reformatCharacterApply,
   reformatCharacterGenerate,
-  suggestCharacterTags,
   getPromptConfig,
   listPresets,
   getPreset,
@@ -80,13 +79,12 @@ import {
 } from "../base";
 export { CharacterAvatar } from "../base";
 import { usePagination } from "../../hooks/usePagination";
+import { CardFamilyModal, ConfirmModal } from "../common";
 import {
-  CardFamilyModal,
-  ConfirmModal,
-  EditTagsModal,
-  type EditTagsAiContextOption,
-} from "../common";
-import { CharacterEditor, ConvertToBLModal } from "./editor";
+  CharacterEditor,
+  CharacterTagAiModal,
+  ConvertToBLModal,
+} from "./editor";
 import { useTagTaxonomy } from "../../hooks/useTagTaxonomy";
 import { sortTags } from "../../../engine/tagTaxonomy";
 
@@ -2153,165 +2151,36 @@ function CharacterLibraryInner({
       ) : null}
 
       {/* Reusable Edit Tags Modal for Character Cards */}
-      {tagsTarget
-        ? (() => {
-            const originalCcv2Tags =
-              tagsTarget.ccv2Tags ??
-              (tagsTarget.format === "ccv2" ? tagsTarget.tags : undefined) ??
-              [];
-            const hasOriginalSheetOrScenario = Boolean(
-              (tagsTarget.ccv2Content?.trim() &&
-                tagsTarget.ccv2Content.trim() !== tagsTarget.content?.trim()) ||
-              tagsTarget.scenario?.trim(),
-            );
-            const contextOptions: EditTagsAiContextOption[] = [
-              {
-                id: "content",
-                icon: "FileText",
-                title: "Character Sheet / Description",
-                description:
-                  "Main character profile, appearance, personality, and traits.",
-                defaultChecked: true,
-              },
-              {
-                id: "creatorNotes",
-                icon: "MessageSquare",
-                title: "Creator's Notes / Comment",
-                description:
-                  "Author commentary, backstory notes, and usage context.",
-                defaultChecked: Boolean(tagsTarget.creatorNotes?.trim()),
-              },
-              ...(hasOriginalSheetOrScenario
-                ? [
-                    {
-                      id: "originalCard",
-                      icon: "BookOpen" as const,
-                      title: "Original CCv2 Sheet & Scenario",
-                      description:
-                        "Include the raw imported CCv2 description and scenario text.",
-                      defaultChecked: true,
-                    },
-                  ]
-                : []),
-              ...(originalCcv2Tags.length > 0
-                ? [
-                    {
-                      id: "originalTags",
-                      icon: "Tag" as const,
-                      title: "Original CCv2 Tags",
-                      description:
-                        "Include the card's original imported CCv2 tags on the Edit Tags with AI prompt.",
-                      defaultChecked: true,
-                    },
-                  ]
-                : []),
-            ];
-
-            return (
-              <EditTagsModal
-                key={tagsTarget.id}
-                entityName={displayTitle(tagsTarget)}
-                taxonomy="character"
-                userConfig={taxonomyConfig}
-                initialTags={tagsTarget.tags ?? []}
-                originalTags={
-                  originalCcv2Tags.length > 0 ? originalCcv2Tags : undefined
-                }
-                restoreOriginalLabel="Restore CCv2 Tags"
-                libraryTags={allTagCounts.map((t) => t.tag)}
-                busy={tagsSaving}
-                error={tagsError}
-                contextOptions={contextOptions}
-                onSuggestAiTags={async ({
-                  providerId,
-                  currentTags,
-                  guidance,
-                  selectedContext,
-                  signal,
-                }) => {
-                  const contentParts: string[] = [];
-                  if (selectedContext.content ?? true) {
-                    if (tagsTarget.content?.trim()) {
-                      contentParts.push(tagsTarget.content.trim());
-                    }
-                  }
-                  if (selectedContext.originalCard) {
-                    if (
-                      tagsTarget.ccv2Content?.trim() &&
-                      tagsTarget.ccv2Content.trim() !==
-                        tagsTarget.content?.trim()
-                    ) {
-                      contentParts.push(
-                        `[Original CCv2 Description]\n${tagsTarget.ccv2Content.trim()}`,
-                      );
-                    }
-                    if (tagsTarget.scenario?.trim()) {
-                      contentParts.push(
-                        `[Scenario]\n${tagsTarget.scenario.trim()}`,
-                      );
-                    }
-                  }
-                  const effectiveContent =
-                    contentParts.length > 0
-                      ? contentParts.join("\n\n")
-                      : (tagsTarget.content ?? "");
-
-                  const effectiveCreatorNotes = selectedContext.creatorNotes
-                    ? [
-                        tagsTarget.creatorNotes?.trim(),
-                        tagsTarget.ccv2CreatorNotes?.trim() &&
-                        tagsTarget.ccv2CreatorNotes.trim() !==
-                          tagsTarget.creatorNotes?.trim()
-                          ? `[Original CCv2 Creator Notes]\n${tagsTarget.ccv2CreatorNotes.trim()}`
-                          : undefined,
-                      ]
-                        .filter(Boolean)
-                        .join("\n\n") || undefined
-                    : undefined;
-
-                  const guidanceParts: string[] = [];
-                  if (guidance?.trim()) {
-                    guidanceParts.push(guidance.trim());
-                  }
-                  if (
-                    selectedContext.originalTags &&
-                    originalCcv2Tags.length > 0
-                  ) {
-                    guidanceParts.push(
-                      `Original imported CCv2 tags on this card: ${originalCcv2Tags.join(", ")}. Evaluate which of these original tags (or standardized BobbinLoom equivalents) remain accurate and worth keeping.`,
-                    );
-                  }
-
-                  const res = await suggestCharacterTags(
-                    {
-                      providerId,
-                      name: displayTitle(tagsTarget),
-                      content: effectiveContent,
-                      creatorNotes: effectiveCreatorNotes,
-                      currentTags,
-                      guidance:
-                        guidanceParts.length > 0
-                          ? guidanceParts.join("\n\n")
-                          : undefined,
-                      libraryTags: allTagCounts.map((t) => t.tag),
-                    },
-                    { signal },
-                  );
-                  return res.tags;
-                }}
-                onSave={(nextTags) => {
-                  void submitCharacterTags(nextTags);
-                }}
-                onClose={() => {
-                  if (!tagsSaving) {
-                    setTagsTargetId(null);
-                    setTagsError(null);
-                  }
-                }}
-              />
-            );
-          })()
-        : null}
+      {tagsTarget ? (
+        <CharacterTagAiModal
+          key={tagsTarget.id}
+          entityName={displayTitle(tagsTarget)}
+          content={tagsTarget.content ?? ""}
+          creatorNotes={tagsTarget.creatorNotes ?? ""}
+          tags={tagsTarget.tags ?? []}
+          ccv2Content={tagsTarget.ccv2Content}
+          ccv2CreatorNotes={tagsTarget.ccv2CreatorNotes}
+          scenario={tagsTarget.scenario}
+          originalTags={
+            tagsTarget.ccv2Tags ??
+            (tagsTarget.format === "ccv2" ? tagsTarget.tags : undefined) ??
+            []
+          }
+          allLibraryTags={allTagCounts.map((t) => t.tag)}
+          taxonomyConfig={taxonomyConfig}
+          busy={tagsSaving}
+          error={tagsError}
+          onSaveTags={(nextTags) => {
+            void submitCharacterTags(nextTags);
+          }}
+          onClose={() => {
+            if (!tagsSaving) {
+              setTagsTargetId(null);
+              setTagsError(null);
+            }
+          }}
+        />
+      ) : null}
 
       {exportTarget ? (
         <CharacterExportModal

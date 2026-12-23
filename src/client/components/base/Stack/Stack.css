@@ -260,15 +260,15 @@
     flex: 0 0 clamp(340px, 38%, 480px);
     min-width: 0;
     position: sticky;
-    top: 1rem;
-    height: calc(100dvh - 120px);
-    max-height: calc(100dvh - 120px);
+    top: var(--sticky-aside-top, 1rem);
+    height: var(--sticky-aside-height, calc(100dvh - 120px));
+    max-height: var(--sticky-aside-height, calc(100dvh - 120px));
     min-height: 0;
   }
 
   .base-modal .base-stack--sticky-aside {
-    height: calc(80dvh - 8rem);
-    max-height: calc(80dvh - 8rem);
+    height: var(--sticky-aside-modal-height, calc(80dvh - 8rem));
+    max-height: var(--sticky-aside-modal-height, calc(80dvh - 8rem));
   }
 
   @media (max-width: 820px) {

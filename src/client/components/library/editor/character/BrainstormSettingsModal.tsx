@@ -19,10 +19,12 @@ export type BrainstormSettingsModalProps = {
   hasOriginalCcv2: boolean;
   includeOriginalCard: boolean;
   allowNewSections: boolean;
+  confirmReset: boolean;
   providerId: string | null;
   errorMessage?: string | null;
   onToggleIncludeOriginalCard: (include: boolean) => void;
   onToggleAllowNewSections: (allow: boolean) => void;
+  onToggleConfirmReset: (confirm: boolean) => void;
   onProviderChange: (id: string | null) => void;
   onClose: () => void;
 };
@@ -30,7 +32,7 @@ export type BrainstormSettingsModalProps = {
 /**
  * The brainstorm assistant's settings.
  *
- * Both choices are written as they change, so there is nothing to save and the dialog is closed with
+ * Preferences are written as they change, so there is nothing to save and the dialog is closed with
  * one button. The original-card context is shown disabled rather than hidden when the card has no
  * CCv2 copy: a control that disappears reads as a bug, and the reason it is unavailable is worth a
  * sentence.
@@ -39,10 +41,12 @@ export function BrainstormSettingsModal({
   hasOriginalCcv2,
   includeOriginalCard,
   allowNewSections,
+  confirmReset,
   providerId,
   errorMessage,
   onToggleIncludeOriginalCard,
   onToggleAllowNewSections,
+  onToggleConfirmReset,
   onProviderChange,
   onClose,
 }: BrainstormSettingsModalProps) {
@@ -106,7 +110,7 @@ export function BrainstormSettingsModal({
         variant="modal"
         icon={<Icon name="Settings" size={18} />}
         title="AI Brainstorm Assistant Settings"
-        subtitle="Both choices are remembered as you change them."
+        subtitle="Preferences are remembered as you change them."
         actions={
           <Button
             variant="ghost"
@@ -150,6 +154,14 @@ export function BrainstormSettingsModal({
             checked={allowNewSections}
             onChange={(event) => onToggleAllowNewSections(event.target.checked)}
             description="The assistant may propose a section the format does not list — [Daily Life], [Cat Traits] — and it is added at the end of the sheet. A name that nearly matches one of the format's own sections is applied to that section instead."
+          />
+
+          <CheckboxRow
+            icon="ShieldAlert"
+            title="Ask before clearing brainstorm chat"
+            checked={confirmReset}
+            onChange={(event) => onToggleConfirmReset?.(event.target.checked)}
+            description="Show a confirmation dialog before permanently deleting the brainstorming session."
           />
 
           <SimpleSelect

@@ -56,6 +56,7 @@ const PatchAppSettingsBody = AppearanceBody.extend({
   chapterOpeningMode: ChapterOpeningModeSchema.optional(),
   brainstormIncludeOriginalCard: z.boolean().optional(),
   brainstormAllowNewSections: z.boolean().optional(),
+  brainstormConfirmReset: z.boolean().optional(),
   tagTaxonomy: TagTaxonomyConfigSchema.optional(),
   viewPreferences: ViewPreferencesSchema.optional(),
 });
@@ -208,16 +209,15 @@ export const settingsRoutes: FastifyPluginAsync<SettingsRoutesOptions> = async (
 
   app.get("/api/settings/brainstorm", async () => {
     const settings = loadAppSettings(settingsDir);
+    const resolved = resolveAppSettings(settings);
     const textProviderId = manager.hasExplicitTaskProvider("brainstorm")
       ? manager.taskProviderId("brainstorm")
       : (settings.brainstormTextProviderId ?? null);
     return {
-      includeOriginalCard: settings.brainstormIncludeOriginalCard ?? false,
+      includeOriginalCard: resolved.brainstormIncludeOriginalCard,
       textProviderId,
-      allowNewSections:
-        settings.brainstormAllowNewSections ??
-        DEFAULT_APP_SETTINGS.brainstormAllowNewSections ??
-        true,
+      allowNewSections: resolved.brainstormAllowNewSections,
+      confirmReset: resolved.brainstormConfirmReset,
     };
   });
 
@@ -227,6 +227,7 @@ export const settingsRoutes: FastifyPluginAsync<SettingsRoutesOptions> = async (
         includeOriginalCard: z.boolean().optional(),
         textProviderId: z.string().nullable().optional(),
         allowNewSections: z.boolean().optional(),
+        confirmReset: z.boolean().optional(),
       }),
       request.body ?? {},
       reply,
@@ -245,17 +246,19 @@ export const settingsRoutes: FastifyPluginAsync<SettingsRoutesOptions> = async (
       ...(body.allowNewSections !== undefined
         ? { brainstormAllowNewSections: body.allowNewSections }
         : {}),
+      ...(body.confirmReset !== undefined
+        ? { brainstormConfirmReset: body.confirmReset }
+        : {}),
       ...(body.textProviderId !== undefined
         ? { brainstormTextProviderId: undefined }
         : {}),
     });
+    const resolved = resolveAppSettings(updated);
     return {
-      includeOriginalCard: updated.brainstormIncludeOriginalCard ?? false,
+      includeOriginalCard: resolved.brainstormIncludeOriginalCard,
       textProviderId: manager.taskProviderId("brainstorm"),
-      allowNewSections:
-        updated.brainstormAllowNewSections ??
-        DEFAULT_APP_SETTINGS.brainstormAllowNewSections ??
-        true,
+      allowNewSections: resolved.brainstormAllowNewSections,
+      confirmReset: resolved.brainstormConfirmReset,
     };
   });
 

@@ -223,9 +223,9 @@ describe("Phase 10A Hardening: Card Interop UI Boundaries", () => {
       </TooltipProvider>,
     );
 
-    // Act: expand "Card Interop & Greetings" and wait for lorebook labels to resolve
+    // Act: switch to "Greetings & Interop" tab and wait for lorebook labels to resolve
     fireEvent.click(
-      screen.getByRole("button", { name: /Card Interop & Greetings/i }),
+      screen.getByRole("tab", { name: /Greetings & Interop/i }),
     );
     await screen.findByText("Harbor Lore");
 
@@ -247,13 +247,18 @@ describe("Phase 10A Hardening: Card Interop UI Boundaries", () => {
       screen.queryByRole("combobox", { name: /Link a Lorebook/i }),
     ).toBeNull();
 
-    // Assert: CCv2 export stays enabled on unconverted cards
+    // Assert: CCv2 export stays enabled on unconverted cards inside Export dropdown
+    const exportTrigger = screen.getByRole("button", { name: /^Export$/i });
+    expect(exportTrigger).not.toBeDisabled();
+    fireEvent.pointerDown(exportTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(exportTrigger);
     expect(
-      screen.getByRole("button", { name: /Export CCv2 \(\.png\)/i }),
-    ).not.toBeDisabled();
+      await screen.findByRole("menuitem", { name: /Export CCv2 \(\.png\)/i }),
+    ).not.toHaveAttribute("data-disabled");
     expect(
-      screen.getByRole("button", { name: /Export CCv2 \(\.json\)/i }),
-    ).not.toBeDisabled();
+      screen.getByRole("menuitem", { name: /Export CCv2 \(\.json\)/i }),
+    ).not.toHaveAttribute("data-disabled");
+    fireEvent.keyDown(document, { key: "Escape" });
 
     // Act: edit allowed metadata (Card Title) and save
     fireEvent.change(
@@ -326,9 +331,9 @@ describe("Phase 10A Hardening: Card Interop UI Boundaries", () => {
     });
     expect(screen.getAllByRole("button", { name: /^Save$/i })[0]).toBeDisabled();
 
-    // Act: open interop section, inspect fallback badge, clear & strip fields
+    // Act: open interop tab, inspect fallback badge, clear & strip fields
     fireEvent.click(
-      screen.getByRole("button", { name: /Card Interop & Greetings/i }),
+      screen.getByRole("tab", { name: /Greetings & Interop/i }),
     );
     expect(screen.getByText("lb_deleted_unknown")).toBeInTheDocument();
 

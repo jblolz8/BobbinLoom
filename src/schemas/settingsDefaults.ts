@@ -210,6 +210,7 @@ export type ResolvedAppSettings = {
   chapterOpeningMode: ChapterOpeningMode;
   brainstormIncludeOriginalCard: boolean;
   brainstormAllowNewSections: boolean;
+  brainstormConfirmReset: boolean;
   paneSwipeEnabled: boolean;
   tagTaxonomy: TagTaxonomyConfig;
   viewPreferences: ResolvedViewPreferences;
@@ -229,6 +230,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   chapterOpeningMode: "continuation",
   brainstormIncludeOriginalCard: false,
   brainstormAllowNewSections: true,
+  brainstormConfirmReset: true,
   paneSwipeEnabled: true,
 };
 
@@ -345,6 +347,10 @@ export function resolveAppSettings(
     brainstormAllowNewSections:
       stored?.brainstormAllowNewSections ??
       DEFAULT_APP_SETTINGS.brainstormAllowNewSections ??
+      true,
+    brainstormConfirmReset:
+      stored?.brainstormConfirmReset ??
+      DEFAULT_APP_SETTINGS.brainstormConfirmReset ??
       true,
     paneSwipeEnabled:
       stored?.paneSwipeEnabled ?? DEFAULT_APP_SETTINGS.paneSwipeEnabled ?? true,
