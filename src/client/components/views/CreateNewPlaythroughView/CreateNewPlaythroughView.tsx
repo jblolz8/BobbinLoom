@@ -31,7 +31,10 @@ import {
   type CharacterSortOption,
   type SortDirection,
 } from "../../../../engine/characterCards";
-import { collectCharacterGreetings } from "../../../../engine/ccv2Interop";
+import {
+  clampGreetingIndex,
+  collectCharacterGreetings,
+} from "../../../../engine/ccv2Interop";
 import { PersonaStepPanel } from "./PersonaStepPanel";
 import { CastStepPanel } from "./CastStepPanel";
 import { SettingStepPanel } from "./SettingStepPanel";
@@ -465,9 +468,9 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
   }, [greetingCastOptions, selectedGreetingCastId]);
 
   const effectiveGreetingIndex = effectiveGreetingCast
-    ? Math.min(
-        effectiveGreetingCast.greetings.length - 1,
-        Math.max(0, selectedGreetingIndex),
+    ? clampGreetingIndex(
+        selectedGreetingIndex,
+        effectiveGreetingCast.greetings.length,
       )
     : 0;
 

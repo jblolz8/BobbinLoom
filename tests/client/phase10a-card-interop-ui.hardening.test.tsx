@@ -458,46 +458,53 @@ describe("Phase 10A Hardening: Card Interop UI Boundaries", () => {
     // 4. Open Setting tab, pick char_kael & greeting "2", verify literal dollar tokens
     fireEvent.click(screen.getByRole("tab", { name: /3\. Setting/i }));
 
-    const greetingCastSelect = screen.getByLabelText(
-      /Greeting Character/i,
-    ) as HTMLSelectElement;
-    fireEvent.change(greetingCastSelect, { target: { value: "char_kael" } });
+    const greetingCastTrigger = screen.getByRole("combobox", {
+      name: /Greeting Character/i,
+    });
+    fireEvent.click(greetingCastTrigger);
+    fireEvent.click(await screen.findByRole("option", { name: /Kael/i }));
 
-    const greetingIndexSelect = screen.getByLabelText(
-      /Card Greeting/i,
-    ) as HTMLSelectElement;
-    expect(greetingIndexSelect.options).toHaveLength(3);
+    const greetingIndexTrigger = screen.getByRole("combobox", {
+      name: /Card Greeting/i,
+    });
+    fireEvent.click(greetingIndexTrigger);
+    expect(await screen.findAllByRole("option")).toHaveLength(3);
 
-    fireEvent.change(greetingIndexSelect, { target: { value: "2" } });
-    expect(greetingIndexSelect.value).toBe("2");
+    fireEvent.click(
+      screen.getByRole("option", { name: /Alternate 3/i }),
+    );
+    expect(greetingIndexTrigger).toHaveTextContent(/Alternate 3/i);
     expect(
       screen.getByText("Kael K2 for Rowan $& $$ %s."),
     ).toBeInTheDocument();
 
     // 5. Switching Greeting Character resets Card Greeting index to "0"
-    fireEvent.change(greetingCastSelect, {
-      target: { value: "char_seraphina" },
-    });
+    fireEvent.click(greetingCastTrigger);
+    fireEvent.click(await screen.findByRole("option", { name: /Seraphina/i }));
     expect(
-      (screen.getByLabelText(/Card Greeting/i) as HTMLSelectElement).value,
-    ).toBe("0");
+      screen.getByRole("combobox", { name: /Card Greeting/i }),
+    ).toHaveTextContent(/Greeting 1/i);
 
     // 6. Select char_kael index "2", then remove char_kael -> falls back & clamps to 1
-    fireEvent.change(greetingCastSelect, { target: { value: "char_kael" } });
-    fireEvent.change(screen.getByLabelText(/Card Greeting/i), {
-      target: { value: "2" },
-    });
+    fireEvent.click(greetingCastTrigger);
+    fireEvent.click(await screen.findByRole("option", { name: /Kael/i }));
+    fireEvent.click(screen.getByRole("combobox", { name: /Card Greeting/i }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: /Alternate 3/i }),
+    );
     expect(
-      (screen.getByLabelText(/Card Greeting/i) as HTMLSelectElement).value,
-    ).toBe("2");
+      screen.getByRole("combobox", { name: /Card Greeting/i }),
+    ).toHaveTextContent(/Alternate 3/i);
 
     fireEvent.click(screen.getByRole("button", { name: "Toggle Kael Cast" }));
     await waitFor(() => {
       expect(getSelectedCastIds()).toEqual(["char_seraphina"]);
-      expect(screen.queryByLabelText(/Greeting Character/i)).toBeNull();
       expect(
-        (screen.getByLabelText(/Card Greeting/i) as HTMLSelectElement).value,
-      ).toBe("1");
+        screen.queryByRole("combobox", { name: /Greeting Character/i }),
+      ).toBeNull();
+      expect(
+        screen.getByRole("combobox", { name: /Card Greeting/i }),
+      ).toHaveTextContent(/Alternate 2/i);
     });
 
     fireEvent.click(

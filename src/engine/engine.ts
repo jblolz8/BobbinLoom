@@ -128,6 +128,7 @@ export {
   convertLorebooksToCharacterBook,
   collectCharacterGreetings,
   expandCharacterGreetings,
+  clampGreetingIndex,
   buildCardGreetingOpening,
   buildCcv2CardPayload,
 } from "./ccv2Interop";

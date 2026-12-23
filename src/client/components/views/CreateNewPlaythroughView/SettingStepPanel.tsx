@@ -1,7 +1,8 @@
-import { useId, useMemo, useState } from "react";
-import type { CharacterTemplate, LorebookSummary } from "../../../../schemas";
+import { useMemo, useState } from "react";
+import { clampGreetingIndex } from "../../../../engine/ccv2Interop";
 import { displayTitle } from "../../../../engine/characterCards";
 import { expandMacros } from "../../../../engine/macros";
+import type { CharacterTemplate, LorebookSummary } from "../../../../schemas";
 import { usePagination } from "../../../hooks/usePagination";
 import {
   Accordion,
@@ -84,22 +85,58 @@ export function SettingStepPanel({
   selectedPersonaName = "User",
 }: SettingStepPanelProps) {
   const [lorebookSearch, setLorebookSearch] = useState("");
-  const greetingCastSelectId = useId();
-  const greetingIndexSelectId = useId();
+
+  const usableGreetingCastOptions = useMemo(
+    () => greetingCastOptions.filter((opt) => opt.greetings.length > 0),
+    [greetingCastOptions],
+  );
 
   const activeGreetingOption = useMemo(() => {
-    if (greetingCastOptions.length === 0) return null;
+    if (usableGreetingCastOptions.length === 0) return null;
     return (
-      greetingCastOptions.find(
+      usableGreetingCastOptions.find(
         (opt) => opt.template.id === selectedGreetingCastId,
-      ) ?? greetingCastOptions[0]
+      ) ?? usableGreetingCastOptions[0]
     );
-  }, [greetingCastOptions, selectedGreetingCastId]);
+  }, [usableGreetingCastOptions, selectedGreetingCastId]);
+
+  const effectiveGreetingIndex = activeGreetingOption
+    ? clampGreetingIndex(
+        selectedGreetingIndex,
+        activeGreetingOption.greetings.length,
+      )
+    : 0;
+
+  const greetingCastSelectOptions = useMemo(
+    () =>
+      usableGreetingCastOptions.map((opt) => ({
+        value: opt.template.id,
+        label: `${displayTitle(opt.template)} (${opt.greetings.length})`,
+      })),
+    [usableGreetingCastOptions],
+  );
+
+  const greetingIndexSelectOptions = useMemo(() => {
+    if (!activeGreetingOption) return [];
+    return activeGreetingOption.greetings.map((greeting, idx) => {
+      const prefix = idx === 0 ? "Greeting 1" : `Alternate ${idx + 1}`;
+      const normalized = greeting.replace(/\s+/g, " ").trim();
+      const chars = Array.from(normalized);
+      const snippet =
+        chars.length > 0
+          ? ` — ${chars.slice(0, 48).join("")}${chars.length > 48 ? "…" : ""}`
+          : "";
+      return {
+        value: String(idx),
+        label: `${prefix}${snippet}`,
+      };
+    });
+  }, [activeGreetingOption]);
 
   const activeGreetingPreview = useMemo(() => {
     if (!activeGreetingOption) return "";
     const raw =
-      activeGreetingOption.greetings[selectedGreetingIndex] ??
+      activeGreetingOption.greetings[effectiveGreetingIndex] ??
       activeGreetingOption.greetings[0] ??
       "";
     return expandMacros(
@@ -107,7 +144,7 @@ export function SettingStepPanel({
       activeGreetingOption.template.name,
       selectedPersonaName,
     );
-  }, [activeGreetingOption, selectedGreetingIndex, selectedPersonaName]);
+  }, [activeGreetingOption, effectiveGreetingIndex, selectedPersonaName]);
 
   const selectedLorebooks = useMemo(
     () => lorebookLibrary.filter((lb) => selectedLorebookIds.includes(lb.id)),
@@ -430,62 +467,35 @@ export function SettingStepPanel({
                 </Text>
 
                 <FormGrid
-                  cols={greetingCastOptions.length > 1 ? 2 : 1}
+                  cols={usableGreetingCastOptions.length > 1 ? 2 : 1}
                   gap="sm"
                 >
-                  {greetingCastOptions.length > 1 ? (
-                    <Stack direction="column" gap="2xs" fullWidth>
-                      <label
-                        htmlFor={greetingCastSelectId}
-                        className="text-xs font-medium text-secondary"
-                      >
-                        Greeting Character
-                      </label>
-                      <select
-                        id={greetingCastSelectId}
-                        value={activeGreetingOption.template.id}
-                        onChange={(e) =>
-                          onSelectGreetingCastId?.(e.target.value)
-                        }
-                        className="w-full rounded-control border border-border bg-input px-2.5 py-1.5 text-sm text-primary"
-                      >
-                        {greetingCastOptions.map((opt) => (
-                          <option
-                            key={opt.template.id}
-                            value={opt.template.id}
-                          >
-                            {displayTitle(opt.template)} ({opt.greetings.length}
-                            )
-                          </option>
-                        ))}
-                      </select>
-                    </Stack>
+                  {usableGreetingCastOptions.length > 1 ? (
+                    <SimpleSelect
+                      label="Greeting Character"
+                      size="sm"
+                      variant="filled"
+                      fullWidth
+                      value={activeGreetingOption.template.id}
+                      options={greetingCastSelectOptions}
+                      onChange={(id) => onSelectGreetingCastId?.(id)}
+                    />
                   ) : null}
 
-                  <Stack direction="column" gap="2xs" fullWidth>
-                    <label
-                      htmlFor={greetingIndexSelectId}
-                      className="text-xs font-medium text-secondary"
-                    >
-                      Card Greeting
-                    </label>
-                    <select
-                      id={greetingIndexSelectId}
-                      value={String(selectedGreetingIndex)}
-                      onChange={(e) =>
-                        onSelectGreetingIndex?.(Number(e.target.value))
+                  <SimpleSelect
+                    label="Card Greeting"
+                    size="sm"
+                    variant="filled"
+                    fullWidth
+                    value={String(effectiveGreetingIndex)}
+                    options={greetingIndexSelectOptions}
+                    onChange={(val) => {
+                      const parsed = Number(val);
+                      if (Number.isInteger(parsed) && parsed >= 0) {
+                        onSelectGreetingIndex?.(parsed);
                       }
-                      className="w-full rounded-control border border-border bg-input px-2.5 py-1.5 text-sm text-primary"
-                    >
-                      {activeGreetingOption.greetings.map((greeting, idx) => (
-                        <option key={`greeting-${idx}`} value={String(idx)}>
-                          {idx === 0 ? "Greeting 1" : `Alternate ${idx + 1}`} —{" "}
-                          {greeting.slice(0, 48)}
-                          {greeting.length > 48 ? "…" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </Stack>
+                    }}
+                  />
                 </FormGrid>
 
                 {activeGreetingPreview ? (

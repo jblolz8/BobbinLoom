@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useId,
   type ComponentPropsWithoutRef,
   type ComponentRef,
   type ReactNode,
@@ -85,7 +86,14 @@ export const SelectContent = forwardRef<
   ComponentRef<typeof RadixSelect.Content>,
   SelectContentProps
 >(function SelectContent(
-  { className = "", children, position = "popper", sideOffset = 5, ...props },
+  {
+    className = "",
+    children,
+    position = "popper",
+    sideOffset = 5,
+    onEscapeKeyDown,
+    ...props
+  },
   ref,
 ) {
   return (
@@ -95,6 +103,10 @@ export const SelectContent = forwardRef<
         position={position}
         sideOffset={sideOffset}
         className={`base-select-content ${className}`.trim()}
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          event.stopPropagation();
+        }}
         {...props}
       >
         <RadixSelect.ScrollUpButton className="base-select-scroll-button">
@@ -196,6 +208,8 @@ export function SimpleSelect<T extends string = string>({
   fullWidth = false,
   "aria-label": ariaLabel,
 }: SimpleSelectProps<T>) {
+  const autoId = useId();
+  const triggerId = id ?? autoId;
   const hasEmptyOption = options.some((o) => o.value === "");
   const selectedOption = options.find((o) => o.value === value);
   const radixValue = toRadixValue(value, hasEmptyOption);
@@ -207,15 +221,13 @@ export function SimpleSelect<T extends string = string>({
       disabled={disabled}
     >
       <SelectTrigger
-        id={id}
+        id={triggerId}
         size={size}
         variant={variant}
         fullWidth={fullWidth}
         dirty={dirty}
         className={className}
-        aria-label={
-          ariaLabel ?? (typeof label === "string" ? label : undefined)
-        }
+        aria-label={ariaLabel}
       >
         <SelectValue placeholder={placeholder}>
           {selectedOption ? (
@@ -286,7 +298,7 @@ export function SimpleSelect<T extends string = string>({
               className="text-accent-highlight shrink-0"
             />
           )}
-          <span>{label}</span>
+          <label htmlFor={triggerId}>{label}</label>
           {tooltip && <TooltipIcon content={tooltip} />}
           {dirty && (
             <Badge variant="warning" size="xs">

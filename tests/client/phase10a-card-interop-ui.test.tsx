@@ -354,8 +354,13 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
     fireEvent.click(settingTab);
 
     // Pick Alternate Greeting 2 and click "Start from Card Greeting"
-    const greetingSelect = screen.getByLabelText(/Card Greeting/i);
-    fireEvent.change(greetingSelect, { target: { value: "1" } });
+    const greetingSelect = screen.getByRole("combobox", {
+      name: /Card Greeting/i,
+    });
+    fireEvent.click(greetingSelect);
+    fireEvent.click(
+      await screen.findByRole("option", { name: /Alternate 2/i }),
+    );
 
     const startGreetingBtn = screen.getByRole("button", {
       name: /Start from Card Greeting/i,

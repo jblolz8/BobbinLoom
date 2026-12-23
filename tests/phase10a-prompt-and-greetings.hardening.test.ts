@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildCardGreetingOpening,
+  clampGreetingIndex,
   expandCharacterGreetings,
 } from "../src/engine/ccv2Interop";
 import {
   applyCardGreetingToPlaythrough,
   applyHeadSwipe,
   applyStatePatch,
+  clampGreetingIndex as engineClampGreetingIndex,
   createBlankPlaythrough,
   createInitialPlaythrough,
   parseUserInput,
@@ -1014,5 +1016,142 @@ describe("Phase 10A Hardening: Prompt Compilation & Card Greetings", () => {
     expect(run1.finalState.characterTemplates).toEqual(
       run2.finalState.characterTemplates,
     );
+  });
+
+  it("clampGreetingIndex re-export matches ccv2Interop and stays bounded, integer, signed-zero-free, and idempotent across boundary matrices", () => {
+    // Assert: barrel re-export points to the exact same function
+    expect(engineClampGreetingIndex).toBe(clampGreetingIndex);
+
+    // Arrange
+    const cases: ReadonlyArray<readonly [number, number, number]> = [
+      [0, 0, 0],
+      [5, 0, 0],
+      [-3, 0, 0],
+      [Number.NaN, 0, 0],
+      [Number.POSITIVE_INFINITY, 0, 0],
+      [1, -5, 0],
+      [1, Number.NEGATIVE_INFINITY, 0],
+      [-1, 1, 0],
+      [0, 1, 0],
+      [1, 1, 0],
+      [5, 1, 0],
+      [Number.NaN, 3, 0],
+      [Number.NEGATIVE_INFINITY, 3, 0],
+      [Number.MIN_SAFE_INTEGER, 3, 0],
+      [-1, 3, 0],
+      [-0.0001, 3, 0],
+      [-0, 3, 0],
+      [0, 3, 0],
+      [0.9, 3, 0],
+      [1, 3, 1],
+      [1.999, 3, 1],
+      [2, 3, 2],
+      [3, 3, 2],
+      [Number.MAX_SAFE_INTEGER, 3, 2],
+      [Number.POSITIVE_INFINITY, 3, 2],
+    ];
+
+    // Act & Assert: exact table via Object.is (catches -0, NaN, and float leaks)
+    for (const [index, count, expected] of cases) {
+      expect(Object.is(clampGreetingIndex(index, count), expected)).toBe(true);
+    }
+
+    // Arrange: deterministic boundary matrix sweep
+    const indices = [
+      Number.NaN,
+      Number.NEGATIVE_INFINITY,
+      Number.MIN_SAFE_INTEGER,
+      -100,
+      -1.1,
+      -0.5,
+      -0.0001,
+      -0,
+      0,
+      0.9,
+      1,
+      1.9,
+      64,
+      65,
+      Number.MAX_SAFE_INTEGER,
+      Number.POSITIVE_INFINITY,
+    ];
+    const counts = [-5, 0, 1, 2, 3, 65];
+
+    // Act & Assert: sign, bounds, integrality, and idempotence invariants
+    for (const count of counts) {
+      for (const index of indices) {
+        const result = clampGreetingIndex(index, count);
+        expect(Object.is(result, -0)).toBe(false);
+        if (count <= 0) {
+          expect(Object.is(result, 0)).toBe(true);
+        } else {
+          expect(
+            Number.isInteger(result) && result >= 0 && result <= count - 1,
+          ).toBe(true);
+        }
+        expect(clampGreetingIndex(result, count)).toBe(result);
+      }
+    }
+  });
+
+  it("clampGreetingIndex stays in strict parity with buildCardGreetingOpening across empty, single, and multi-greeting counts", () => {
+    // Arrange & Act & Assert: count = 0
+    for (const idx of [0, 5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = buildCardGreetingOpening(
+        [],
+        idx,
+        "2026-01-01T00:00:00.000Z",
+        () => "msg_0",
+      );
+      expect(res.message.content).toBe("");
+      expect(res.headSwipeState).toBeUndefined();
+      expect(clampGreetingIndex(idx, 0)).toBe(0);
+    }
+
+    // Arrange & Act & Assert: count = 1
+    for (const idx of [
+      Number.NaN,
+      -1,
+      -0,
+      0,
+      1.9,
+      99,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const res = buildCardGreetingOpening(
+        ["Only"],
+        idx,
+        "2026-01-01T00:00:00.000Z",
+        () => "msg_1",
+      );
+      expect(res.message.content).toBe("Only");
+      expect(res.headSwipeState).toBeUndefined();
+      expect(Object.is(clampGreetingIndex(idx, 1), 0)).toBe(true);
+    }
+
+    // Arrange & Act & Assert: count = 3
+    const greetings = ["G0", "G1", "G2"];
+    for (const idx of [
+      Number.NaN,
+      Number.NEGATIVE_INFINITY,
+      -1,
+      -0.0001,
+      -0,
+      0,
+      1.999,
+      2,
+      99,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const expected = clampGreetingIndex(idx, 3);
+      const res = buildCardGreetingOpening(
+        greetings,
+        idx,
+        "2026-01-01T00:00:00.000Z",
+        () => "msg_3",
+      );
+      expect(Object.is(res.headSwipeState?.activeIndex, expected)).toBe(true);
+      expect(res.message.content).toBe(greetings[expected]);
+    }
   });
 });

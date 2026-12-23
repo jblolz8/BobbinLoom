@@ -118,6 +118,7 @@ const ModalRoot = forwardRef<HTMLElement, ModalProps>(function Modal(
   useEffect(() => {
     if (!open || dismissDisabled || !onClose) return;
     function handleWindowKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
       if (event.key !== "Escape") return;
       if (!isTopDialog(dialogId)) return;
       event.preventDefault();

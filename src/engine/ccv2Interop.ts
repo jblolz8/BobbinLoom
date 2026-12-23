@@ -444,6 +444,13 @@ export function expandCharacterGreetings(
   );
 }
 
+/** Clamp a candidate greeting index to `[0, count - 1]` (or `0` when `count <= 0` or `index` is `NaN`). */
+export function clampGreetingIndex(index: number, count: number): number {
+  if (count <= 0) return 0;
+  const normalized = Number.isNaN(index) ? 0 : Math.floor(index);
+  return Math.min(count - 1, Math.max(0, normalized));
+}
+
 /**
  * Build a turn-0 assistant opening message (and optional Phase 9A `headSwipeState`
  * when 2+ greetings exist) from pre-expanded greeting strings.
@@ -454,12 +461,9 @@ export function buildCardGreetingOpening(
   createdAt: string,
   createMessageId: () => string,
 ): { message: ChatMessage; headSwipeState?: HeadSwipeState } {
-  const normalizedIndex = Number.isNaN(selectedIndex)
-    ? 0
-    : Math.floor(selectedIndex);
-  const clampedIndex = Math.min(
-    expandedGreetings.length - 1,
-    Math.max(0, normalizedIndex),
+  const clampedIndex = clampGreetingIndex(
+    selectedIndex,
+    expandedGreetings.length,
   );
   const messageId = createMessageId();
   const message: ChatMessage = {
