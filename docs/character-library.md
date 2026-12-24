@@ -59,6 +59,7 @@ Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara
 
 - **4-Tab Editor Studio, Greetings & Embedded Lorebooks:** The character editor uses a 4-tab layout — **Sheet**, **Greetings & Interop**, **Meta & Art**, and (when backed by an imported card) **Original Diff**. Imported cards preserve `personality`, `mesExample`, `firstMes`, and `alternateGreetings` (editable in the **Greetings & Interop** tab and compiled via `Character Personality` / `Chat Examples` Engine Markers or `{{personality}}` / `{{mesExamples}}` macros). Any embedded `character_book` automatically imports into the Lorebook Library and links to the card via `linkedLorebookIds` (and is pre-selected during Playthrough Setup). In **New Playthrough**, cards with a `firstMes` enable **"Start from Card Greeting"** with macro expansion and turn-0 **Head-Turn Swipes** across `alternateGreetings`.
 
+- **Copy to Scenarios (`POST /api/characters/:id/copy-to-scenario`):** Both the Character Library card menu and the Character Editor header include a non-destructive **Copy to Scenarios** action that creates an editable Scenario Card (carrying folded prose, cover art, greetings, linked lorebooks, tags, and preserved CCv2 backup fields) without mutating or deleting the original Character Card — useful for SillyTavern world/scenario cards previously imported into Characters.
 - **Dedup:** importing a card whose name+creator already exists as a converted
   BL record is a no-op (`already_converted` notice).
 - **Avatar:** the imported PNG is served as the character's avatar via
@@ -124,11 +125,15 @@ brainstorm button. Request:
 
 ```ts
 {
-  character: { name; content; creatorNotes?; tags?; ccv2Content? },
+  character: {
+    name; content; creatorNotes?; tags?;
+    ccv2Content?; scenario?; personality?; mesExample?;
+    firstMes?; alternateGreetings?; ccv2CreatorNotes?; ccv2Tags?;
+  },
   chatHistory: [{ role: "user"|"assistant"; content }],  // multi-turn; a reply's proposals are
                                                          // folded back in as a fenced block
   userMessage: string,
-  includeOriginalCard?: boolean,     // attach the imported CCv2 description (ccv2Content) for reference
+  includeOriginalCard?: boolean,     // attach all 8 preserved original CCv2 fields via formatOriginalCcv2Reference
   allowNewSections?: boolean,        // may a section the format does not list be proposed
   providerId?: string,               // which connection to think with; absent = the active one
   format?: CharacterFormat           // the section guidance the assistant should follow
@@ -188,7 +193,7 @@ button:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `includeOriginalCard` | `false` | attach the imported CCv2 description (`ccv2Content`) to the prompt *(planned upgrade to full CCv2 fields alongside Scenario Cards — see [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md))* |
+| `includeOriginalCard` | `false` | attach all 8 preserved original CCv2 fields (`ccv2Content`, `scenario`, `personality`, `mesExample`, `firstMes`, `alternateGreetings`, `ccv2CreatorNotes`, `ccv2Tags`) via `formatOriginalCcv2Reference` (full parity with Scenario Brainstorm) |
 | `textProviderId` | `null` | connection to brainstorm with; `null` = the active one |
 | `allowNewSections` | `true` | see above |
 | `confirmReset` | `true` | ask before resetting the brainstorm session (`brainstormConfirmReset`) |
@@ -214,6 +219,7 @@ applied flags reach disk until the character is saved.
 | `POST /api/characters/import` | import BL `.webp`/`.png`, `.charapack`, or CCv2/CCv3 PNG/JSON card (25MB bodyLimit) |
 | `GET /api/characters/:id/export` | export card as `.webp`, `.png`, `.json`, or `.charapack` family bundle |
 | `POST /api/characters/:id/export-ccv2` | export card as standard `chara_card_v2` JSON or PNG |
+| `POST /api/characters/:id/copy-to-scenario` | non-destructively copy card into the Scenario Library (`data/scenarios/`) |
 | `GET /api/characters/:id/avatar` | serve card avatar (`.webp` / `.png`) |
 | `POST /api/characters/:id/convert` | CCv2→BL `generate` / `apply` |
 | `POST /api/characters/:id/reformat` | BL sheet → target format `generate` / `apply` |

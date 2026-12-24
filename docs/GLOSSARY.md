@@ -74,11 +74,11 @@ _Avoid_: SimpleNPC, `npcs`
 ## Scenarios
 
 **Scenario Card**:
-_(Planned — see [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md))_ A reusable worldbuilding, rules, and premise card stored in the Scenario Library and live-linked to playthroughs by ID without entering the character cast state machine.
+A reusable worldbuilding, rules, and premise card stored in the Scenario Library (`data/scenarios/<slug>/`) and live-linked to playthroughs by ID (`scenarioId`) without entering the character cast state machine. See [Scenario cards](scenarios.md) and [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md).
 _Avoid_: World Character Card, Scenario Template
 
 **Local Story Hook**:
-_(Planned terminology for `scenarioDescription`)_ The optional per-playthrough starting premise or twist authored for one specific story, composed alongside any linked Scenario Card without modifying the library card.
+The optional per-playthrough starting premise or twist (`scenarioDescription`) authored for one specific story, composed alongside any linked Scenario Card without modifying the library card.
 _Avoid_: Scenario override, Scenario snapshot
 
 ## Appearance & Chat Display

@@ -39,6 +39,7 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 | Path | Holds |
 |---|---|
 | `data/playthroughs/<id>/<id>.json` | One playthrough — its world, cast, messages, chapters, snapshots (plus its `images/` folder) |
+| `data/scenarios/<slug>/` | The scenario library: Scenario Card JSON, cover art (`.webp`/`.png`), brainstorm session |
 | `data/characters/<slug>/` | The character library: card JSON, versions, CCv2 sidecar, avatars |
 | `data/personas/<slug>/` | Player personas |
 | `data/lorebooks/<id>.json` | Lorebooks in SillyTavern World Info format |
@@ -62,6 +63,7 @@ Everything is a file under `data/`, and playthroughs are one JSON document each.
 
 **World**
 - [World state](world-state.md) — world state, inventory, NPCs
+- [Scenario cards](scenarios.md) — reusable worldbuilding/rules cards, folded CCv2/CCv3 import, live-linked scenarios, and standalone AI tagging/brainstorming
 - [Lorebooks](lorebooks.md) — keyword-activated world info
 - [Player character & personas](player-and-personas.md) — the player's own sheet and reusable templates
 

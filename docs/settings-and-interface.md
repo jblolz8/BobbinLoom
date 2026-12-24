@@ -19,7 +19,7 @@ jump straight to their target tab.
 | **Providers** | *Text Providers*, *Image Providers*, and *Provider Overrides* (per-workflow connection routing); displays a warning dot whenever a text or image connection draft has unsaved changes |
 | **Prompts** | The Working Prompt Config's unified turn timeline (with SillyTavern preset import), character-sheet format, and image prompt block |
 | **Regex** | Global and Preset Regex Scripts (Prompt-Only & Display-Only), SillyTavern regex suite JSON import/export, and a live test sandbox |
-| **Tags** *(Tags & Taxonomy)* | Shared custom tag categories, colors, and tag overrides with **Characters** and **Playthroughs** built-in reference tabs, live dual-theme previews, and automatic library namespace discovery (reachable directly from any `TagSidebar` gear button) |
+| **Tags** *(Tags & Taxonomy)* | Shared custom tag categories, colors, and tag overrides with **Characters** and **Playthroughs** (shared with Scenario Cards) built-in reference tabs, live dual-theme previews, and automatic library namespace discovery (reachable directly from any `TagSidebar` gear button) |
 | **Chat** | The switches and auto-scroll behaviour that control what the chat displays and how turns run |
 | **Interface** | Workspace content width (`50%–100%`), avatar badge shape, cover art frame ratio, card display density, and narrow-screen panel swipe |
 | **Appearance** | Theme mode, 5 paired Dark ↔ Light Theme Presets, Smart Light-Mode Adaptation for Display-Only HTML, live theme & typography preview, and the active token showcase |
@@ -56,7 +56,7 @@ does not ask and does not replace anything: that is a save, and it leaves the im
 
 - **Workspace Content Width** — A clamped slider and number field (`50% – 100%`, default `80%`)
   that controls how much horizontal screen space the Home workspace tabs (**Playthroughs**,
-  **Characters**, **Lorebooks**, **Personas**, and **Documentation**) occupy on wide screens
+  **Scenarios**, **Characters**, **Lorebooks**, **Personas**, and **Documentation**) occupy on wide screens
   (`> 1100px`). Below `1100px`, workspace pages automatically expand to `100%` of the viewport.
 - **Avatar Badge Shape** — How entity identity badges are framed across the Player tab, Detailed Character compact roster, Simple Characters, and Persona selectors: *Square* (`2px`), *Rounded Corner Square* (`8px`, default), or *Circle* (`50%`).
 - **Cover Art** — The frame aspect ratio of every cover on the playthrough shelf: *Landscape* (`16:9`, default), *1:1 Square*, or *Portrait* (`2:3`).
@@ -200,5 +200,5 @@ A few patterns are consistent across every surface:
 - **Compact controls are real controls** — inline remove buttons, tag chips and menu triggers
   keep their hitbox and support keyboard activation
 - **Tag and category colours** come from the shared taxonomy, so custom categories and overrides
-  apply live across the Character Library, Playthrough Shelf, Cast Picker, and Scene Overview
+  apply live across the Scenario Library, Character Library, Playthrough Shelf, Cast Picker, and Scene Overview
   immediately after saving in **Settings → Tags & Taxonomy**

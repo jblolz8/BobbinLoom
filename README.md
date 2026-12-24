@@ -14,12 +14,13 @@ A local-first AI-Roleplay Story Engine. Story-first characters with thin runtime
 
 Start with [`docs/index.md`](docs/index.md) for the full feature map, [`docs/GLOSSARY.md`](docs/GLOSSARY.md) for canonical terms, and [`docs/ROADMAP.md`](docs/ROADMAP.md) for planned phases. Key references:
 
-- [`docs/playthroughs.md`](docs/playthroughs.md) — playthrough creation, scenario generation, and `.blplay.zip` archives
+- [`docs/playthroughs.md`](docs/playthroughs.md) — playthrough creation (4-step setup), scenario generation, solo scenario cover priority, and `.blplay.zip` archives
+- [`docs/scenarios.md`](docs/scenarios.md) — Scenario Library, 4-tab Studio Editor, folded CCv2/CCv3 import/export, live-linked scenarios, and standalone AI tagging & brainstorming
 - [`docs/timelines.md`](docs/timelines.md) — branching timelines, Timeline Tree Graph, and timeline family exports
 - [`docs/turns-and-chat.md`](docs/turns-and-chat.md) — turn loop, message actions, Display-Only HTML, debug panel, and context meter
 - [`docs/chapters-and-memory.md`](docs/chapters-and-memory.md) — chapter save points, Event Log curation, Journal Setup controls, and memory retrieval
 - [`docs/character-format.md`](docs/character-format.md) — character sheet, instance, and runtime-state format
-- [`docs/character-library.md`](docs/character-library.md) — Booru-style library, tags/taxonomy, CCv2 import, AI tag suggestion & brainstorming
+- [`docs/character-library.md`](docs/character-library.md) — Booru-style library, tags/taxonomy, CCv2 import, Copy to Scenarios, AI tag suggestion & brainstorming
 - [`docs/lorebooks.md`](docs/lorebooks.md) — SillyTavern-compatible World Info lorebooks
 - [`docs/prompt-architecture.md`](docs/prompt-architecture.md) & [`docs/prompt-modules.md`](docs/prompt-modules.md) — Prompt Presets, Prompt Entries, Engine Markers, macros, and token budgeting
 - [`docs/provider-setup.md`](docs/provider-setup.md) — text/image provider connections, overrides, API keys, and the provider interface surface

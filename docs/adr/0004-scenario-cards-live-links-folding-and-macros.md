@@ -1,8 +1,8 @@
 # ADR-0004: Scenario Cards — Live-Linked Ownership, Folded CCv2 Import, Solo Cover & Macro Scope
 
-**Status:** Proposed (Agreed — pre-implementation)
+**Status:** Accepted
 
-BobbinLoom will introduce a dedicated **Scenario Library** (`data/scenarios/<slug>/`) so SillyTavern-style worldbuilding/premise CCv2/CCv3 cards and original open-ended settings operate as composable first-class worlds rather than being forced through the Character Cast state machine (`CharacterInstance`, `clothing`, `activeCharacters`, or the preset's `CharacterFormat`).
+BobbinLoom provides a dedicated **Scenario Library** (`data/scenarios/<slug>/`) so SillyTavern-style worldbuilding/premise CCv2/CCv3 cards and original open-ended settings operate as composable first-class worlds rather than being forced through the Character Cast state machine (`CharacterInstance`, `clothing`, `activeCharacters`, or the preset's `CharacterFormat`).
 
 ## Key Decisions
 
@@ -22,4 +22,4 @@ BobbinLoom will introduce a dedicated **Scenario Library** (`data/scenarios/<slu
 
 - `docs/adr/0001-sillytavern-preset-and-regex-architecture.md` cross-references this ADR for Scenario Card `{{char}}` pre-expansion and dual-source `Scenario` composition.
 - `TurnSnapshotSchema` does not snapshot Scenario Card content; `scenarioId` stays live-linked outside turn snapshots (preserved across Retry, Truncate, and Revert like `lorebookIds`).
-- Living reference docs (`playthroughs.md`, `index.md`, `prompt-modules.md`, `settings-and-interface.md`, and a graduated `docs/scenarios.md`) will be updated once implementation ships, preserving `docs/index.md`'s truth contract.
+- Living reference docs ([`scenarios.md`](../scenarios.md), `playthroughs.md`, `index.md`, `prompt-modules.md`, `prompt-architecture.md`, `character-library.md`, `chapters-and-memory.md`, `settings-and-interface.md`, `provider-setup.md`, and `GLOSSARY.md`) reflect the shipped Scenario Cards architecture.

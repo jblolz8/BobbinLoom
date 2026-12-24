@@ -45,8 +45,9 @@ A playthrough wears the first of these that exists:
 |---|---|---|
 | 1 | **A picture you picked** | Chosen by hand in **Gallery Media** |
 | 2 | **The latest image** | The newest image on a non-hidden message, falling back to the newest file in `playthrough.galleryImages` |
-| 3 | **The present cast** | No images yet: a collage of the active characters in the scene, in cast order — up to four, with a **+N** count for the rest |
-| 4 | **The placeholder** | Nothing to show — the monochrome BobbinLoom mark |
+| 3 | **Linked Scenario Card cover** | When `playthrough.scenarioId` resolves to a Scenario Card with cover art — rendered **solo**, never mixed into the cast collage |
+| 4 | **The present cast** | No images and no Scenario cover: a collage of the active characters in the scene, in cast order — up to four, with a **+N** count for the rest |
+| 5 | **The placeholder** | Nothing to show — the monochrome BobbinLoom mark |
 
 A cover **fills** its frame, and the frame's shape comes from **Cover Art** in
 [Settings → Interface](settings-and-interface.md): **Portrait** (2:3), **1:1 Square**, or
@@ -68,23 +69,24 @@ Covers are library metadata, not story state: changing one is never recorded as 
 not part of a snapshot. A duplicated playthrough or a timeline branch starts with the same
 cover, because the field travels with the document.
 
-The header's four tabs — Playthroughs, Characters, Lorebooks, Personas — switch the home
-screen between the playthrough list and the three libraries. Inside a playthrough those same
+The header's five tabs — **Playthroughs**, **Scenarios**, **Characters**, **Lorebooks**, **Personas** — switch the home
+screen between the playthrough list and the four libraries. Inside a playthrough those same
 tabs open the matching manager as a dialog.
 
 ## Starting a new playthrough
 
-**New Playthrough** opens a three-step setup: **persona → cast → setting**.
+**New Playthrough** opens a four-step setup: **persona → scenario → cast → setting**.
 
 | Step | What you choose |
 |---|---|
 | Persona | The player character to copy into this playthrough. Optional — you can play without one |
+| Scenario | Optional **Scenario Card** from your Scenario Library (see [Scenario cards](scenarios.md)) to live-link worldbuilding/rules; selecting one pre-selects its `linkedLorebookIds`, pre-seeds playthrough `tags`, and suggests a default title |
 | Cast | Which characters from your library start in the story. Defaults to empty; the picker never pre-selects for you |
-| Setting | The name and the premise. The premise is the main creative input for scenario generation |
+| Setting | The title, optional **Local Story Hook** (`scenarioDescription`), lorebooks (pre-populated from Scenario + Cast), and opening mode |
 
 A few other things live on the setting step:
 
-- **Start from Card Greeting** — whenever one or more selected cast cards define a `firstMes` (and optional `alternateGreetings`), `SimpleSelect` pickers let you pick the greeting character and greeting index (safely clamped via `clampGreetingIndex`) to seed turn 0 directly with **Head-Turn Swipes** and macro expansion, skipping seed generation.
+- **Start from Card Greeting** — whenever the linked Scenario Card and/or one or more selected cast cards define a `firstMes` (and optional `alternateGreetings`), unified `SimpleSelect` pickers list **Scenario Card greetings first** followed by Cast greetings (safely clamped via `clampGreetingIndex`) to seed turn 0 directly with **Head-Turn Swipes** and macro expansion (supporting 0-cast Scenario openings as well as multi-cast stories), skipping seed generation.
 - **Opening mode** — *Quick start* uses the generated scenario's opening text as the first
   message and spends no extra call; *Fleshed-out opening* generates a written scene grounded
   in the setting and the cast.
@@ -100,8 +102,9 @@ A few other things live on the setting step:
   active text connection otherwise. A choice whose connection has been deleted falls back to the
   active one instead of failing the generation.
 
-**Start Blank** skips generation entirely. You get a minimal playthrough — no scenario, no
-starter data — and your first message is the world-building.
+**Start Blank** skips generation entirely. You get a minimal playthrough — no generated scenario
+seed or starter data (while still linking any chosen Scenario Card / Local Story Hook) — and your
+first message is the world-building.
 
 With the premise in hand, generation produces a scenario seed: a lead character, a starting
 world state, some items, and a background roster of three to six minor characters.
@@ -125,7 +128,7 @@ A playthrough is one JSON document. The parts you'll see while playing:
 | `tags` | Theme, setting, and trope tags — used to filter the shelf and expanded into turn prompts via `{{playthroughTags}}` |
 | `lorebookIds`, `lorebookTimingStates` | Attached lorebooks and their per-entry timers |
 | `snapshots` | One restore point per turn, which is what makes Retry possible |
-| `scenarioDescription`, `personaId`, `initialCastIds` | Creation-time metadata, kept so a scenario can be replayed |
+| `scenarioId`, `scenarioDescription`, `personaId`, `initialCastIds` | Live-linked Scenario Card ID (`scenarioId`, excluded from turn snapshots) plus the per-playthrough Local Story Hook (`scenarioDescription`) and creation-time metadata kept so a scenario can be replayed |
 | `draft`, `draftUpdatedAt` | Your unsent input for this playthrough |
 | `branchId`, `parentBranchId`, `rootPlaythroughId`, `isTimelineBranch`, `createdFromTurn` | Timeline placement — see [Timelines](timelines.md) |
 
@@ -163,7 +166,10 @@ shelf and the Play View Save/Load dialog) accepts either a `.blplay.zip` archive
 - For multi-branch Timeline Tree archives, remaps parent/root lineage links across the imported
   tree while isolating it cleanly from any existing copy.
 - Extracts bundled images directly into each imported playthrough's `images/` folder and runs the
-  standard schema migration + turn-repair pipeline on load.
+  standard schema migration + turn-repair pipeline on load. If an imported playthrough references a
+  `scenarioId` not present in the local Scenario Library, import still succeeds non-fatally,
+  preserves `scenarioId`, and surfaces a warning (matching the missing-scenario indicator in
+  **Journal → Setup → Setting & Scenario**).
 
 ## Where it is stored
 

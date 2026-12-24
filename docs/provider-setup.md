@@ -345,10 +345,15 @@ opening `generateTurn` run on the Text Provider field's choice (see
 | `brainstormCharacter` | **AI brainstorming assistant** for character cards (`POST /api/characters/brainstorm`) |
 | `generateNewCharacter` | **New character generation** (Simple Character or Detailed Character) in the Character Manager (`POST /api/playthroughs/:id/characters/generate`) |
 
-Per-workflow connection overrides live in **Settings → Providers → Provider Overrides** (`ProviderOverridesPanel`): **New Story Setup** (`taskProviders.generation`), **Close Chapter & Summary** (`taskProviders.chapter`), **Character Creator & NPCs** (`taskProviders.character`), **AI Brainstorm Assistant** (`taskProviders.brainstorm`), **Character Card Conversion** (`taskProviders.characterConvert`), **AI Tagging (Playthroughs & Characters)** (`taskProviders.tag`), and **Memory Embeddings** (`embeddingTextProviderId`, defaulting to **Disabled — Keyword Only**), plus a read-only summary of each image connection's **Image Prompt Writer** with a one-click **Edit** jump to **Image Providers**. Both brainstorm and tag-suggestion routes also accept a per-request `providerId` override before falling back to their configured override slot or the active connection.
+Per-workflow connection overrides live in **Settings → Providers → Provider Overrides** (`ProviderOverridesPanel`): **New Story Setup** (`taskProviders.generation`), **Close Chapter & Summary** (`taskProviders.chapter`), **Character Creator & NPCs** (`taskProviders.character`), **AI Brainstorm Assistant** (`taskProviders.brainstorm` — shared by Character and Scenario Brainstorm), **Character Card Conversion** (`taskProviders.characterConvert`), **AI Tagging (Playthroughs, Scenarios & Characters)** (`taskProviders.tag`), and **Memory Embeddings** (`embeddingTextProviderId`, defaulting to **Disabled — Keyword Only**), plus a read-only summary of each image connection's **Image Prompt Writer** with a one-click **Edit** jump to **Image Providers**. Both brainstorm and tag-suggestion routes also accept a per-request `providerId` override before falling back to their configured override slot or the active connection.
 
-The two library features (tag suggestion and brainstorming) are documented in
-`character-library.md`.
+Per [ADR-0003](adr/0003-server-owned-settings-task-providers-and-frozen-turn-provider.md), **`TurnProvider` is frozen** — newer single-call AI tasks are implemented as standalone functions over `ResolvedProviderConfig` + `structuredCompletion.ts` / `brainstormRunner.ts` resolved via `ProviderManager.resolveTaskProviderConfig(...)`:
+- **Impersonate** (`src/server/provider/impersonate.ts`) — `POST /api/playthroughs/:id/impersonate`
+- **Image prompt writing** (`src/server/provider/imagePrompt.ts`)
+- **Scenario AI tag suggestion** (`src/server/provider/scenarioTagSuggest.ts`) — `POST /api/scenarios/suggest-tags` (`taskProviders.tag`)
+- **Scenario AI brainstorming assistant** (`src/server/provider/scenarioBrainstorm.ts`) — `POST /api/scenarios/brainstorm` (`taskProviders.brainstorm`)
+
+The character and scenario library AI workflows are documented in [`character-library.md`](character-library.md) and [`scenarios.md`](scenarios.md).
 
 Image generation is deliberately **not** part of `TurnProvider`: it uses a separate
 `ImageProvider` (`src/server/imageProvider/types.ts`) chosen per image connection, so

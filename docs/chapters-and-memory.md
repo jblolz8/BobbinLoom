@@ -135,13 +135,10 @@ controls that update mid-story and immediately refresh the Context Meter:
   `tokenCalibration` so the new tokenizer self-calibrates cleanly.
 - **Lorebooks** — an inline checklist to attach or detach lorebooks mid-story, pruning orphaned
   entry timing states on save.
-- **Setting & Scenario** — always visible (even if blank at creation) and editable mid-story. Under
-  Default presets that do not place an explicit `scenario` Engine Marker or `{{scenario}}` macro,
-  non-empty scenario text is automatically included inside `World & Runtime State` (`SCENARIO`),
-  deduplicated whenever a preset already emits `{{scenario}}`.
+- **Setting & Scenario** — always visible (even if blank at creation) and editable mid-story. Combines a live **Scenario Card** selector (attach, swap, or detach `playthrough.scenarioId` — displaying a non-crashing missing-scenario warning if a linked card was deleted from the library) alongside the per-playthrough **Local Story Hook** (`scenarioDescription`) editor. Both sources compose into `compiledScenario` (feeding the `Scenario` Engine Marker, shielded `{{scenario}}` macro, or fallback `SCENARIO` block in `World & Runtime State` deduplicated under `emittedSurfaces`) and refresh the Context Meter on save.
 
 All live context controls are **preserved across Retry, Truncate, and Revert** so model/preset pins,
-lorebook attachments, and scenario edits are never silently wiped by a snapshot rollback. _(Legacy
+lorebook attachments, linked Scenario Card (`scenarioId`), and Local Story Hook edits are never silently wiped by a snapshot rollback. _(Legacy
 read-compat: persisted `authorNote` entries on older playthrough JSON files continue to splice into
 `Chat History` during prompt assembly even though the Author's Note Journal UI was removed.)_
 
