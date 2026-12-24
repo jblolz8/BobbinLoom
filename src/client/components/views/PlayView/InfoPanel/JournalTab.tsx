@@ -1,44 +1,34 @@
 import { useEffect, useMemo, useState } from "react";
+import { isTimelineBranchPlaythrough } from "../../../../../engine/timelineLineage";
 import type { Playthrough } from "../../../../../schemas";
+import type { TokenUsage } from "../../../../api";
+import { useStoryOverridesData } from "../../../../hooks/useStoryOverridesData";
+import { deriveMeterTotals } from "../../../../utils/meterTotals";
 import {
-  buildImageUrl,
-  clearPlaythroughCover,
-  deleteCharacterPortrait,
-  deleteGalleryImage,
-  getCharacterAvatarUrl,
-  listProviderConnections,
-  setOrUploadCharacterPortrait,
-  setPlaythroughCover,
-  uploadGalleryImage,
-  type ProviderRegistry,
-  type TokenUsage,
-} from "../../../../api";
-import { usePreferencesStore } from "../../../../stores/preferencesStore";
-import {
-  AvatarBadge,
   Badge,
   Button,
   Card,
-  FormGrid,
-  Header,
   Icon,
   Stack,
-  StatusMessage,
+  Tabs,
   Text,
+  type TabItem,
 } from "../../../base";
-import { buildCoverMedia } from "../../../../engine/coverMedia";
-import {
-  GalleryModal,
-  type GalleryUploadFile,
-} from "../../../modals/GalleryModal";
-import { JournalChaptersCard } from "./JournalChaptersCard";
+import { JournalArchivedChaptersCard } from "./JournalArchivedChaptersCard";
+import { JournalCastCard } from "./JournalCastCard";
+import { JournalCurrentChapterCard } from "./JournalCurrentChapterCard";
 import { JournalEventLogCard } from "./JournalEventLogCard";
+import { JournalMediaCard } from "./JournalMediaCard";
 import { JournalStoryContextCard } from "./JournalStoryContextCard";
+import { JournalStoryOverridesCard } from "./JournalStoryOverridesCard";
+
+export type JournalSubTabId = "story" | "setup";
 
 export function JournalTab({
   playthrough,
   tokenUsage,
-  journalFocusNonce,
+  focusRequestSeq = 0,
+  isPanelActive = true,
   actionLoading,
   onPlaythroughChange,
   onViewChapter,
@@ -51,7 +41,10 @@ export function JournalTab({
 }: {
   playthrough: Playthrough;
   tokenUsage?: TokenUsage | null;
-  journalFocusNonce?: number;
+  /** Monotonic focus request sequence from InfoPanel (ContextMeter / Memory Horizon / Journal warning re-select). */
+  focusRequestSeq?: number;
+  /** Defers metadata fetches until the Journal tab is first opened (defaults true for standalone renders). */
+  isPanelActive?: boolean;
   actionLoading?: boolean;
   onPlaythroughChange: (
     updated: Playthrough,
@@ -74,487 +67,201 @@ export function JournalTab({
   ) => void;
   onOpenTimelines?: () => void;
 }) {
-  const [galleryOpen, setGalleryOpen] = useState(false);
-  const [coverSaving, setCoverSaving] = useState(false);
-  const [galleryUploading, setGalleryUploading] = useState(false);
-  const [galleryDeletingFile, setGalleryDeletingFile] = useState<string | null>(
-    null,
-  );
-  const [coverError, setCoverError] = useState<string | null>(null);
+  const [activeSubTab, setActiveSubTab] = useState<JournalSubTabId>("story");
+  const [currentChapterBusy, setCurrentChapterBusy] = useState(false);
+  const [archivedChaptersBusy, setArchivedChaptersBusy] = useState(false);
 
-  // Shared provider registry for both Story Model & Preset and Event Log embeddings
-  // so JournalTab issues a single /api/settings/providers request per playthrough/revision.
-  const providersRevision = usePreferencesStore((s) => s.providersRevision);
-  const [providerRegistry, setProviderRegistry] =
-    useState<ProviderRegistry | null>(null);
-  const [providersLoaded, setProvidersLoaded] = useState(false);
-  const [providersLoadFailed, setProvidersLoadFailed] = useState(false);
+  // Single shared provider registry + prompt preset load & Story Overrides derivation
+  // for Story Model & Preset, Current Chapter pre-flight, Event Log, and Setup warning dot.
+  const { providerRegistry, providersLoaded, overrideState } =
+    useStoryOverridesData(playthrough, isPanelActive);
 
+  // Switch to `Story` whenever InfoPanel bumps focusRequestSeq so Current Chapter
+  // becomes visible and runs its scroll + highlight pulse.
   useEffect(() => {
-    let active = true;
-    listProviderConnections()
-      .then((reg) => {
-        if (active) {
-          setProviderRegistry(reg);
-          setProvidersLoaded(true);
-          setProvidersLoadFailed(false);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setProviderRegistry(null);
-          setProvidersLoaded(false);
-          setProvidersLoadFailed(true);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [playthrough.id, providersRevision]);
-
-  // Newest first, hidden messages skipped, one entry per file — see buildCoverMedia.
-  const media = useMemo(() => buildCoverMedia(playthrough), [playthrough]);
-
-  // Both writes answer with the whole document, which the play view already owns: handing it
-  // back through the existing change channel is what keeps the card, the gallery badge and the
-  // journal strip agreeing with the server without a second read.
-  async function handlePickCover(file: string) {
-    setCoverSaving(true);
-    setCoverError(null);
-    try {
-      onPlaythroughChange(await setPlaythroughCover(playthrough.id, { file }));
-    } catch (e) {
-      setCoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCoverSaving(false);
+    if (focusRequestSeq > 0) {
+      setActiveSubTab("story");
     }
-  }
+  }, [focusRequestSeq]);
 
-  async function handleClearCover() {
-    setCoverSaving(true);
-    setCoverError(null);
-    try {
-      onPlaythroughChange(await clearPlaythroughCover(playthrough.id));
-    } catch (e) {
-      setCoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCoverSaving(false);
-    }
-  }
+  const meterTotals = useMemo(
+    () => (tokenUsage ? deriveMeterTotals(tokenUsage) : null),
+    [tokenUsage],
+  );
+  const chapterHasWarning =
+    meterTotals !== null && meterTotals.statusTone !== "normal";
 
-  async function handleUploadGallery(files: GalleryUploadFile[]) {
-    if (!files.length) return;
-    setGalleryUploading(true);
-    setCoverError(null);
-    try {
-      let latest = playthrough;
-      for (const f of files) {
-        const res = await uploadGalleryImage(playthrough.id, {
-          dataBase64: f.dataBase64,
-          fileName: f.fileName,
-        });
-        latest = res.playthrough;
-      }
-      onPlaythroughChange(latest);
-    } catch (e) {
-      setCoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGalleryUploading(false);
-    }
-  }
+  const isTimelineBranch = isTimelineBranchPlaythrough(playthrough);
+  const timelineLabel = isTimelineBranch ? playthrough.name : "Main Timeline";
 
-  async function handleDeleteGalleryImage(file: string) {
-    setGalleryDeletingFile(file);
-    setCoverError(null);
-    try {
-      const res = await deleteGalleryImage(playthrough.id, file);
-      onPlaythroughChange(res.playthrough);
-    } catch (e) {
-      setCoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGalleryDeletingFile(null);
-    }
-  }
-
-  async function handleSelectCharacterPortrait(
-    characterId: string,
-    file: string,
-  ) {
-    setCoverSaving(true);
-    setCoverError(null);
-    try {
-      const res = await setOrUploadCharacterPortrait(
-        playthrough.id,
-        characterId,
-        { file },
-      );
-      onPlaythroughChange(res.playthrough);
-    } catch (e) {
-      setCoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCoverSaving(false);
-    }
-  }
-
-  async function handleDeleteCharacterPortrait(
-    characterId: string,
-    file: string,
-  ) {
-    setGalleryDeletingFile(file);
-    setCoverError(null);
-    try {
-      const res = await deleteCharacterPortrait(
-        playthrough.id,
-        characterId,
-        file,
-      );
-      onPlaythroughChange(res.playthrough);
-    } catch (e) {
-      setCoverError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGalleryDeletingFile(null);
-    }
-  }
+  const subTabs = useMemo<TabItem<JournalSubTabId>[]>(
+    () => [
+      {
+        id: "story",
+        label: "Story",
+        badge: chapterHasWarning ? (
+          <span
+            data-testid="journal-story-warning-dot"
+            className="inline-block w-2 h-2 rounded-full bg-warning shrink-0"
+            title="Messages are approaching or outside the prompt window"
+            aria-label="Chapter window warning"
+          />
+        ) : undefined,
+      },
+      {
+        id: "setup",
+        label: "Setup",
+        badge: overrideState.hasDeletedPin ? (
+          <span
+            data-testid="journal-setup-warning-dot"
+            className="inline-block w-2 h-2 rounded-full bg-warning shrink-0"
+            title="A pinned provider or preset was deleted"
+            aria-label="Deleted pin warning"
+          />
+        ) : undefined,
+      },
+    ],
+    [chapterHasWarning, overrideState.hasDeletedPin],
+  );
 
   return (
-    <Stack direction="column" align="stretch" gap="md" fullWidth>
-      {/* Header Row */}
-      <Header
-        variant="section"
-        icon="BookOpen"
-        title="Journal"
-        actions={
-          onOpenTimelines ? (
+    <Stack direction="column" align="stretch" gap="sm" fullWidth>
+      {/* Compact Pinned Timeline Indicator & Switcher */}
+      <Card
+        variant="panel"
+        padding="xs"
+        layout="row"
+        fullWidth
+        data-testid="journal-timeline-bar"
+      >
+        <Stack
+          direction="row"
+          align="center"
+          justify="between"
+          gap="xs"
+          fullWidth
+        >
+          <Stack
+            direction="row"
+            align="center"
+            gap="xs"
+            className="min-w-0 flex-1"
+          >
+            <Icon name="GitFork" size={14} className="shrink-0 text-muted" />
+            <Text
+              size="xs"
+              weight="semibold"
+              className="truncate min-w-0"
+              title={timelineLabel}
+            >
+              {timelineLabel}
+            </Text>
+            {isTimelineBranch && playthrough.createdFromTurn !== undefined ? (
+              <Badge
+                variant="neutral"
+                size="xs"
+                pill
+                className="shrink-0"
+                title={`Branched from turn ${playthrough.createdFromTurn}`}
+              >
+                From T{playthrough.createdFromTurn}
+              </Badge>
+            ) : null}
+          </Stack>
+
+          {onOpenTimelines ? (
             <Button
+              type="button"
               variant="outline"
-              size="sm"
+              size="xs"
               leftIcon="GitFork"
               onClick={onOpenTimelines}
-              title="View alternative timeline branches for this playthrough"
+              title="View and switch timeline branches for this playthrough"
+              aria-label="View Timelines"
+              className="shrink-0"
             >
-              View Timelines
+              Timelines
             </Button>
-          ) : undefined
-        }
-      />
-
-      {/* Live Story Context: Setting & Scenario, Story Model & Preset, Author's Note, Lorebooks */}
-      <JournalStoryContextCard
-        playthrough={playthrough}
-        actionLoading={actionLoading}
-        onPlaythroughChange={onPlaythroughChange}
-        onStartNewWithSameScenario={onStartNewWithSameScenario}
-        providerRegistry={providerRegistry}
-        providersLoaded={providersLoaded}
-        providersLoadFailed={providersLoadFailed}
-      />
-
-      {/* Chapters & Earlier Story */}
-      <JournalChaptersCard
-        playthrough={playthrough}
-        tokenUsage={tokenUsage}
-        journalFocusNonce={journalFocusNonce}
-        providerRegistry={providerRegistry}
-        providersLoaded={providersLoaded}
-        actionLoading={actionLoading}
-        onPlaythroughChange={onPlaythroughChange}
-        onViewChapter={onViewChapter}
-        onCloseChapterComplete={onCloseChapterComplete}
-        onResummarizeChapter={onResummarizeChapter}
-        resummarizingChapterId={resummarizingChapterId}
-        onRevertToChapter={onRevertToChapter}
-      />
-
-      {/* Media */}
-      <Card
-        as="section"
-        variant="elevated"
-        padding="md"
-        layout="column"
-        fullWidth
-      >
-        <Stack
-          direction="row"
-          align="center"
-          justify="between"
-          gap="xs"
-          fullWidth
-        >
-          <Stack direction="row" align="center" gap="xs">
-            <Icon name="Image" size={15} />
-            <Text
-              as="h3"
-              variant="label"
-              size="xs"
-              weight="semibold"
-              tone="secondary"
-              uppercase
-            >
-              Media
-            </Text>
-          </Stack>
-          {media.length > 0 ? (
-            <Badge variant="neutral" size="xs" pill>
-              {media.length}
-            </Badge>
           ) : null}
         </Stack>
-
-        {media.length === 0 ? (
-          <Stack direction="column" align="stretch" gap="sm" fullWidth>
-            <StatusMessage variant="inline" tone="neutral" icon="Image">
-              No images yet. An image on a message or uploaded to the gallery
-              becomes this story&apos;s cover, and every image can be chosen or
-              managed here.
-            </StatusMessage>
-            <Stack direction="row" justify="end" fullWidth>
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon="Images"
-                onClick={() => setGalleryOpen(true)}
-              >
-                Open Gallery Media
-              </Button>
-            </Stack>
-          </Stack>
-        ) : (
-          <Stack direction="column" align="stretch" gap="sm" fullWidth>
-            <FormGrid cols={2} gap="xs" keepColumnsOnMobile>
-              {media.slice(0, 4).map((item) => {
-                const isCurrentCover = playthrough.cover?.file === item.file;
-                return (
-                  <Card
-                    key={item.file}
-                    as="button"
-                    type="button"
-                    variant="panel"
-                    padding="none"
-                    active={isCurrentCover}
-                    hoverable
-                    onClick={() => setGalleryOpen(true)}
-                    title={item.prompt || "Open the gallery"}
-                  >
-                    <Card.Cover
-                      position="top"
-                      aspect="square"
-                      overlay={
-                        isCurrentCover ? (
-                          <Badge
-                            variant="accent"
-                            size="xs"
-                            pill
-                            leftIcon="Check"
-                          >
-                            Cover
-                          </Badge>
-                        ) : undefined
-                      }
-                    >
-                      <img
-                        src={buildImageUrl(item.file)}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    </Card.Cover>
-                  </Card>
-                );
-              })}
-            </FormGrid>
-
-            <Stack
-              direction="row"
-              align="center"
-              justify="between"
-              gap="xs"
-              wrap
-              fullWidth
-            >
-              <Text size="xs" tone="secondary">
-                {media.length} {media.length === 1 ? "image" : "images"} across
-                every chapter
-              </Text>
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon="Images"
-                onClick={() => setGalleryOpen(true)}
-              >
-                Open Gallery Media
-              </Button>
-            </Stack>
-          </Stack>
-        )}
       </Card>
 
-      {galleryOpen ? (
-        <GalleryModal
-          playthroughName={playthrough.name}
-          media={media}
-          chapters={playthrough.chapters ?? []}
-          characters={playthrough.characters}
-          currentFile={playthrough.cover?.file}
-          hasManualCover={Boolean(playthrough.cover)}
-          saving={coverSaving}
-          uploading={galleryUploading}
-          deletingFile={galleryDeletingFile}
-          errorMessage={coverError ?? undefined}
-          onPick={(file) => {
-            void handlePickCover(file);
-          }}
-          onClear={() => {
-            void handleClearCover();
-          }}
-          onUpload={(files) => {
-            void handleUploadGallery(files);
-          }}
-          onDelete={(file) => {
-            void handleDeleteGalleryImage(file);
-          }}
-          onSelectCharacterPortrait={(characterId, file) => {
-            void handleSelectCharacterPortrait(characterId, file);
-          }}
-          onDeleteCharacterPortrait={(characterId, file) => {
-            void handleDeleteCharacterPortrait(characterId, file);
-          }}
-          onClose={() => setGalleryOpen(false)}
-        />
-      ) : null}
-
-      {/* Dramatis Personae (Cast & Acquaintances) */}
-      <Card
-        as="section"
-        variant="elevated"
-        padding="md"
-        layout="column"
+      {/* Subordinate 2-Slot Underline Tabs (Non-Overflowing & Mobile Swipe-Safe) */}
+      <Tabs<JournalSubTabId>
+        tabs={subTabs}
+        activeTab={activeSubTab}
+        onChange={setActiveSubTab}
+        variant="underline"
+        size="sm"
         fullWidth
-      >
-        <Stack
-          direction="row"
-          align="center"
-          justify="between"
-          gap="xs"
-          fullWidth
-        >
-          <Stack direction="row" align="center" gap="xs">
-            <Icon name="Users" size={15} />
-            <Text
-              as="h3"
-              variant="label"
-              size="xs"
-              weight="semibold"
-              tone="secondary"
-              uppercase
-            >
-              Dramatis Personae
-            </Text>
-          </Stack>
-          <Badge variant="neutral" size="xs" pill>
-            {playthrough.characters.length} persons
-          </Badge>
-        </Stack>
-
-        {playthrough.characters.length === 0 ? (
-          <StatusMessage variant="inline" tone="neutral" icon="UserX">
-            No cast or characters encountered yet
-          </StatusMessage>
-        ) : (
-          <Stack direction="column" align="stretch" gap="xs" fullWidth>
-            {playthrough.characters.map((c) => {
-              const isActive = (playthrough.activeCharacters ?? []).includes(
-                c.id,
-              );
-              const localTpl = c.templateId
-                ? playthrough.characterTemplates.find(
-                    (t) => t.id === c.templateId,
-                  )
-                : undefined;
-              const avatarSrc = c.avatarFile
-                ? buildImageUrl(c.avatarFile, playthrough.id)
-                : c.templateId
-                  ? getCharacterAvatarUrl(
-                      c.templateId,
-                      "profile",
-                      localTpl?.avatarUpdatedAt,
-                    )
-                  : undefined;
-              return (
-                <Card key={c.id} variant="panel" padding="sm" fullWidth>
-                  <Stack direction="row" align="start" gap="sm" fullWidth>
-                    <AvatarBadge
-                      src={avatarSrc}
-                      name={c.name}
-                      icon="User"
-                      size="sm"
-                    />
-                    <Stack
-                      direction="column"
-                      align="stretch"
-                      gap="2xs"
-                      flex1
-                      fullWidth
-                    >
-                      <Stack
-                        direction="row"
-                        align="center"
-                        justify="between"
-                        gap="xs"
-                        wrap
-                        fullWidth
-                      >
-                        <Stack direction="row" align="center" gap="xs" wrap>
-                          <Text
-                            as="strong"
-                            size="xs"
-                            weight="semibold"
-                            title={c.name}
-                          >
-                            {c.name}
-                          </Text>
-                          {c.storyRole ? (
-                            <Badge
-                              variant="neutral"
-                              size="xs"
-                              title={`Role: ${c.storyRole}`}
-                            >
-                              {c.storyRole}
-                            </Badge>
-                          ) : null}
-                        </Stack>
-                        <Badge
-                          variant={isActive ? "success" : "neutral"}
-                          size="xs"
-                          pill
-                        >
-                          {isActive ? "● In Scene" : "○ Off-Screen"}
-                        </Badge>
-                      </Stack>
-                      {c.description ? (
-                        <Text as="p" size="xs" tone="muted" leading="snug">
-                          {c.description}
-                        </Text>
-                      ) : c.memorySummary ? (
-                        <Text as="p" size="xs" tone="muted" leading="snug">
-                          {c.memorySummary}
-                        </Text>
-                      ) : null}
-                    </Stack>
-                  </Stack>
-                </Card>
-              );
-            })}
-          </Stack>
-        )}
-      </Card>
-
-      {/* Event Log (Curatable Chronological Adventure Log) */}
-      <JournalEventLogCard
-        playthrough={playthrough}
-        actionLoading={actionLoading}
-        onPlaythroughChange={onPlaythroughChange}
-        providerRegistry={providerRegistry}
+        ariaLabel="Journal sections"
       />
+
+      {/* Tab 1: Story (Media, Chapters, Dramatis Personae, Event Log) */}
+      <Tabs.Panel active={activeSubTab === "story"}>
+        <Stack direction="column" align="stretch" gap="sm" fullWidth>
+          <JournalMediaCard
+            playthrough={playthrough}
+            onPlaythroughChange={onPlaythroughChange}
+          />
+
+          <JournalCurrentChapterCard
+            playthrough={playthrough}
+            tokenUsage={tokenUsage}
+            focusRequestSeq={focusRequestSeq}
+            isSubTabActive={activeSubTab === "story"}
+            providerRegistry={providerRegistry}
+            providersLoaded={providersLoaded}
+            actionLoading={actionLoading}
+            externalBusy={archivedChaptersBusy}
+            onBusyChange={setCurrentChapterBusy}
+            onPlaythroughChange={onPlaythroughChange}
+            onCloseChapterComplete={onCloseChapterComplete}
+          />
+
+          <JournalArchivedChaptersCard
+            playthrough={playthrough}
+            isPanelActive={isPanelActive}
+            actionLoading={actionLoading}
+            externalBusy={currentChapterBusy}
+            onBusyChange={setArchivedChaptersBusy}
+            onPlaythroughChange={onPlaythroughChange}
+            onViewChapter={onViewChapter}
+            onResummarizeChapter={onResummarizeChapter}
+            resummarizingChapterId={resummarizingChapterId}
+            onRevertToChapter={onRevertToChapter}
+          />
+
+          <JournalCastCard playthrough={playthrough} />
+
+          <JournalEventLogCard
+            playthrough={playthrough}
+            actionLoading={actionLoading}
+            onPlaythroughChange={onPlaythroughChange}
+            providerRegistry={providerRegistry}
+          />
+        </Stack>
+      </Tabs.Panel>
+
+      {/* Tab 2: Setup (Story Model & Preset, Lorebooks, Setting & Scenario) */}
+      <Tabs.Panel active={activeSubTab === "setup"}>
+        <Stack direction="column" align="stretch" gap="sm" fullWidth>
+          <JournalStoryOverridesCard
+            playthrough={playthrough}
+            actionLoading={actionLoading}
+            onPlaythroughChange={onPlaythroughChange}
+            overrideState={overrideState}
+          />
+
+          <JournalStoryContextCard
+            playthrough={playthrough}
+            isPanelActive={isPanelActive}
+            actionLoading={actionLoading}
+            onPlaythroughChange={onPlaythroughChange}
+            onStartNewWithSameScenario={onStartNewWithSameScenario}
+          />
+        </Stack>
+      </Tabs.Panel>
     </Stack>
   );
 }

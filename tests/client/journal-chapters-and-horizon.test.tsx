@@ -19,7 +19,7 @@ import {
   ChatPanel,
   type ChatPanelProps,
 } from "../../src/client/components/views/PlayView/ChatPanel";
-import { JournalChaptersCard } from "../../src/client/components/views/PlayView/InfoPanel/JournalChaptersCard";
+import { JournalCurrentChapterCard } from "../../src/client/components/views/PlayView/InfoPanel/JournalCurrentChapterCard";
 import { InfoPanel } from "../../src/client/components/views/PlayView/InfoPanel/InfoPanel";
 import * as api from "../../src/client/api";
 
@@ -135,12 +135,10 @@ const REGISTRY: ProviderRegistry = {
   ],
 };
 
-describe("JournalChaptersCard, InfoPanel, and CloseChapterModal", () => {
-  it("renders unified calibrated dropped tokens, singular grammar, and cause-aware verdict in JournalChaptersCard", () => {
-    vi.spyOn(api, "getViewPreferences").mockResolvedValue({});
-
+describe("JournalCurrentChapterCard, InfoPanel, and CloseChapterModal", () => {
+  it("renders unified calibrated dropped tokens, singular grammar, and cause-aware verdict in JournalCurrentChapterCard", () => {
     const { rerender } = render(
-      <JournalChaptersCard
+      <JournalCurrentChapterCard
         playthrough={makePlaythrough(10)}
         tokenUsage={makeUsage({
           droppedHistoryMessages: 1,
@@ -149,11 +147,7 @@ describe("JournalChaptersCard, InfoPanel, and CloseChapterModal", () => {
         })}
         providerRegistry={REGISTRY}
         onPlaythroughChange={vi.fn()}
-        onViewChapter={vi.fn()}
         onCloseChapterComplete={vi.fn()}
-        onResummarizeChapter={vi.fn()}
-        resummarizingChapterId={null}
-        onRevertToChapter={vi.fn()}
       />,
     );
 
@@ -169,7 +163,7 @@ describe("JournalChaptersCard, InfoPanel, and CloseChapterModal", () => {
 
     // < 6 messages gate suppresses close advice and keeps button disabled
     rerender(
-      <JournalChaptersCard
+      <JournalCurrentChapterCard
         playthrough={makePlaythrough(4)}
         tokenUsage={makeUsage({
           droppedHistoryMessages: 2,
@@ -177,11 +171,7 @@ describe("JournalChaptersCard, InfoPanel, and CloseChapterModal", () => {
         })}
         providerRegistry={REGISTRY}
         onPlaythroughChange={vi.fn()}
-        onViewChapter={vi.fn()}
         onCloseChapterComplete={vi.fn()}
-        onResummarizeChapter={vi.fn()}
-        resummarizingChapterId={null}
-        onRevertToChapter={vi.fn()}
       />,
     );
     expect(screen.getByText(/unlocks at 6 messages/i)).toBeInTheDocument();
@@ -234,8 +224,116 @@ describe("JournalChaptersCard, InfoPanel, and CloseChapterModal", () => {
       />,
     );
 
-    expect(screen.getByText("Current Chapter")).toBeInTheDocument();
+    expect(screen.getByText("Chapter 1")).toBeInTheDocument();
     expect(screen.getByText(/3 outside prompt/i)).toBeInTheDocument();
+  });
+
+  it("2-tab Journal: journalFocusNonce & warning-reselect jump from Setup back to Story and never replay pulse on playthrough switch", async () => {
+    vi.spyOn(api, "getViewPreferences").mockResolvedValue({});
+    vi.spyOn(api, "listProviderConnections").mockResolvedValue(REGISTRY);
+    vi.spyOn(api, "listPresets").mockResolvedValue([]);
+    vi.spyOn(api, "getPromptConfig").mockResolvedValue({
+      activePresetId: "default",
+      promptConfig: { modules: { turn: [] }, regexScripts: [] },
+    } as Awaited<ReturnType<typeof api.getPromptConfig>>);
+    vi.spyOn(api, "listLorebooks").mockResolvedValue([]);
+
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    const ptA = makePlaythrough(10);
+    const ptB = { ...makePlaythrough(10), id: "pt_other", name: "Other Run" };
+    const warnUsage = makeUsage({
+      droppedHistoryMessages: 3,
+      droppedHistoryTokens: 1500,
+    });
+
+    const { rerender } = render(
+      <InfoPanel
+        playthrough={ptA}
+        tokenUsage={warnUsage}
+        journalFocusNonce={0}
+        actionLoading={false}
+        onPlaythroughChange={vi.fn()}
+        onViewChapter={vi.fn()}
+        onCloseChapterComplete={vi.fn()}
+        onRevertToChapter={vi.fn()}
+        onResummarizeChapter={vi.fn()}
+        resummarizingChapterId={null}
+        onStartNewWithSameScenario={vi.fn()}
+      />,
+    );
+
+    // 1. Open Journal -> Setup sub-tab, then re-select Journal parent tab (with warning dot) -> jumps back to Story & scrolls
+    fireEvent.click(screen.getByRole("tab", { name: /Journal/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Setup$/i }));
+    expect(screen.getByRole("tab", { name: /^Setup$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    scrollSpy.mockClear();
+    fireEvent.click(screen.getByRole("tab", { name: /Journal/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /^Story/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+
+    // 2. Switch to Setup, bump journalFocusNonce -> switches back to Story
+    fireEvent.click(screen.getByRole("tab", { name: /^Setup$/i }));
+    expect(screen.getByRole("tab", { name: /^Setup$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    scrollSpy.mockClear();
+    rerender(
+      <InfoPanel
+        playthrough={ptA}
+        tokenUsage={warnUsage}
+        journalFocusNonce={1}
+        actionLoading={false}
+        onPlaythroughChange={vi.fn()}
+        onViewChapter={vi.fn()}
+        onCloseChapterComplete={vi.fn()}
+        onRevertToChapter={vi.fn()}
+        onResummarizeChapter={vi.fn()}
+        resummarizingChapterId={null}
+        onStartNewWithSameScenario={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /^Story/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+
+    // 3. Switch playthrough.id while journalFocusNonce stays 1 -> must NOT replay scroll/pulse
+    scrollSpy.mockClear();
+    rerender(
+      <InfoPanel
+        playthrough={ptB}
+        tokenUsage={warnUsage}
+        journalFocusNonce={1}
+        actionLoading={false}
+        onPlaythroughChange={vi.fn()}
+        onViewChapter={vi.fn()}
+        onCloseChapterComplete={vi.fn()}
+        onRevertToChapter={vi.fn()}
+        onResummarizeChapter={vi.fn()}
+        resummarizingChapterId={null}
+        onStartNewWithSameScenario={vi.fn()}
+      />,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(scrollSpy).not.toHaveBeenCalled();
   });
 
   it("CloseChapterModal reuses passed providerRegistry without duplicate fetch and shows Earlier Story compaction pre-flight", () => {
@@ -428,7 +526,7 @@ describe("ChatPanel memory horizon and CloseChapterModal provider selection", ()
       fallback: HTMLElement[K],
     ) => {
       if (typeof HTMLElement.prototype[method] === "function") return;
-      const hadOwn = Object.prototype.hasOwnProperty.call(
+      const hadOwn = Object.hasOwn(
         HTMLElement.prototype,
         method,
       );

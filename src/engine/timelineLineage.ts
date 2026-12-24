@@ -23,6 +23,24 @@ export type TimelineLineageMap = {
 };
 
 /**
+ * Canonical predicate for whether a playthrough record is a forked timeline branch
+ * rather than the root/main timeline. Guards against self-rooted archive imports
+ * where `rootPlaythroughId === p.id`.
+ */
+export function isTimelineBranchPlaythrough(
+  p: Pick<
+    Playthrough,
+    "id" | "isTimelineBranch" | "parentBranchId" | "rootPlaythroughId"
+  >,
+): boolean {
+  return Boolean(
+    p.isTimelineBranch ||
+      p.parentBranchId ||
+      (p.rootPlaythroughId && p.rootPlaythroughId !== p.id),
+  );
+}
+
+/**
  * Resolves parent/root/family lineage relationships across a set of playthroughs.
  *
  * Shared by both the server playthrough shelf (`store.ts`) and the client Timeline Tree
@@ -41,12 +59,8 @@ export function resolveTimelineLineage(
 
   // Ensure root playthroughs claim their branchId first if a legacy duplicate collided.
   const sortedForClaim = [...playthroughs].sort((a, b) => {
-    const aIsChild = Boolean(
-      a.isTimelineBranch || a.parentBranchId || a.rootPlaythroughId,
-    );
-    const bIsChild = Boolean(
-      b.isTimelineBranch || b.parentBranchId || b.rootPlaythroughId,
-    );
+    const aIsChild = isTimelineBranchPlaythrough(a);
+    const bIsChild = isTimelineBranchPlaythrough(b);
     if (aIsChild !== bIsChild) return aIsChild ? 1 : -1;
     return a.createdAt.localeCompare(b.createdAt);
   });

@@ -217,7 +217,7 @@ import {
 } from "../../src/client/api/providers";
 import { notifyPresetsUpdated } from "../../src/client/api/settings";
 import { CharacterPortraitModal } from "../../src/client/components/views/PlayView/InfoPanel/CharacterPortraitModal";
-import { JournalStoryContextCard } from "../../src/client/components/views/PlayView/InfoPanel/JournalStoryContextCard";
+import { JournalStoryOverridesCard } from "../../src/client/components/views/PlayView/InfoPanel/JournalStoryOverridesCard";
 import { PlayView } from "../../src/client/components/views/PlayView/PlayView";
 import { didPromptContextChange } from "../../src/client/stores/playthroughLifecycleActions";
 import {
@@ -368,7 +368,7 @@ describe("Phase 10B UI — didPromptContextChange & ContextMeter sync", () => {
   });
 });
 
-describe("Phase 10B UI — JournalStoryContextCard Story Model & Preset pickers", () => {
+describe("Phase 10B UI — JournalStoryOverridesCard Story Model & Preset pickers", () => {
   it("renders Follow Global labels, lists only text connections + saved presets, saves selections, and live-syncs on providersRevision / presetsRevision", async () => {
     const pt = createInitialPlaythrough("Override Picker Story");
     const onPlaythroughChange = vi.fn();
@@ -386,10 +386,9 @@ describe("Phase 10B UI — JournalStoryContextCard Story Model & Preset pickers"
     );
 
     render(
-      <JournalStoryContextCard
+      <JournalStoryOverridesCard
         playthrough={pt}
         onPlaythroughChange={onPlaythroughChange}
-        onStartNewWithSameScenario={vi.fn()}
       />,
     );
 
@@ -493,10 +492,9 @@ describe("Phase 10B UI — JournalStoryContextCard Story Model & Preset pickers"
     );
 
     render(
-      <JournalStoryContextCard
+      <JournalStoryOverridesCard
         playthrough={pt}
         onPlaythroughChange={onPlaythroughChange}
-        onStartNewWithSameScenario={vi.fn()}
       />,
     );
 
@@ -543,10 +541,9 @@ describe("Phase 10B UI — JournalStoryContextCard Story Model & Preset pickers"
     vi.mocked(listPresets).mockRejectedValueOnce(new Error("Network error"));
 
     render(
-      <JournalStoryContextCard
+      <JournalStoryOverridesCard
         playthrough={pt}
         onPlaythroughChange={vi.fn()}
-        onStartNewWithSameScenario={vi.fn()}
       />,
     );
 

@@ -95,7 +95,7 @@ import {
   getViewPreferences,
   notifyPresetsUpdated,
 } from "../../src/client/api/settings";
-import { JournalStoryContextCard } from "../../src/client/components/views/PlayView/InfoPanel/JournalStoryContextCard";
+import { JournalStoryOverridesCard } from "../../src/client/components/views/PlayView/InfoPanel/JournalStoryOverridesCard";
 import { PlayView } from "../../src/client/components/views/PlayView/PlayView";
 import { didPromptContextChange } from "../../src/client/stores/playthroughLifecycleActions";
 import {
@@ -376,6 +376,10 @@ describe("Phase 10B Stress — Client UI Integration, Boundary & Async Race", ()
     fireEvent.click(journalTab);
     expect(journalTab).toHaveAttribute("aria-selected", "true");
 
+    const setupSubTab = screen.getByRole("tab", { name: /^Setup$/i });
+    fireEvent.click(setupSubTab);
+    expect(setupSubTab).toHaveAttribute("aria-selected", "true");
+
     await waitFor(() => {
       expect(screen.getByText(/GLOBAL_BADGE/)).toBeInTheDocument();
       expect(screen.getByText(/NOIR_HUD_V1/)).toBeInTheDocument();
@@ -455,6 +459,7 @@ describe("Phase 10B Stress — Client UI Integration, Boundary & Async Race", ()
     });
 
     await waitFor(() => {
+      expect(screen.getByTestId("journal-setup-warning-dot")).toBeInTheDocument();
       expect(screen.getByText("Deleted Pin")).toBeInTheDocument();
       expect(
         screen.getByText(/Pinned provider deleted — using global/i),
@@ -507,6 +512,8 @@ describe("Phase 10B Stress — Client UI Integration, Boundary & Async Race", ()
       playthroughStore.getState().resetTurnState(pt1);
     });
 
+    fireEvent.click(screen.getByRole("tab", { name: /Setup/i }));
+
     const resetBtn = await screen.findByRole("button", {
       name: /Reset text provider to global/i,
     });
@@ -552,10 +559,9 @@ describe("Phase 10B Stress — Client UI Integration, Boundary & Async Race", ()
     };
 
     render(
-      <JournalStoryContextCard
+      <JournalStoryOverridesCard
         playthrough={ptWhitespace}
         onPlaythroughChange={vi.fn()}
-        onStartNewWithSameScenario={vi.fn()}
       />,
     );
 
@@ -590,10 +596,9 @@ describe("Phase 10B Stress — Client UI Integration, Boundary & Async Race", ()
     );
 
     render(
-      <JournalStoryContextCard
+      <JournalStoryOverridesCard
         playthrough={ptImagePin}
         onPlaythroughChange={onPlaythroughChange}
-        onStartNewWithSameScenario={vi.fn()}
       />,
     );
 
@@ -665,10 +670,9 @@ describe("Phase 10B Stress — Client UI Integration, Boundary & Async Race", ()
     };
 
     render(
-      <JournalStoryContextCard
+      <JournalStoryOverridesCard
         playthrough={ptLarge}
         onPlaythroughChange={vi.fn()}
-        onStartNewWithSameScenario={vi.fn()}
       />,
     );
 

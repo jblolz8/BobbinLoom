@@ -1,27 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chapter, Playthrough } from "../../../../../schemas";
 import {
-  closeChapter,
-  getPlaythrough,
-  getViewPreferences,
   recompactMetaSummary,
   updateChapter,
   updateMetaSummary,
   updateViewPreferences,
-  type CloseChapterBody,
-  type ProviderRegistry,
-  type TokenUsage,
 } from "../../../../api";
-import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
-  deriveChapterCoverage,
-  deriveChapterVerdict,
-  deriveMeterTotals,
-  formatTokens,
-  MIN_CHAPTER_MESSAGES,
-  resolveChapterSummarizerPreflight,
-  willTriggerCompaction,
-} from "../../../../utils/meterTotals";
+  preferencesStore,
+  usePreferencesStore,
+} from "../../../../stores/preferencesStore";
 import {
   chapterSummaryStamp,
   metaSummaryIsStale,
@@ -40,80 +28,50 @@ import {
   TextArea,
   TextInput,
 } from "../../../base";
-import { CloseChapterModal } from "../../../modals/CloseChapterModal";
 
-export type JournalChaptersCardProps = {
+const EMPTY_CHAPTERS: Chapter[] = [];
+const EMPTY_METAS: NonNullable<Playthrough["storyMetaSummaries"]> = [];
+const EMPTY_STALE_DISMISSALS: Record<string, string> = {};
+
+export type JournalArchivedChaptersCardProps = {
   playthrough: Playthrough;
-  tokenUsage?: TokenUsage | null;
-  journalFocusNonce?: number;
-  providerRegistry?: ProviderRegistry | null;
-  providersLoaded?: boolean;
+  /** Defers preference hydration until the Journal tab is first opened (defaults true for standalone renders). */
+  isPanelActive?: boolean;
   actionLoading?: boolean;
+  externalBusy?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   onPlaythroughChange: (
     updated: Playthrough,
     options?: { skipContextRefresh?: boolean },
   ) => void;
   onViewChapter: (chapterId: string) => void;
-  onCloseChapterComplete: (tokenUsage: TokenUsage) => void;
   onResummarizeChapter: (chapterId: string) => void;
   resummarizingChapterId: string | null;
   onRevertToChapter: (chapterId: string, chapterName: string) => void;
 };
 
-export function JournalChaptersCard({
+export function JournalArchivedChaptersCard({
   playthrough,
-  tokenUsage,
-  journalFocusNonce,
-  providerRegistry,
-  providersLoaded = false,
+  isPanelActive = true,
   actionLoading,
+  externalBusy = false,
+  onBusyChange,
   onPlaythroughChange,
   onViewChapter,
-  onCloseChapterComplete,
   onResummarizeChapter,
   resummarizingChapterId,
   onRevertToChapter,
-}: JournalChaptersCardProps) {
+}: JournalArchivedChaptersCardProps) {
   const mountedRef = useRef(true);
-  const closeAbortRef = useRef<AbortController | null>(null);
   const recompactAbortRef = useRef<AbortController | null>(null);
-  const currentChapterRef = useRef<HTMLDivElement | null>(null);
-  const choicesEnabled = usePreferencesStore((s) => s.chat.choicesEnabled);
-  const [currentChapterOpen, setCurrentChapterOpen] = useState(true);
-  const [highlightCurrentChapter, setHighlightCurrentChapter] = useState(false);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      closeAbortRef.current?.abort();
-      recompactAbortRef.current?.abort();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!journalFocusNonce || journalFocusNonce <= 0) return;
-    setCurrentChapterOpen(true);
-    setHighlightCurrentChapter(true);
-    currentChapterRef.current?.scrollIntoView?.({
-      behavior: "smooth",
-      block: "nearest",
-    });
-    const timer = setTimeout(() => {
-      setHighlightCurrentChapter(false);
-    }, 1100);
-    return () => clearTimeout(timer);
-  }, [journalFocusNonce]);
-  const [closeModalOpen, setCloseModalOpen] = useState(false);
-  const [closing, setClosing] = useState(false);
-  const [closeError, setCloseError] = useState<string | null>(null);
-  const [closeWarnings, setCloseWarnings] = useState<string[]>([]);
   const [expandedChapters, setExpandedChapters] = useState<Set<string>>(
     new Set(),
   );
-  const [staleDismissals, setStaleDismissals] = useState<
-    Record<string, string>
-  >({});
+  const hydrated = usePreferencesStore((s) => s.hydrated);
+  const staleDismissals =
+    usePreferencesStore((s) => s.viewPreferences.staleNoteDismissals) ??
+    EMPTY_STALE_DISMISSALS;
 
   // Inline chapter editing state
   const [editingChapterId, setEditingChapterId] = useState<string | null>(null);
@@ -131,39 +89,41 @@ export function JournalChaptersCard({
   const [metaError, setMetaError] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const preferences = await getViewPreferences();
-      if (cancelled) return;
-      setStaleDismissals((current) => ({
-        ...(preferences.staleNoteDismissals ?? {}),
-        ...current,
-      }));
-    })().catch(() => {});
+    mountedRef.current = true;
     return () => {
-      cancelled = true;
+      mountedRef.current = false;
+      recompactAbortRef.current?.abort();
     };
   }, []);
 
-  const chapters = playthrough.chapters ?? [];
-  const metas = playthrough.storyMetaSummaries ?? [];
-  const latestMeta = metas.length > 0 ? metas[metas.length - 1] : undefined;
-  const pendingOverflow = pendingCompactionChapters(chapters, metas);
-  const isMetaStale = latestMeta
-    ? metaSummaryIsStale(latestMeta, chapters)
-    : false;
-  const showEarlierStory = Boolean(latestMeta) || pendingOverflow.length > 0;
-
-  const busy = Boolean(
-    actionLoading ||
-      closing ||
-      chapterSaving ||
-      metaSaving ||
-      metaRecompacting ||
-      resummarizingChapterId,
+  const localBusy = Boolean(
+    chapterSaving || metaSaving || metaRecompacting || resummarizingChapterId,
   );
 
-  // Single O(messages) pass for per-chapter staleness lookups (P2 perf fix)
+  useEffect(() => {
+    onBusyChange?.(localBusy);
+  }, [localBusy, onBusyChange]);
+
+  useEffect(() => {
+    if (!isPanelActive || hydrated) return;
+    void preferencesStore.getState().hydratePreferences();
+  }, [isPanelActive, hydrated]);
+
+  const chapters = playthrough.chapters ?? EMPTY_CHAPTERS;
+  const metas = playthrough.storyMetaSummaries ?? EMPTY_METAS;
+  const latestMeta = metas.length > 0 ? metas[metas.length - 1] : undefined;
+  const pendingOverflow = useMemo(
+    () => pendingCompactionChapters(chapters, metas),
+    [chapters, metas],
+  );
+  const isMetaStale = useMemo(
+    () => (latestMeta ? metaSummaryIsStale(latestMeta, chapters) : false),
+    [latestMeta, chapters],
+  );
+  const showEarlierStory = Boolean(latestMeta) || pendingOverflow.length > 0;
+
+  const busy = Boolean(actionLoading || externalBusy || localBusy);
+
   const latestEditedByChapter = useMemo(() => {
     const map = new Map<string, string>();
     for (const msg of playthrough.messages) {
@@ -178,58 +138,6 @@ export function JournalChaptersCard({
 
   const reversedChapters = useMemo(() => [...chapters].reverse(), [chapters]);
 
-  const visibleMessages = useMemo(
-    () => playthrough.messages.filter((m) => !m.hidden && !m.chapterId),
-    [playthrough.messages],
-  );
-  const canClose = visibleMessages.length >= MIN_CHAPTER_MESSAGES;
-  const meterTotals = useMemo(
-    () => (tokenUsage ? deriveMeterTotals(tokenUsage) : null),
-    [tokenUsage],
-  );
-  const droppedMessages = meterTotals?.droppedMessages ?? 0;
-  const droppedTokensEst = meterTotals?.droppedTokens ?? 0;
-  const preDropWarning = meterTotals?.preDropWarning ?? false;
-  const coverage = useMemo(
-    () => deriveChapterCoverage(visibleMessages.length, droppedMessages),
-    [visibleMessages.length, droppedMessages],
-  );
-  const chapterVerdict = useMemo(
-    () =>
-      tokenUsage
-        ? deriveChapterVerdict({
-            visibleCount: visibleMessages.length,
-            tokenUsage,
-            totals: meterTotals ?? undefined,
-          })
-        : null,
-    [visibleMessages.length, tokenUsage, meterTotals],
-  );
-  const uncompactedChapterCount = useMemo(() => {
-    const foldedIds = new Set(metas.flatMap((m) => m.chapterIds));
-    return chapters.filter((ch) => !foldedIds.has(ch.id)).length;
-  }, [chapters, metas]);
-  const compactionWillRun = willTriggerCompaction(uncompactedChapterCount);
-  const visibleChars = useMemo(
-    () => visibleMessages.reduce((sum, m) => sum + m.content.length, 0),
-    [visibleMessages],
-  );
-  const summarizerPreflight = useMemo(
-    () =>
-      resolveChapterSummarizerPreflight({
-        registry: providerRegistry,
-        playthroughTextProviderId: playthrough.textProviderId,
-        visibleChars,
-        storyCalibration: meterTotals?.calibration ?? 1,
-      }),
-    [
-      providerRegistry,
-      playthrough.textProviderId,
-      visibleChars,
-      meterTotals?.calibration,
-    ],
-  );
-
   function setChapterExpanded(chapterId: string, open: boolean) {
     setExpandedChapters((prev) => {
       const next = new Set(prev);
@@ -241,58 +149,10 @@ export function JournalChaptersCard({
 
   function dismissStaleNote(chapterId: string, signature: string) {
     const next = { ...staleDismissals, [chapterId]: signature };
-    setStaleDismissals(next);
+    preferencesStore
+      .getState()
+      .applyViewPreferencesPatch({ staleNoteDismissals: next });
     void updateViewPreferences({ staleNoteDismissals: next }).catch(() => {});
-  }
-
-  async function handleCloseChapter(body: CloseChapterBody) {
-    if (busy) return;
-    closeAbortRef.current?.abort();
-    const controller = new AbortController();
-    closeAbortRef.current = controller;
-    setClosing(true);
-    setCloseError(null);
-    setCloseWarnings([]);
-    try {
-      const { state, tokenUsage: nextUsage, warnings } = await closeChapter(
-        playthrough.id,
-        { ...body, choicesEnabled },
-        controller.signal,
-      );
-      if (!mountedRef.current || controller.signal.aborted) return;
-      onPlaythroughChange(state, { skipContextRefresh: true });
-      onCloseChapterComplete(nextUsage);
-      setCloseWarnings(warnings ?? []);
-      setCloseModalOpen(false);
-    } catch (e) {
-      if (!mountedRef.current || controller.signal.aborted) return;
-      setCloseError(
-        e instanceof Error ? e.message : "Closing the chapter failed",
-      );
-    } finally {
-      if (closeAbortRef.current === controller) {
-        closeAbortRef.current = null;
-      }
-      if (mountedRef.current) setClosing(false);
-    }
-  }
-
-  function handleCancelCloseChapter() {
-    const wasInFlight = closing || Boolean(closeAbortRef.current);
-    closeAbortRef.current?.abort();
-    closeAbortRef.current = null;
-    setClosing(false);
-    setCloseModalOpen(false);
-    setCloseError(null);
-    if (wasInFlight) {
-      const targetId = playthrough.id;
-      void getPlaythrough(targetId)
-        .then((fresh) => {
-          if (!mountedRef.current) return;
-          onPlaythroughChange(fresh);
-        })
-        .catch(() => {});
-    }
   }
 
   function startEditChapter(ch: Chapter) {
@@ -392,203 +252,45 @@ export function JournalChaptersCard({
     }
   }
 
-  const totalChapters = chapters.length + 1;
-
   return (
-    <>
-      <Card
-        as="section"
-        variant="elevated"
-        padding="md"
-        layout="column"
+    <Card
+      as="section"
+      variant="elevated"
+      padding="sm"
+      layout="column"
+      fullWidth
+    >
+      <Stack
+        direction="row"
+        align="center"
+        justify="between"
+        gap="xs"
         fullWidth
       >
-        <Stack
-          direction="row"
-          align="center"
-          justify="between"
-          gap="xs"
-          fullWidth
-        >
-          <Stack direction="row" align="center" gap="xs">
-            <Icon name="Scroll" size={15} />
-            <Text
-              as="h3"
-              variant="label"
-              size="xs"
-              weight="semibold"
-              tone="secondary"
-              uppercase
-            >
-              Chapters
-            </Text>
-          </Stack>
-          <Badge variant="neutral" size="xs" pill>
-            {totalChapters} {totalChapters === 1 ? "chapter" : "chapters"}
-          </Badge>
-        </Stack>
-
-        <Stack direction="column" align="stretch" gap="sm" fullWidth>
-          {closeWarnings.length > 0 ? (
-            <StatusMessage
-              variant="banner"
-              tone="warn"
-              onDismiss={() => setCloseWarnings([])}
-            >
-              {closeWarnings.join(" ")}
-            </StatusMessage>
-          ) : null}
-
-          {/* Active / Current Chapter */}
-          <div
-            ref={currentChapterRef}
-            className={
-              highlightCurrentChapter
-                ? "rounded-lg ring-2 ring-warning/60 transition-shadow duration-300"
-                : "rounded-lg transition-shadow duration-300"
-            }
+        <Stack direction="row" align="center" gap="xs">
+          <Icon name="Scroll" size={15} />
+          <Text
+            as="h3"
+            variant="label"
+            size="xs"
+            weight="semibold"
+            tone="secondary"
+            uppercase
           >
+            Earlier Story &amp; Archived Chapters
+          </Text>
+        </Stack>
+        <Badge variant="neutral" size="xs" pill>
+          {chapters.length} archived
+        </Badge>
+      </Stack>
+
+      <Stack direction="column" align="stretch" gap="xs" fullWidth>
+        {/* Earlier Story (Rolling Meta-Summary) */}
+        {showEarlierStory ? (
+          <Card variant="panel" padding="xs" layout="column" fullWidth>
             <Accordion
-              variant="panel"
-              size="sm"
-              icon="BookOpen"
-              title="Current Chapter"
-              open={currentChapterOpen}
-              onOpenChange={setCurrentChapterOpen}
-              badge={
-                <Stack direction="row" align="center" gap="2xs">
-                  <Badge variant="success" size="xs" pill>
-                    ● Ongoing
-                  </Badge>
-                  {droppedMessages > 0 ? (
-                    <Badge
-                      variant="warning"
-                      size="xs"
-                      pill
-                      title="Earlier messages in this Chapter are outside the active prompt window"
-                    >
-                      {droppedMessages} outside prompt
-                    </Badge>
-                  ) : preDropWarning ? (
-                    <Badge
-                      variant="warning"
-                      size="xs"
-                      pill
-                      title="Prompt runway is nearly full — older messages will start slipping out soon"
-                    >
-                      Nearly full
-                    </Badge>
-                  ) : null}
-                </Stack>
-              }
-            >
-              <Stack direction="column" align="stretch" gap="sm" fullWidth>
-                {visibleMessages.length > 0 && tokenUsage ? (
-                  <div
-                    data-testid="chapter-coverage-strip"
-                    className="space-y-1 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-muted">
-                      <span>
-                        {coverage.inside} of {coverage.visible}{" "}
-                        {coverage.visible === 1 ? "message" : "messages"} in
-                        active prompt
-                      </span>
-                      <span className="font-mono tabular-nums">
-                        {coverage.outside > 0
-                          ? `${coverage.outside} outside${droppedTokensEst > 0 ? ` (~${formatTokens(droppedTokensEst)} tok)` : ""}`
-                          : "All visible"}
-                      </span>
-                    </div>
-                    <div className="flex h-[6px] rounded-full overflow-hidden bg-border-subtle">
-                      {coverage.outsidePct > 0 ? (
-                        <div
-                          className="h-full bg-warning transition-[width] duration-200"
-                          style={{ width: `${coverage.outsidePct}%` }}
-                        />
-                      ) : null}
-                      {coverage.insidePct > 0 ? (
-                        <div
-                          className="h-full transition-[width] duration-200"
-                          style={{
-                            width: `${coverage.insidePct}%`,
-                            backgroundColor: "#f59e0b",
-                            opacity: 0.7,
-                          }}
-                        />
-                      ) : null}
-                    </div>
-                  </div>
-                ) : null}
-
-                {chapterVerdict && chapterVerdict.tone === "warn" ? (
-                  <StatusMessage
-                    variant="banner"
-                    tone="warn"
-                    icon="TriangleAlert"
-                  >
-                    <strong>{chapterVerdict.title}.</strong>{" "}
-                    {chapterVerdict.body}
-                  </StatusMessage>
-                ) : chapterVerdict ? (
-                  <Text size="xs" tone="muted">
-                    {chapterVerdict.body}
-                  </Text>
-                ) : null}
-
-                {summarizerPreflight?.tight ? (
-                  <StatusMessage
-                    variant="banner"
-                    tone="warn"
-                    icon="TriangleAlert"
-                  >
-                    Chapter transcript (~
-                    {formatTokens(summarizerPreflight.transcriptTokens)} tok) is
-                    approaching the chapter summarizer&apos;s window (
-                    {formatTokens(summarizerPreflight.ceiling)} tok). Consider
-                    closing soon.
-                  </StatusMessage>
-                ) : null}
-
-                <Stack
-                  direction="row"
-                  align="center"
-                  justify="between"
-                  gap="sm"
-                  wrap
-                  fullWidth
-                >
-                  <Text size="xs" tone="muted">
-                    {visibleMessages.length} message
-                    {visibleMessages.length === 1 ? "" : "s"} in session
-                    {!canClose
-                      ? ` (need ${MIN_CHAPTER_MESSAGES - visibleMessages.length} more to close)`
-                      : " · Ready to summarize"}
-                  </Text>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    leftIcon="BookmarkCheck"
-                    disabled={!canClose || busy}
-                    isLoading={closing}
-                    onClick={() => setCloseModalOpen(true)}
-                    title={
-                      !canClose
-                        ? "Play a bit longer before closing this chapter"
-                        : "Close and summarize this chapter into an archived chapter"
-                    }
-                  >
-                    {closing ? "Closing…" : "Close Chapter"}
-                  </Button>
-                </Stack>
-              </Stack>
-            </Accordion>
-          </div>
-
-          {/* Earlier Story (Rolling Meta-Summary) */}
-          {showEarlierStory ? (
-            <Accordion
-              variant="panel"
+              variant="ghost"
               size="sm"
               icon="Layers"
               title="Earlier Story"
@@ -597,8 +299,7 @@ export function JournalChaptersCard({
                 <Stack direction="row" align="center" gap="2xs">
                   {latestMeta ? (
                     <Badge variant="neutral" size="xs">
-                      T{latestMeta.turnRange.start} – T
-                      {latestMeta.turnRange.end}
+                      T{latestMeta.turnRange.start} – T{latestMeta.turnRange.end}
                     </Badge>
                   ) : null}
                   {pendingOverflow.length > 0 ? (
@@ -668,7 +369,7 @@ export function JournalChaptersCard({
                         size="xs"
                         leftIcon="Check"
                         isLoading={metaSaving}
-                        disabled={metaSaving || !metaDraft.trim()}
+                        disabled={busy || !metaDraft.trim()}
                         onClick={() => void saveEditMeta()}
                       >
                         Save
@@ -704,7 +405,7 @@ export function JournalChaptersCard({
                   <Text size="xs" tone="muted">
                     {latestMeta
                       ? `Covers ${latestMeta.chapterIds.length} folded ${latestMeta.chapterIds.length === 1 ? "chapter" : "chapters"}`
-                      : `${pendingOverflow.length} chapters ready to compact`}
+                      : `${pendingOverflow.length} ${pendingOverflow.length === 1 ? "chapter" : "chapters"} ready to compact`}
                   </Text>
                   <Stack direction="row" align="center" gap="xs" wrap>
                     {latestMeta && !editingMeta ? (
@@ -735,26 +436,33 @@ export function JournalChaptersCard({
                 </Stack>
               </Stack>
             </Accordion>
-          ) : null}
+          </Card>
+        ) : null}
 
-          {/* Archived Chapters */}
-          {chapters.length > 0 ? (
-            <Stack direction="column" align="stretch" gap="xs" fullWidth>
-              {reversedChapters.map((ch) => {
-                const isExpanded = expandedChapters.has(ch.id);
-                const isEditing = editingChapterId === ch.id;
-                const latestEdited = latestEditedByChapter.get(ch.id);
-                const staleSignature =
-                  latestEdited && latestEdited > chapterSummaryStamp(ch)
-                    ? `${ch.id}:${latestEdited}`
-                    : null;
-                const staleNoteShown =
-                  staleSignature !== null &&
-                  staleDismissals[ch.id] !== staleSignature;
-                return (
+        {/* Archived Chapters */}
+        {chapters.length > 0 ? (
+          <Stack direction="column" align="stretch" gap="xs" fullWidth>
+            {reversedChapters.map((ch) => {
+              const isExpanded = expandedChapters.has(ch.id);
+              const isEditing = editingChapterId === ch.id;
+              const latestEdited = latestEditedByChapter.get(ch.id);
+              const staleSignature =
+                latestEdited && latestEdited > chapterSummaryStamp(ch)
+                  ? `${ch.id}:${latestEdited}`
+                  : null;
+              const staleNoteShown =
+                staleSignature !== null &&
+                staleDismissals[ch.id] !== staleSignature;
+              return (
+                <Card
+                  key={ch.id}
+                  variant="panel"
+                  padding="xs"
+                  layout="column"
+                  fullWidth
+                >
                   <Accordion
-                    key={ch.id}
-                    variant="panel"
+                    variant="ghost"
                     size="sm"
                     icon="BookOpen"
                     title={ch.name}
@@ -785,12 +493,13 @@ export function JournalChaptersCard({
                       ) : undefined
                     }
                   >
-                    <Stack
-                      direction="column"
-                      align="stretch"
-                      gap="sm"
-                      fullWidth
-                    >
+                    {isExpanded ? (
+                      <Stack
+                        direction="column"
+                        align="stretch"
+                        gap="sm"
+                        fullWidth
+                      >
                       {staleNoteShown ? (
                         <StatusMessage
                           variant="banner"
@@ -873,7 +582,7 @@ export function JournalChaptersCard({
                               leftIcon="Check"
                               isLoading={chapterSaving}
                               disabled={
-                                chapterSaving ||
+                                busy ||
                                 !chapterDraftName.trim() ||
                                 !chapterDraftFull.trim()
                               }
@@ -987,37 +696,19 @@ export function JournalChaptersCard({
                         </Stack>
                       </Stack>
                     </Stack>
+                    ) : null}
                   </Accordion>
-                );
-              })}
-            </Stack>
-          ) : (
-            <StatusMessage variant="inline" tone="neutral" icon="Layers">
-              No archived chapters yet. When you close a chapter, its transcript
-              and summary will be saved here.
-            </StatusMessage>
-          )}
-        </Stack>
-      </Card>
-
-      {closeModalOpen ? (
-        <CloseChapterModal
-          visibleMessageCount={visibleMessages.length}
-          visibleChars={visibleChars}
-          playthroughTextProviderId={playthrough.textProviderId}
-          storyCalibration={meterTotals?.calibration ?? 1}
-          isLoading={closing}
-          errorMessage={closeError}
-          providerRegistry={providerRegistry}
-          providersLoaded={providersLoaded}
-          willCompact={compactionWillRun}
-          uncompactedChapterCount={uncompactedChapterCount}
-          onConfirm={(body) => {
-            void handleCloseChapter(body);
-          }}
-          onCancel={handleCancelCloseChapter}
-        />
-      ) : null}
-    </>
+                </Card>
+              );
+            })}
+          </Stack>
+        ) : (
+          <StatusMessage variant="inline" tone="neutral" icon="Layers">
+            No archived chapters yet. When you close a chapter, its transcript
+            and summary will be saved here.
+          </StatusMessage>
+        )}
+      </Stack>
+    </Card>
   );
 }

@@ -112,7 +112,7 @@ The curatable per-turn chronological log of AI-recorded and manual Memory Events
 _Avoid_: Event Timeline, Timeline Highlights, bare "Timeline"
 
 **Author's Note**:
-An optional per-playthrough steering note (`content`, `depth`, `enabled`, `role`) configured in Live Journal Context, macro-expanded at render time, and spliced into `Chat History` via `@Depth` while surviving Retry/Revert snapshots.
+_(Legacy / read-compat; Journal UI removed)_ An optional persisted steering note (`content`, `depth`, `enabled`, `role`) on older playthrough JSON files that remains macro-expanded at render time and spliced into `Chat History` via `@Depth`.
 _Avoid_: System Prompt Override, Note Module
 
 **Timelines (Timeline Tree)**:

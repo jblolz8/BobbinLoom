@@ -1,3 +1,4 @@
+import { resolveActiveEmbeddingModel } from "../engine/embeddingModel";
 import type {
   ImageApiStyle,
   ProviderConnection,
@@ -358,12 +359,7 @@ export class ProviderManager {
    *  disabled / dangling), avoiding secret decryption or provider construction
    *  on read-only metering routes like `/context-usage`. */
   activeEmbeddingModel(): string | null {
-    const reg = getRegistry(this.dataDir);
-    const id = reg.embeddingTextProviderId;
-    if (!id) return null;
-    const conn = reg.connections.find((c) => c.id === id && c.kind === "text");
-    if (!conn) return null;
-    return reg.embeddingModel?.trim() || conn.model || null;
+    return resolveActiveEmbeddingModel(getRegistry(this.dataDir));
   }
 
   /** Returns an `EmbeddingProvider` when an explicit embeddings override is
@@ -375,9 +371,9 @@ export class ProviderManager {
     if (!id) return null;
     const conn = reg.connections.find((c) => c.id === id && c.kind === "text");
     if (!conn) return null;
+    const resolvedModel = resolveActiveEmbeddingModel(reg);
+    if (!resolvedModel) return null;
     const baseConfig = resolveConnectionConfig(conn, this.env);
-    const overrideModel = reg.embeddingModel?.trim();
-    const resolvedModel = overrideModel || baseConfig.model;
     const provider = new OpenAICompatibleProvider(
       { ...baseConfig, model: resolvedModel },
       this.fetchImpl,

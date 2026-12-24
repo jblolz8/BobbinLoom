@@ -591,8 +591,9 @@ describe("Phase 8b PlayView UI", () => {
 
     const { rerender } = render(<InfoPanel {...makeInfoPanelProps(ptA)} />);
 
-    // Switch to Journal tab and confirm Manage is visible even with 0 attached lorebooks.
+    // Switch to Journal -> Setup sub-tab and confirm Manage is visible even with 0 attached lorebooks.
     fireEvent.click(screen.getByRole("tab", { name: /Journal/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Setup$/i }));
 
     await waitFor(() => {
       expect(listLorebooks).toHaveBeenCalledTimes(1);
@@ -625,8 +626,9 @@ describe("Phase 8b PlayView UI", () => {
       screen.getByRole("button", { name: "Save Lorebooks" }),
     ).toBeVisible();
 
-    // Rerendering with ptB remounts JournalTab cleanly via key={playthrough.id}.
+    // Rerendering with ptB remounts JournalTab cleanly via key={playthrough.id} (back to Now).
     rerender(<InfoPanel {...makeInfoPanelProps(ptB)} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Setup$/i }));
 
     await waitFor(() => {
       expect(listLorebooks).toHaveBeenCalledTimes(3);
@@ -647,7 +649,8 @@ describe("Phase 8b PlayView UI", () => {
 
     await waitFor(() => {
       expect(listCharacters).toHaveBeenCalledTimes(1);
-      expect(listProviderConnections).toHaveBeenCalledTimes(2);
+      // Only CharsTab fetches providers while Journal has not been opened yet.
+      expect(listProviderConnections).toHaveBeenCalledTimes(1);
     });
 
     const syncedTemplate: CharacterTemplate = {
@@ -668,7 +671,7 @@ describe("Phase 8b PlayView UI", () => {
       expect(listCharacters).toHaveBeenCalledTimes(2);
     });
     // Provider connections effect runs once on mount ([]), proving CharsTab did not remount.
-    expect(listProviderConnections).toHaveBeenCalledTimes(2);
+    expect(listProviderConnections).toHaveBeenCalledTimes(1);
 
     // Opening Add from Library shows the refreshed template list.
     fireEvent.click(screen.getByRole("button", { name: "Add from Library" }));

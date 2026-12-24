@@ -120,27 +120,26 @@ Journal tab; when an already-folded chapter is edited or re-summarized, the Earl
 flags itself as stale and offers an explicit **Re-compact Earlier Story** action—nothing
 regenerates behind your back.
 
-## Live Journal Context & Author's Note
+## Live Journal Context
 
-Beyond chapters and memory events, the Journal tab exposes four live story-context controls that
-update mid-story and immediately refresh the Context Meter:
+Beyond chapters and memory events, the Journal's **Setup** sub-tab exposes three live story-context
+controls that update mid-story and immediately refresh the Context Meter:
 
-- **Setting & Scenario** — always visible (even if blank at creation) and editable mid-story. Under
-  Default presets that do not place an explicit `scenario` Engine Marker or `{{scenario}}` macro,
-  non-empty scenario text is automatically included inside `World & Runtime State` (`SCENARIO`),
-  deduplicated whenever a preset or Author's Note already emits `{{scenario}}`.
 - **Story Model & Preset** — optional per-playthrough pins for a specific Text Provider connection
   (`textProviderId`) and named **Prompt Preset** (`presetId`), defaulting to **Follow Global**
   (active text connection and Working Prompt Config). Switching `textProviderId` resets stored
   `tokenCalibration` so the new tokenizer self-calibrates cleanly.
-- **Author's Note** — an optional per-playthrough steering note (`content`, `depth`, `enabled`,
-  `role`) spliced into `Chat History` via `@Depth` (`order: 1000`, supporting render-time macros
-  such as `{{user}}`, `{{char}}`, `{{scenario}}`, and `{{getvar::...}}`).
 - **Lorebooks** — an inline checklist to attach or detach lorebooks mid-story, pruning orphaned
   entry timing states on save.
+- **Setting & Scenario** — always visible (even if blank at creation) and editable mid-story. Under
+  Default presets that do not place an explicit `scenario` Engine Marker or `{{scenario}}` macro,
+  non-empty scenario text is automatically included inside `World & Runtime State` (`SCENARIO`),
+  deduplicated whenever a preset already emits `{{scenario}}`.
 
-All four live context controls are **preserved across Retry, Truncate, and Revert** so player-authored
-notes, model/preset pins, and lorebook attachments are never silently wiped by a snapshot rollback.
+All live context controls are **preserved across Retry, Truncate, and Revert** so model/preset pins,
+lorebook attachments, and scenario edits are never silently wiped by a snapshot rollback. _(Legacy
+read-compat: persisted `authorNote` entries on older playthrough JSON files continue to splice into
+`Chat History` during prompt assembly even though the Author's Note Journal UI was removed.)_
 
 ## Memory events
 
@@ -196,8 +195,9 @@ similarity against the query embedding.
 - **Dedicated Embeddings Override & Backfill.** When you select a text connection (with an optional
   **Embedding Model Override**, e.g. `text-embedding-3-small` or `nomic-embed-text`), new turns and
   event edits compute vectors stamped with `embeddingModel` provenance so switching models never
-  mixes incompatible vector spaces. The Journal Event Log displays a live coverage pill (`Keyword
-  only` or `N/M vectorized`) and a one-click **Backfill / Re-embed All** button that chunks updates
+  mixes incompatible vector spaces. When embeddings are enabled, the Journal Event Log displays a
+  live coverage pill (`Vectors ready` or `N/M vectorized`) and a one-click **Backfill / Re-embed All**
+  button that chunks updates
   across all memory layers.
 
 The scoring formula, embeddings seam, and token budget are described in

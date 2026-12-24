@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import { resolveActiveEmbeddingModel } from "../../../../../engine/embeddingModel";
 import type { MemoryEvent, Playthrough } from "../../../../../schemas";
 import {
   backfillMemoryEvents,
   createMemoryEvent,
   deleteMemoryEvent,
-  listProviderConnections,
   updateMemoryEvent,
   type ProviderRegistry,
 } from "../../../../api";
-import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   computeVectorCoverage,
   filterChapterEventGroups,
@@ -42,16 +41,14 @@ const IMPORTANCE_OPTIONS: SimpleSelectOption[] = [
   { value: "5", label: "5★ — Critical turning point" },
 ];
 
-function resolveActiveEmbeddingModel(
-  registry: ProviderRegistry | null,
-): string | null {
-  if (!registry?.embeddingTextProviderId) return null;
-  const conn = registry.connections.find(
-    (c) => c.id === registry.embeddingTextProviderId && c.kind === "text",
-  );
-  if (!conn) return null;
-  return registry.embeddingModel?.trim() || conn.model || null;
-}
+const IMPORTANCE_FILTER_OPTIONS: SimpleSelectOption[] = [
+  { value: "0", label: "All" },
+  { value: "1", label: "1★+" },
+  { value: "2", label: "2★+" },
+  { value: "3", label: "3★+" },
+  { value: "4", label: "4★+" },
+  { value: "5", label: "5★" },
+];
 
 function emptyDraft(turn: number): MemoryEventDraft {
   return {
@@ -79,32 +76,30 @@ export type JournalEventLogCardProps = {
   playthrough: Playthrough;
   actionLoading?: boolean;
   onPlaythroughChange: (updated: Playthrough) => void;
-  /** Optional shared registry from JournalTab to avoid redundant fetches;
-   *  when omitted (standalone tests), this card fetches its own copy. */
-  providerRegistry?: ProviderRegistry | null;
+  /** Shared provider registry from JournalTab (null when unloaded/failed). */
+  providerRegistry: ProviderRegistry | null;
 };
 
 export function JournalEventLogCard({
   playthrough,
   actionLoading,
   onPlaythroughChange,
-  providerRegistry: sharedProviderRegistry,
+  providerRegistry,
 }: JournalEventLogCardProps) {
-  // Independent Event Log accordion state (Current Chapter defaults open).
+  // Independent Event Log accordion state (all groups default collapsed; active filters
+  // auto-expand matching groups while still allowing users to collapse individual groups).
   const [expandedEventGroups, setExpandedEventGroups] = useState<Set<string>>(
-    () => new Set(["current"]),
+    () => new Set(),
   );
+  const [collapsedDuringFilter, setCollapsedDuringFilter] = useState<
+    Set<string>
+  >(() => new Set());
   const [eventSearch, setEventSearch] = useState("");
   const [minImportance, setMinImportance] = useState<number>(0);
-  const [hoverImportance, setHoverImportance] = useState<number | null>(null);
 
-  // Embeddings registry state for vectorized status pill & backfill button
-  const [localProviderRegistry, setLocalProviderRegistry] =
-    useState<ProviderRegistry | null>(null);
-  const providerRegistry =
-    sharedProviderRegistry !== undefined
-      ? sharedProviderRegistry
-      : localProviderRegistry;
+  const trimmedSearch = eventSearch.trim();
+  const hasActiveFilter = trimmedSearch.length > 0 || minImportance > 0;
+
   const [backfilling, setBackfilling] = useState(false);
 
   // Add / Edit / Delete / Pin state
@@ -124,30 +119,22 @@ export function JournalEventLogCard({
     text: string;
   } | null>(null);
 
-  const providersRevision = usePreferencesStore((s) => s.providersRevision);
-
+  // Clear per-filter manual collapses whenever the active filter criteria change.
   useEffect(() => {
-    if (sharedProviderRegistry !== undefined) return;
-    let active = true;
-    listProviderConnections()
-      .then((reg) => {
-        if (active) setLocalProviderRegistry(reg);
-      })
-      .catch(() => {
-        if (active) setLocalProviderRegistry(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [playthrough.id, providersRevision, sharedProviderRegistry]);
+    setCollapsedDuringFilter(new Set());
+  }, [trimmedSearch, minImportance]);
 
-  // Reset inline forms when switching playthroughs.
+  // Reset inline forms, filters, and accordion state when switching playthroughs.
   useEffect(() => {
     setAddingEvent(false);
     setAddDraft(emptyDraft(playthrough.turn));
     setEditingEventId(null);
     setConfirmDeleteId(null);
     setStatus(null);
+    setEventSearch("");
+    setMinImportance(0);
+    setExpandedEventGroups(new Set());
+    setCollapsedDuringFilter(new Set());
   }, [playthrough.id]);
 
   const chapterGroups = useMemo(
@@ -205,7 +192,20 @@ export function JournalEventLogCard({
       onPlaythroughChange(res.state);
       setAddingEvent(false);
       setAddDraft(emptyDraft(res.state.turn));
-      setEventGroupExpanded("current", true);
+      const metas = res.state.storyMetaSummaries ?? [];
+      const latestMeta = metas.length > 0 ? metas[metas.length - 1] : undefined;
+      const compactedChapterIds = new Set(latestMeta?.chapterIds ?? []);
+      const targetGroupKey =
+        res.event.chapterId && compactedChapterIds.has(res.event.chapterId)
+          ? "compacted"
+          : (res.event.chapterId ?? "current");
+      setEventGroupExpanded(targetGroupKey, true);
+      setCollapsedDuringFilter((prev) => {
+        if (!prev.has(targetGroupKey)) return prev;
+        const next = new Set(prev);
+        next.delete(targetGroupKey);
+        return next;
+      });
     } catch (e) {
       setStatus({
         kind: "err",
@@ -337,17 +337,7 @@ export function JournalEventLogCard({
 
   function renderVectorPill() {
     if (coverage.mode === "keyword-only") {
-      return (
-        <Badge
-          variant="outline"
-          size="xs"
-          pill
-          leftIcon="Search"
-          title="Embeddings are disabled in Provider Settings; Event Log uses query-aware keyword scoring."
-        >
-          Keyword only
-        </Badge>
-      );
+      return null;
     }
     if (coverage.total === 0) {
       return (
@@ -475,7 +465,7 @@ export function JournalEventLogCard({
     <Card
       as="section"
       variant="elevated"
-      padding="md"
+      padding="sm"
       layout="column"
       fullWidth
     >
@@ -585,15 +575,8 @@ export function JournalEventLogCard({
       )}
 
       {/* Filter Toolbar */}
-      <Stack
-        direction="row"
-        align="center"
-        justify="between"
-        gap="xs"
-        wrap
-        fullWidth
-      >
-        <Stack flex1>
+      <Stack direction="row" align="center" gap="xs" fullWidth>
+        <Stack flex1 className="min-w-0">
           <SearchBar
             value={eventSearch}
             onChange={setEventSearch}
@@ -601,65 +584,17 @@ export function JournalEventLogCard({
             size="sm"
           />
         </Stack>
-        <Card
-          variant="panel"
-          padding="xs"
-          role="group"
-          aria-label="Filter events by importance"
-        >
-          <Stack direction="row" align="center" gap="2xs">
-            <Button
-              variant={minImportance === 0 ? "secondary" : "ghost"}
-              size="xs"
-              onClick={() => setMinImportance(0)}
-              title="Show all events"
-              aria-pressed={minImportance === 0}
-            >
-              All
-            </Button>
-            <Stack
-              direction="row"
-              align="center"
-              gap="2xs"
-              onMouseLeave={() => setHoverImportance(null)}
-              role="radiogroup"
-              aria-label="Minimum importance rating"
-            >
-              {[1, 2, 3, 4, 5].map((star) => {
-                const effectiveRating = hoverImportance ?? minImportance;
-                const isLit = star <= effectiveRating;
-                const isSelected = minImportance === star;
-
-                return (
-                  <Button
-                    key={star}
-                    type="button"
-                    size="xs"
-                    variant={isSelected ? "secondary" : "ghost"}
-                    iconOnly
-                    onClick={() => {
-                      setMinImportance((prev) => (prev === star ? 0 : star));
-                    }}
-                    onMouseEnter={() => setHoverImportance(star)}
-                    title={`Filter by ${star}★ or higher (click again to reset)`}
-                    aria-label={`${star} star${star === 1 ? "" : "s"} or higher`}
-                  >
-                    <Icon
-                      name="Star"
-                      size={12}
-                      style={{
-                        color: isLit
-                          ? "var(--status-warning, #fbbf24)"
-                          : "var(--text-disabled)",
-                        fill: isLit ? "currentColor" : "none",
-                      }}
-                    />
-                  </Button>
-                );
-              })}
-            </Stack>
-          </Stack>
-        </Card>
+        <div className="w-[74px] shrink-0">
+          <SimpleSelect
+            size="sm"
+            variant="filled"
+            fullWidth
+            value={String(minImportance)}
+            options={IMPORTANCE_FILTER_OPTIONS}
+            onChange={(val) => setMinImportance(Number(val) || 0)}
+            aria-label="Filter events by minimum importance"
+          />
+        </div>
       </Stack>
 
       {events.length === 0 ? (
@@ -674,16 +609,29 @@ export function JournalEventLogCard({
         <Stack direction="column" align="stretch" gap="sm" fullWidth>
           {filteredChapterGroups.map((group) => {
             const groupKey = group.chapterId ?? "current";
-            const isExpanded = expandedEventGroups.has(groupKey);
+            const isExpanded = hasActiveFilter
+              ? !collapsedDuringFilter.has(groupKey)
+              : expandedEventGroups.has(groupKey);
             return (
               <Accordion
                 key={groupKey}
-                variant="panel"
+                variant="ghost"
                 size="sm"
                 icon={group.chapterId ? "BookOpen" : "Bookmark"}
                 title={group.chapterName}
                 open={isExpanded}
-                onOpenChange={(open) => setEventGroupExpanded(groupKey, open)}
+                onOpenChange={(open) => {
+                  if (hasActiveFilter) {
+                    setCollapsedDuringFilter((prev) => {
+                      const next = new Set(prev);
+                      if (open) next.delete(groupKey);
+                      else next.add(groupKey);
+                      return next;
+                    });
+                  } else {
+                    setEventGroupExpanded(groupKey, open);
+                  }
+                }}
                 badge={
                   <Stack direction="row" align="center" gap="2xs">
                     <Badge variant="neutral" size="xs" pill>
@@ -709,8 +657,8 @@ export function JournalEventLogCard({
                     return (
                       <Card
                         key={e.id}
-                        variant="elevated"
-                        padding="sm"
+                        variant="panel"
+                        padding="xs"
                         layout="column"
                         fullWidth
                       >

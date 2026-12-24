@@ -35,7 +35,9 @@ export type CoverMediaItem = {
  * - timeline branches are not walked at all: a branch's media is its own document's, and how
  *   branches and their images should relate is unresolved.
  */
-export function buildCoverMedia(playthrough: Playthrough): CoverMediaItem[] {
+export function buildCoverMedia(
+  playthrough: Pick<Playthrough, "messages" | "chapters" | "galleryImages">,
+): CoverMediaItem[] {
   const chapterNameById = new Map(
     playthrough.chapters.map((chapter) => [chapter.id, chapter.name]),
   );

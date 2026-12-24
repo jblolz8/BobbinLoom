@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Playthrough } from "../../../../../schemas";
 import type { TokenUsage } from "../../../../api";
 import { deriveMeterTotals } from "../../../../utils/meterTotals";
@@ -45,19 +45,56 @@ export type InfoPanelProps = {
 export function InfoPanel(props: InfoPanelProps) {
   const { playthrough, className, style, journalFocusNonce } = props;
   const [activeTab, setActiveTab] = useState<TabId>("player");
+  const [hasOpenedJournal, setHasOpenedJournal] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{
+    playthroughId: string;
+    seq: number;
+  }>({ playthroughId: playthrough.id, seq: 0 });
+  const prevPlaythroughIdRef = useRef(playthrough.id);
+  const lastSeenFocusNonceRef = useRef(journalFocusNonce ?? 0);
+
+  // Scope focus requests to the active playthrough synchronously during render AND reset
+  // state on playthrough switches so neither A->B nor A->B->A round-trips replay a stale pulse.
+  const effectiveFocusRequestSeq =
+    focusRequest.playthroughId === playthrough.id ? focusRequest.seq : 0;
 
   useEffect(() => {
-    if (journalFocusNonce && journalFocusNonce > 0) {
-      setActiveTab("journal");
+    const nextNonce = journalFocusNonce ?? 0;
+    if (prevPlaythroughIdRef.current !== playthrough.id) {
+      prevPlaythroughIdRef.current = playthrough.id;
+      lastSeenFocusNonceRef.current = nextNonce;
+      setFocusRequest({ playthroughId: playthrough.id, seq: 0 });
+      return;
     }
-  }, [journalFocusNonce]);
+    if (nextNonce > 0 && nextNonce !== lastSeenFocusNonceRef.current) {
+      lastSeenFocusNonceRef.current = nextNonce;
+      setActiveTab("journal");
+      setHasOpenedJournal(true);
+      setFocusRequest((prev) => ({
+        playthroughId: playthrough.id,
+        seq: prev.seq + 1,
+      }));
+    }
+  }, [playthrough.id, journalFocusNonce]);
 
   const activeCharsCount = (playthrough.activeCharacters ?? []).length;
   const journalHasWarning = useMemo(() => {
     if (!props.tokenUsage) return false;
-    const totals = deriveMeterTotals(props.tokenUsage);
-    return totals.droppedMessages > 0 || totals.preDropWarning;
+    return deriveMeterTotals(props.tokenUsage).statusTone !== "normal";
   }, [props.tokenUsage]);
+
+  function handleTabChange(nextTab: TabId) {
+    setActiveTab(nextTab);
+    if (nextTab === "journal") {
+      setHasOpenedJournal(true);
+      if (journalHasWarning) {
+        setFocusRequest((prev) => ({
+          playthroughId: playthrough.id,
+          seq: prev.seq + 1,
+        }));
+      }
+    }
+  }
 
   const infoTabs = useMemo<TabItem<TabId>[]>(
     () => [
@@ -103,7 +140,8 @@ export function InfoPanel(props: InfoPanelProps) {
         <Tabs<TabId>
           tabs={infoTabs}
           activeTab={activeTab}
-          onChange={setActiveTab}
+          onChange={handleTabChange}
+          allowReselect
           variant="segmented"
           size="sm"
           fullWidth
@@ -135,7 +173,8 @@ export function InfoPanel(props: InfoPanelProps) {
             key={playthrough.id}
             playthrough={playthrough}
             tokenUsage={props.tokenUsage}
-            journalFocusNonce={journalFocusNonce}
+            focusRequestSeq={effectiveFocusRequestSeq}
+            isPanelActive={hasOpenedJournal}
             actionLoading={props.actionLoading}
             onPlaythroughChange={props.onPlaythroughChange}
             onViewChapter={props.onViewChapter}
