@@ -21,7 +21,7 @@ data/lorebooks/<id>.json    one file per lorebook
 
 A playthrough references lorebooks **by id** rather than copying them. Editing a lorebook
 therefore affects every playthrough using it, immediately, and the same book can back several
-stories. Initial lorebooks are chosen at setup, and you can attach or detach lorebooks mid-story at any time from the **Journal** tab's Live Story Context card (which updates `lorebookIds` and prunes orphaned timing states).
+stories. Initial lorebooks are chosen at setup, and you can attach or detach lorebooks mid-story at any time from **Journal → Setup → Lorebooks** (which updates `lorebookIds` and prunes orphaned timing states).
 
 ## Entry fields
 

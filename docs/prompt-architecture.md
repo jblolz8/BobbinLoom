@@ -104,7 +104,7 @@ If `fixedCost` alone exceeds `usable`, `historyBudget` floors at 0 and `MIN_HIST
 - **`calibrated` (`~cal ×N.N`)** — pre-turn estimate scaled by the playthrough's active `tokenCalibration` (`Math.ceil(estimated * calibration)`) whenever `measured` is absent and `calibration > 1`, so post-reload/edit/swipe/close-chapter readouts stay consistent with server eviction math.
 - **`estimated` (`~est`)** — uncalibrated `chars/4` estimate when neither `measured` nor a matching `calibration > 1` exists.
 
-The **Hybrid A+B Context Meter** (`ContextMeter.tsx`) renders all 9 breakdown segments scaled by `total / estimated` (for **both** `measured` and `calibrated` states so bar tiling always agrees with the footer total), transparent prompt headroom (`remaining = max(0, usableBudget - total)`), and a hatched right-hand **Output & Safety Reserve** band (`reserveOutputTokens + 512`) inside the full `contextWindow` width. Hovering or clicking anywhere on the bar opens a unified interactive `<Tooltip>` breakdown popover. When `droppedHistoryMessages === 0` and runway drops low (`runwayPct >= 85` or `usableBudget >= 4000 && remaining <= 2000`), a proactive amber `preDropWarning` pill warns before eviction begins and routes straight to **Journal → Current Chapter**.
+The **Hybrid A+B Context Meter** (`ContextMeter.tsx`) renders all 9 breakdown segments scaled by `total / estimated` (for **both** `measured` and `calibrated` states so bar tiling always agrees with the footer total), transparent prompt headroom (`remaining = max(0, usableBudget - total)`), and a hatched right-hand **Output & Safety Reserve** band (`reserveOutputTokens + 512`) inside the full `contextWindow` width. Hovering or clicking anywhere on the bar opens a unified interactive `<Tooltip>` breakdown popover. When `droppedHistoryMessages === 0` and runway drops low (`runwayPct >= 85` or `usableBudget >= 4000 && remaining <= 2000`), a proactive amber `preDropWarning` pill warns before eviction begins and routes straight to **Journal → Story → Current Chapter**.
 
 ### The estimator under-reports punctuation-dense prompts
 
@@ -195,9 +195,8 @@ turn (`src/server/provider/imagePrompt.ts`):
 (`modules.turn`) stays turn-only: the image instruction and its mode, the
 positive/negative prefixes, the character limit, the history count and the
 `includeState` / `includeCast` / `includePreviousAnswer` flags live in a separate
-`imageGeneration` block on the preset. Unlike the modules and the character format, the
-block is read from the **global prompt config** at call time (not snapshotted per
-playthrough), so an edit reaches every playthrough's next image. Fields, resolution order
+`imageGeneration` block on the preset. At call time each image route resolves the
+playthrough's effective prompt config (`resolvePlaythroughPromptConfig(settingsDir, playthrough.presetId).promptConfig.imageGeneration`) — reading the playthrough's pinned **Prompt Preset** when `presetId` is set, or the live global **Working Prompt Config** when unpinned (never snapshotted per playthrough). Fields, resolution order
 and the shipped values: [`image-generation.md`](image-generation.md).
 
 ---
@@ -223,9 +222,4 @@ The **Debug** panel in the chat view:
 
 ## Macro expansion is a render-time step
 
-Prompt macros are resolved sequentially in `prompt_order` while the prompt is assembled and never
-mutated in stored data. Turn prompt entries support the SillyTavern macro subset (`{{setvar}}`/`{{getvar}}`,
-`{{// comment}}`, `{{trim}}`, `{{description}}`, `{{persona}}`, `{{char}}`, `{{group}}`, `{{user}}`,
-`{{playthroughTags}}`, `{{random}}`, `{{roll}}`, etc.); character sheets and memory lines resolve
-`{{char}}` and `{{user}}`; shared surfaces with no single character owner resolve `{{user}}` only.
-See [`prompt-modules.md`](prompt-modules.md#template-macros-) and [`character-format.md`](character-format.md#macros).
+Prompt macros are resolved sequentially in `prompt_order` at prompt-build time only and never mutated in stored data. See the canonical macro matrix in [`prompt-modules.md`](prompt-modules.md#template-macros-).

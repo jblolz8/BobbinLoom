@@ -60,7 +60,7 @@ type CharacterTemplate = {
 - `content` is a **text blob** with `[Section]` headers. The canonical sections are defined by the active preset's **character format** (see §1a below) — the shipped Default is `Species, Gender, Body, Appearance, Clothing, Personality, Communication - Public, Communication - Private, Likes, Dislikes` (10 sections); Default (NSFW) adds `Sexual Capabilities`. **Any additional headers are allowed** — models invent `[Voice]`/`[Quirks]` and that richness is a feature. `splitContentSections`/`joinContentSections` are exact inverses.
 - `summary` is a real field because the absent one-liner needs a stable line; fallback for old templates is the first non-stub `[Personality]` bullet (`summaryFromContent`).
 - Templates are **never mutated during play**. Each playthrough keeps a private clone in `characterTemplates[]`; in-play sheet edits touch the clone, and the library copy only changes on explicit **Save to Library** (`saveToLibraryAction`, update = upsert by id in `data/characters/<slug>/<slug>.json`, newVersion = new id + `version = max + 1` saved as `<slug>.v<N>.json` under the same `lineageId`).
-- **Library storage is folder-per-entity** — `data/characters/<slug>/<slug>.json` plus optional avatar, versioned siblings, and a transient `<slug>.bl.json` sidecar for imported-but-unconverted CCv2 cards. See `character-library.md`.
+- **Library storage:** folder-per-entity under `data/characters/<slug>/` — see [Character library](character-library.md#1-storage--folder-per-entity).
 - **Seed sync:** the committed library seed `data/characters/mira/mira.json` and the code-level `DEMO_TEMPLATE` (`src/engine/demoData.ts`, used as the default cast for fresh playthroughs) must be kept identical — update both when changing Mira's sheet.
 
 ## 1a. Character format — the preset-owned sheet contract
@@ -151,17 +151,4 @@ Injection order per character: template sheet (present only) → runtime state �
 
 ## Macros
 
-Macros are expanded **at prompt-build time only** — stored presets, sheets, imported cards and
-library records keep the macros verbatim.
-
-| Macro | Resolves to | Where it resolves |
-|---|---|---|
-| `{{char}}` | The owning character's name inside per-character surfaces, or the active cast names in turn-level prompts | Character sheets, character memory lines, off-screen one-liners, **Turn Prompt Entries**, and **Author's Note** |
-| `{{user}}` | The playthrough's player name | Everything above, plus lorebook entries, the player's own fields, and the image cast block |
-| `{{playthroughTags}}` | The playthrough's assigned tags sorted by category (e.g. `theme: dark romance, setting: modern day, and trope: femdom`), or `"determined by the scenario and story so far"` when untagged | Turn Prompt Entries |
-
-`{{char}}` stays **literal** on surfaces where no single character or turn cast applies — such as lorebook entries, the player's own block, image frames, or character-flesh-out prompts. For the full sequential macro bus supported in Turn Prompt Entries and Author's Note (`{{group}}`, `{{description}}`, `{{persona}}`, `{{scenario}}`, `{{setvar}}`/`{{getvar}}`, `{{random}}`, `{{roll}}`), see [Prompt modules](prompt-modules.md#template-macros-).
-
-Expansion is case-insensitive and tolerates spaces inside the braces (`{{ user }}`). The sheet
-format's own rules tell the model to keep both macros exactly as written rather than resolving
-them into a literal name, so a sheet stays portable between players.
+Character sheets, memory lines, and off-screen one-liners expand `{{char}}` (to the owning character's name) and `{{user}}` (to the player's name) at prompt-build time only — stored sheets keep macros verbatim so sheets stay portable between players. _(Legacy read-compat: persisted Author's Note fields on older saves also expand macros at render time.)_ For the full macro matrix across all prompt surfaces, see [Prompt modules](prompt-modules.md#template-macros-).

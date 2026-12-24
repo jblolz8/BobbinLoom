@@ -8,7 +8,7 @@ order: 100
 
 Prompt behaviour is configured through **Prompt Presets**: named collections of **Prompt Entries** and **Engine Markers** that can be
 toggled, reordered and edited. Playthroughs that follow global settings read the **Working Prompt Config** — a live working copy of a preset's Prompt Entries, character format, image block, and preset regex scripts that
-lives in your settings — while any individual playthrough can also pin a saved named **Prompt Preset** in **Journal → Story Model & Preset**. Editing the Working Prompt Config in Settings
+lives in your settings — while any individual playthrough can also pin a saved named **Prompt Preset** in **Journal → Setup → Story Model & Preset**. Editing the Working Prompt Config in Settings
 applies immediately to all unpinned stories, saved or not; a Prompt Preset is a named save/load point and per-story pin target.
 
 One thing is not configurable: scenario generation, character-sheet generation and chapter
@@ -88,13 +88,14 @@ asked to write. Their image blocks differ too; see [Image generation](image-gene
 ## Template macros (`{{...}}`)
 
 Macros are evaluated sequentially in `prompt_order` at prompt-build time only — stored presets,
-sheets, and lorebooks keep placeholders verbatim:
+sheets, imported cards, and lorebooks keep placeholders verbatim. Expansion is case-insensitive
+and tolerates inner spaces (`{{ user }}`).
 
 | Macro | Purpose / Resolves to | Supported in |
 |---|---|---|
 | `{{playthroughTags}}` | The playthrough's assigned tags sorted by category, or `"determined by the scenario and story so far"` when no tags are assigned | Turn prompt entries |
-| `{{user}}` | The player character's name | Turn prompt entries, character sheets & memory lines, player fields, lorebooks, image cast |
-| `{{char}}` / `{{group}}` | Active cast names (or owning character's name inside per-character sheets/memories) | Turn prompt entries, character sheets, memory lines |
+| `{{user}}` | The player character's name | Turn prompt entries, legacy read-compat Author's Note, character sheets & memory lines, off-screen one-liners, player fields, lorebooks, image cast |
+| `{{char}}` / `{{group}}` | Owning character's name inside per-character sheets/memories/one-liners, or active cast names in turn-level entries (`{{char}}` stays literal on shared surfaces with no single character owner such as lorebooks, player fields, image frames, and flesh-out prompts) | Turn prompt entries, legacy read-compat Author's Note, character sheets, memory lines, off-screen one-liners |
 | `{{description}}` / `{{charDescription}}` | Active cast sheets compiled in ST Group Chat `APPEND` order (auto-deduplicated from `World & Runtime State`) | Turn prompt entries |
 | `{{persona}}` | Player persona profile (auto-deduplicated from `World & Runtime State`) | Turn prompt entries |
 | `{{scenario}}` / `{{personality}}` / `{{mesExamples}}` / `{{lastMessage}}` / `{{lastCharMessage}}` | Current scenario, active cast traits/dialogue examples, and recent message text | Turn prompt entries |

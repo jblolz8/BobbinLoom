@@ -2,12 +2,13 @@
 
 Phased roadmap aligned with [ADR-0001](adr/0001-sillytavern-preset-and-regex-architecture.md) and [GLOSSARY.md](GLOSSARY.md).
 
-> **Active Sequencing:** **Phases 0–5.6**, **Phase 6 (6A–6D Foundation Modernization)**, **Phase 7 (Streaming Turn Responses)**, **Phase 8 (8A Lorebook Engine Parity & Diagnostics + 8B Mid-Story Controls, PlayView Sync Seams & Story Search/Export)**, **Phase 9 (9A Head-Turn Swipes & Streaming Retry + 9B Authoring Primitives: Impersonate, Manual Insert & One-Shot OOC)**, and **Phase 10 (10A Pragmatic CCv2/CCv3 Card Interop + 10B Per-Playthrough Text Provider & Prompt Preset Overrides)** are complete. Remaining backlog item: **ComfyUI API-Workflow Backend & Reference Img2Img**.
+> **Active Sequencing:** **Phases 0–5.6**, **Phase 6 (6A–6D Foundation Modernization)**, **Phase 7 (Streaming Turn Responses)**, **Phase 8 (8A Lorebook Engine Parity & Diagnostics + 8B Mid-Story Controls, PlayView Sync Seams & Story Search/Export)**, **Phase 9 (9A Head-Turn Swipes & Streaming Retry + 9B Authoring Primitives: Impersonate, Manual Insert & One-Shot OOC)**, and **Phase 10 (10A Pragmatic CCv2/CCv3 Card Interop + 10B Per-Playthrough Text Provider & Prompt Preset Overrides)** are complete. Next planned milestone: **Scenario Cards** ([planned spec](planned/scenario-cards.md), [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md)). Previous backlog item (**ComfyUI API-Workflow Backend & Reference Img2Img**) is **Paused**.
 
 ---
 
-## Backlog
-- [ ] **ComfyUI API-Workflow Backend & Reference Img2Img:** Add a `comfyui` dialect to `ImageApiStyleSchema` executing user-supplied API-format workflow JSON templates (`{{prompt}}`, `{{negative}}`, `{{seed}}`, `{{width}}`, `{{height}}`, optional `{{reference_image}}`) plus portrait-to-scene reference `img2img` conditioning.
+## Planned & Backlog
+- [ ] **Scenario Cards (Next Up):** Dedicated Scenario Library (`Playthroughs`, `Scenarios`, `Characters`, `Lorebooks`, `Personas`), live-linked `scenarioId` + per-playthrough Local Story Hook (`scenarioDescription`), 4-step Setup (`Persona → Scenario → Cast → Setting`), solo Scenario cover at Priority #3, direct-editable folded CCv2/CCv3 import & greeting swipes, standalone `ADR-0003`-compliant AI Tagging & Brainstorm, plus Full Parity for Character Brainstorm `includeOriginalCard`. See [docs/planned/scenario-cards.md](planned/scenario-cards.md) and [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md).
+- [ ] **[Paused] ComfyUI API-Workflow Backend & Reference Img2Img:** Add a `comfyui` dialect to `ImageApiStyleSchema` executing user-supplied API-format workflow JSON templates (`{{prompt}}`, `{{negative}}`, `{{seed}}`, `{{width}}`, `{{height}}`, optional `{{reference_image}}`) plus portrait-to-scene reference `img2img` conditioning.
 
 > **Deferred / Dropped:** Raw user-editable prompt templates for auxiliary JSON-contract tasks were dropped because per-workflow provider overrides, `characterFormat`, `imageGeneration`, and per-invocation guidance already cover practical customization without risking JSON schema breakage.
 

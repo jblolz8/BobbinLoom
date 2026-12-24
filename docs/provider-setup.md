@@ -34,10 +34,8 @@ LM Studio/Ollama server) and switch which one is **active** at any time.
   run; gitignored — never commit it). The file is at **`schemaVersion: 2`**: two
   independent active slots (`activeTextProviderId`, `activeImageProviderId`), a
   `kind` (`text` / `image`) on every connection, and a `taskProviders` map
-  (`taskProviders.generation` for **New Playthrough** scenario generation,
-  `taskProviders.chapter` for **Close Chapter** summaries and openings, plus optional
-  overrides for `reformat`, `brainstorm`, and `metaSummary`). Legacy top-level
-  `generationTextProviderId` and `chapterTextProviderId` fields are migrated
+  (`generation`, `chapter`, `character`, `tag`, `brainstorm`, and `characterConvert`).
+  Legacy top-level `generationTextProviderId` and `chapterTextProviderId` fields are migrated
   automatically into `taskProviders` on read. Task slots fall back to the active text
   connection (or the playthrough's pinned Story Model for chapter closes) when unset,
   and an explicit request body override wins over both. A v0/v1 file is migrated on read — the
@@ -46,7 +44,7 @@ LM Studio/Ollama server) and switch which one is **active** at any time.
   stamped `kind: "text"`. An unreadable file is quarantined to `.bak`; a schema-invalid
   one is salvaged (valid connections kept, invalid dropped) with a warning banner in
   Settings.
-- **App settings:** `DEFAULT_APP_SETTINGS` (`src/server/appSettingsStore.ts`) is the
+- **App settings:** `DEFAULT_APP_SETTINGS` (`src/schemas/settingsDefaults.ts`) is the
   fresh-install source of truth; the committed `data/settings.json` is only a matching
   template, and user changes (`activePresetId`, `promptConfig`, theme, avatar shape, `tagTaxonomy`)
   are written to the gitignored `data/user-settings.json` and merged over the defaults
@@ -148,53 +146,18 @@ need to re-enter them (the connections themselves are unaffected).
 
 Image generation (see [`image-generation.md`](image-generation.md)) uses its own
 **image connections**, configured under **Settings → Provider → Image Providers**. They
-are ordinary registry entries with `kind: "image"` — a name, base URL, API key and model
-id, plus the image-only fields below. The same **+ Add connection** / **Edit** /
-**Duplicate** / **Delete** / **Activate** actions apply as for text connections, and an
-image connection is never used for a text turn (the kind filter is mandatory on every
-accessor).
+are ordinary registry entries with `kind: "image"` — a name, base URL, API key, model
+id, dialect (`openai` / `venice` / `a1111`), and dialect-specific sizing/sampling options
+(full wire-field reference in [`image-generation.md`](image-generation.md#the-three-connection-dialects)).
+The same **+ Add connection** / **Edit** / **Duplicate** / **Delete** / **Activate** actions
+apply as for text connections, and an image connection is never used for a text turn.
 
-| Field | What it does |
-|---|---|
-| **API Style** | The endpoint dialect. **OpenAI-compatible** (the default) posts to `<baseUrl>/images/generations`; **Venice** posts to `<baseUrl>/image/generate`; **Automatic1111 / Forge (local)** posts to `<baseUrl>/sdapi/v1/txt2img`, the WebUI's own API — which must be started with `--api`. Venice sends negative prompts, seeds, variants and style presets; OpenAI-compatible sends none of them; Automatic1111 sends negative prompts, seeds, variants, steps/CFG/sampler/scheduler and a per-request checkpoint. |
-| **Image Size** | `auto`, `1024x1024`, `1536x1024`, `1024x1536`, `1024x1792`, `1792x1024`, or a value you type. `auto` lets the provider choose. |
-| **Aspect Ratio** | Used **instead of** Image Size for models that reject `width`/`height` (the Venice qwen-image family). Leave empty to send the size. |
-| **Style Preset** | Venice only. Sent as `style_preset`. A select of the provider's own values (see **Style list** below) plus **None** (= send nothing) and a **Custom…** escape hatch. Values are **case-sensitive and title-cased** upstream — `anime` is rejected with a 400 — and a saved value the provider does not list is flagged in the editor. |
-| **Variants** | 1–4. Every rendered variant is kept on the message. |
-| **Hide Watermark** | Venice only. Requests results without the Venice watermark. |
-| **Safe Mode** | Ask the provider to blur adult content. Off by default; leave it off for this project. |
-| **Steps** | Automatic1111 only. 1–150, sent as `steps`. **Empty sends nothing**, so the WebUI's own default applies. |
-| **CFG scale** | Automatic1111 only. 0–30, sent as `cfg_scale`. Empty sends nothing. |
-| **Sampler** | Automatic1111 only. Sent as `sampler_name`. Free text, with the names the WebUI itself listed offered as suggestions — a fork's own names may be typed. |
-| **Scheduler** | Automatic1111 only. Sent as `scheduler`. Free text, same rule as Sampler. |
-| **Timeout (seconds)** | Automatic1111 only. How long one image may take, stored in milliseconds. Empty uses the dialect default — **10 minutes** — because a local render easily outlasts the global 180 s. |
-| **Prompt writer** | Which **text** connection writes the image prompt. Defaults to the current active text provider (stored as `null`); a dangling id also falls back to the active text provider. A prompt writer is required — with no text connection at all, image generation answers 400. |
+Editor controls are **strictly dialect-gated** so no-op fields stay hidden:
+- **OpenAI-compatible** shows **Image Size**, **Prompt Writer**, and **Safe Mode** (inside **Additional Options**).
+- **Venice** adds **Style Preset** (fetched keyless from `GET <baseUrl>/image/styles`, plus **None** and **Custom…**), **Aspect Ratio**, **Variants**, **Seed**, and **Hide Watermark**.
+- **Automatic1111 / Forge** exposes **Steps**, **CFG scale**, **Variants**, **Seed**, **Sampler**, **Scheduler**, **Timeout**, and **Character Regions (Forge Couple)** with a live detection badge (`Forge Couple: Not detected` or `Active · Horizontal/Vertical`).
 
-Image controls are **strictly dialect-gated** so the editor never shows no-op fields:
-- **OpenAI-compatible** hides **Aspect Ratio**, **Variants**, **Seed**, **Style Preset**, **Hide Watermark**, and A1111 sampling/region controls (showing **Image Size**, **Prompt Writer**, and **Safe Mode** inside **Additional Options**).
-- **Venice** shows **Style Preset** and **Aspect Ratio** alongside **Image Size** and **Prompt Writer**, with **Variants**, **Seed**, **Hide Watermark**, and **Safe Mode** inside a collapsible **Additional Options** section.
-- **Automatic1111 / Forge** hides **Aspect Ratio**, **Style Preset**, **Hide Watermark**, and **Safe Mode**, shows **Steps** and **CFG scale** in **Canvas & Prompting**, folds **Variants**, **Seed**, **Sampler**, **Scheduler**, and **Timeout** into **Additional Options**, and places **Character Regions (Forge Couple)** inside its own collapsed section with a neutral detection badge (`Forge Couple: Not detected` or `Active · Horizontal/Vertical`).
-
-**Prompt Writer** is owned and edited in one place — inside each image connection's editor under **Image Providers**. The **Provider Overrides** tab shows a read-only summary of each image connection's effective prompt writer with a one-click **Edit** button that jumps straight to that image connection.
-
-**Model listing & Test connection.** Both **Fetch models** and **Test connection** use
-one unified models probe (`GET <baseUrl>/models?type=image` on OpenAI/Venice image
-connections, `GET <baseUrl>/sdapi/v1/sd-models` on Automatic1111/Forge) so reachability,
-authentication, and the image checkpoint list are verified in a single round-trip.
-
-**Style list.** On a Venice connection the **Style Preset** field is a select populated
-from `GET <baseUrl>/image/styles`. That endpoint is **keyless** — BobbinLoom's
-`POST /api/settings/providers/image-styles` sends the Authorization header only when a key
-is available — so the list loads when the connection is opened, before anything is saved
-(the store's key is used when there is one). **Fetch styles** re-runs it manually.
-
-The values are the provider's own, in the provider's order, and they are **case-sensitive
-and title-cased** (`Anime`, not `anime`). **None** sends no `style_preset` at all (an empty
-value is omitted from the request body, never sent as `""`), and **Custom…** opens a free-text
-field for an endpoint that does not implement the listing. A connection
-whose stored value is not in the fetched list is warned about in the editor, because that
-value is a 400 waiting to happen — and by then the text call that wrote the prompt has
-already run.
+**Prompt Writer** (which **text** connection writes the image prompt; `null` = active text connection) is edited inside each image connection's editor; **Provider Overrides** shows a read-only summary with a one-click **Edit** jump. **Fetch models** and **Test connection** share one unified probe (`GET <baseUrl>/models?type=image` on OpenAI/Venice, `GET <baseUrl>/sdapi/v1/sd-models` on Automatic1111/Forge).
 
 ### Local AUTOMATIC1111 / Forge
 
@@ -373,7 +336,6 @@ opening `generateTurn` run on the Text Provider field's choice (see
 | `generateScenarioSeed` | Scenario generation (setup "Generate Scenario") |
 | `summarizeChapter` | Chapter summarization |
 | `compactStorySoFar` | Story-so-far compaction (rolling meta-summary) |
-| `embedTexts` | Memory event embeddings & Journal Backfill (opt-in via the **Memory Embeddings** override in Settings → Providers; defaults to **Disabled — Keyword Only**) |
 | `generateCharacterSheet` | NPC promotion / sheet drafting |
 | `convertCharacterSheet` | CCv2 card → BobbinLoom sheet conversion (`POST /api/characters/:id/convert`) |
 | `refineCharacterSheet` | Targeted sheet edits from user feedback |
@@ -388,29 +350,14 @@ Per-workflow connection overrides live in **Settings → Providers → Provider 
 The two library features (tag suggestion and brainstorming) are documented in
 `character-library.md`.
 
-Image generation is deliberately **not** part of this interface: it is a separate
+Image generation is deliberately **not** part of `TurnProvider`: it uses a separate
 `ImageProvider` (`src/server/imageProvider/types.ts`) chosen per image connection, so
-adding it never forces a stub into every turn mock. See
-[`image-generation.md`](image-generation.md).
+adding it never forces a stub into every turn mock (see [`image-generation.md`](image-generation.md)).
+Memory embeddings likewise live on a dedicated `EmbeddingProvider` interface (`embedTexts` in
+`src/server/provider.ts`, opt-in via the **Memory Embeddings** override in Settings → Providers,
+defaulting to **Disabled — Keyword Only**) — matching [ADR-0003](adr/0003-server-owned-settings-task-providers-and-frozen-turn-provider.md).
 
-### Scenario opening modes
-
-"Generate New Scenario" offers two opening modes (Setup form):
-
-- **Quick start** — one model call: the scenario seed is created and the seed's
-  `openingText` becomes the single first message. Faster/cheaper, less fleshed out.
-- **Fleshed-out opening** (default) — two calls: the scenario is generated, then a
-  setting-aware opening turn (`buildOpeningPrompt(setting, seed)` + `executeTurn`)
-  writes a richer first scene. Both modes produce exactly **one** first message.
-
-Whichever connection the setup modal's **Text Provider** field names makes **both** calls —
-the seed and, in fleshed-out mode, the opening turn — so a story's world and its first scene
-can never come from different models. Turns after the opening follow the playthrough's
-pinned **Story Model** (`textProviderId`) when set, or the global active connection.
-
-When a cast is selected, the seed generation receives the chosen characters
-(`preferences.cast`) so it doesn't invent a conflicting lead, and the selected
-library card is reused as the lead rather than cloned.
+For New Playthrough scenario opening modes (*Quick start* vs. *Fleshed-out opening*) and cast reuse during seed generation, see [`playthroughs.md`](playthroughs.md#starting-a-new-playthrough).
 
 ---
 
@@ -421,4 +368,4 @@ library card is reused as the lead rather than cloned.
 - no provider-specific tool calling
 - no image inputs (vision input; image *generation* is an output feature — see
   [`image-generation.md`](image-generation.md))
-- one global active connection per kind — one text, one image — with per-workflow `taskProviders.*` overrides and optional per-playthrough Story Model (`textProviderId`) & Prompt Preset (`presetId`) pins in **Journal → Story Model & Preset**
+- one global active connection per kind — one text, one image — with per-workflow `taskProviders.*` overrides and optional per-playthrough Story Model (`textProviderId`) & Prompt Preset (`presetId`) pins in **Journal → Setup → Story Model & Preset**

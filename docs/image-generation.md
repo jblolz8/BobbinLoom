@@ -38,7 +38,7 @@ Image connections are plain entries in the provider registry (`data/providers.js
 | `size` | `"auto"` \| `"1024x1024"` \| `"1536x1024"` \| … | `openai` sends it verbatim as `size` (`"auto"` included); `venice` parses it into `width`/`height` and **drops it entirely** when it is `"auto"` or unparseable — the provider then picks. `a1111` parses it into `width`/`height` and sends **neither** for `"auto"` or an unparseable value, so the WebUI's own canvas size applies. |
 | `aspectRatio` | string, e.g. `"3:2"` | Venice only. Used **instead of** `size` for models that reject `width`/`height` (the qwen-image family). |
 | `promptProviderId` | text connection id, or `null` | Which text connection writes the prompt. Absent/null = the current active text connection. A dangling id falls back to the active text connection rather than erroring. |
-| `stylePreset` | a value the provider itself lists, e.g. `"Anime"` | Venice only. Sent as `style_preset`. **Case-sensitive and title-cased upstream**: `anime` is a 400 (`Invalid style requested`). The list comes from the keyless `GET {baseUrl}/image/styles`, and the connection editor fills a select from it (with **None** and a **Custom…** escape hatch). An **empty value is omitted** from the body rather than sent. |
+| `stylePreset` | a value the provider itself lists, e.g. `"Anime"` | Venice only. Sent as `style_preset` when non-empty (case-sensitive title-case; see [*Style presets*](#style-presets-are-a-closed-case-sensitive-list)). |
 | `hideWatermark` | boolean | Venice only. Sent as `hide_watermark: true` (only when on). |
 | `variants` | integer 1–4 | How many images one request renders. Every returned variant is kept. On `a1111` it means **batch size** (`batch_size`), so one call renders the whole batch. |
 | `seed` | integer, absent = random | **Venice:** sent as `seed` with **every** generation this connection makes, so re-rolls of the same prompt are comparable. **Absent (or `0`, which Venice documents as "pick one at random") means the provider picks** — and then the stored image carries no seed at all. **a1111:** sent as `seed`, where **`-1` means random and `0` is a legitimate deterministic seed** — the opposite of Venice. A blank field is sent as `-1`, so typing `0` genuinely pins the first image. The OpenAI-compatible dialect has no seed field, so a seed set here is simply ignored by it. Editable in the connection editor next to Variants; an emptied field **clears** the stored value rather than storing `0`. |
@@ -46,7 +46,7 @@ Image connections are plain entries in the provider registry (`data/providers.js
 | `cfgScale` | number 0–30, absent = not sent | a1111 only. Sent as `cfg_scale`. |
 | `sampler` | string, absent = not sent | a1111 only. Sent as `sampler_name`. Free text; the editor suggests the names the WebUI itself listed (`GET /sdapi/v1/samplers`), because a fork may ship names BobbinLoom was never told. |
 | `scheduler` | string, absent = not sent | a1111 only. Sent as `scheduler`. Free text, suggestions from `GET /sdapi/v1/schedulers`. |
-| `timeoutMs` | integer ms, absent = dialect default | a1111 only. One image's budget. Precedence: connection `timeoutMs` > `BOBBINLOOM_IMAGE_TIMEOUT_MS` > dialect default (**600000 ms** for a1111, 180000 otherwise). The editor takes seconds and stores milliseconds. |
+| `timeoutMs` | integer ms, absent = dialect default | a1111 only. Per-connection render timeout (editor takes seconds, stores ms; see [*Timeouts and retries*](#timeouts-and-retries)). |
 | `regionsEnabled` | boolean, absent = **on** | a1111 only. Whether a prompt with two or more characters in frame (three or more groups) may be split into per-character regions. Absence is "on" because the split is invisible when it cannot happen: it also needs the extension installed and two or more prompt groups. `false` pins this connection to today's single-prompt render. See [*Multi-character regions*](#multi-character-regions-forge-couple). |
 | `regionDirection` | `"Horizontal"` (default) \| `"Vertical"` | a1111 only. How the character boxes divide the canvas: Horizontal gives each one a column (left → right, in group order), Vertical a band (top → bottom). It travels as the mapping's geometry, not as the extension's own `direction`. |
 
@@ -86,7 +86,7 @@ Image connections are plain entries in the provider registry (`data/providers.js
 {
   "model": "flux-dev",
   "prompt": "anime style rain-slick cobblestones, a lone figure under a flickering neon sign, wide shot, night",
-  "negative_prompt": "lowres, worst quality, low quality, normal quality, blurry, out of focus, jpeg artifacts, bad anatomy, deformed, bad proportions, poorly drawn face, long neck, malformed limbs, missing limbs, extra limbs, extra arms, extra legs, bad hands, extra fingers, extra digits, fewer digits, missing fingers, fused fingers, mutated hands, duplicate, text, dialogue, speech bubble, thought bubble, caption, subtitles, comic, comic panel, panel layout, multiple views, 4koma, storyboard, split screen, collage, border, watermark, signature, username, artist name, logo, web address, patreon username, twitter username, stamp, photorealistic, realistic, 3d, cgi",
+  "negative_prompt": "lowres, worst quality, low quality, …",
   "format": "png",
   "return_binary": false,
   "variants": 1,
@@ -107,7 +107,7 @@ Image connections are plain entries in the provider registry (`data/providers.js
 | `variants` | `req.variants ?? connection.variants ?? 1` | |
 | `seed` | request `seed` → connection `seed` → none | **`0` means random** (documented). A connection `seed` therefore makes every generation reproducible; with neither, the body still carries `0` and the adapter reports **no seed**, so the stored ref never claims `0` as a seed. |
 | `safe_mode` | connection `safeMode` | Absent = `false`. |
-| `style_preset` | connection | Only sent when set — an empty value is omitted, never sent as `""`. A value the provider does not list is rejected with a 400 that lands **after** the prompt call has already been paid for, which is why the connection editor offers the provider's own list instead of free text. |
+| `style_preset` | connection | Only sent when non-empty (case-sensitive title-case; see [*Style presets*](#style-presets-are-a-closed-case-sensitive-list)). |
 | `hide_watermark` | connection | Only sent as `true` when on. |
 | `aspect_ratio` | connection | Optional. **Mutually exclusive with `width`/`height` upstream** — sending both is what a 400 from the qwen-image family looks like, so the adapter sends one or the other. |
 | `width` / `height` | parsed from `size` | Only when no `aspectRatio` is set and `size` parses as `NNNxNNN`. |
@@ -189,7 +189,7 @@ Miss any one of them and the request body is **byte-identical to a render from b
 
 **Horizontal by default, Vertical on request.** `regionDirection` (absent = `Horizontal`) decides how the character boxes divide the canvas: **Horizontal** gives each one a column, left → right, in group order; **Vertical** gives each one a band, top → bottom. A scene whose composition fights the left/right split — two people stacked instead of side by side, a wide room with someone behind the other — is what the switch is for. The adapter rebuilds the prompt from the trimmed groups joined by that same ` | `, so the string it splits on is literally the string it hands the extension as `separator` — a prompt normalized one way and advertised another way would silently be a single region.
 
-**Advanced mode — and Basic mode is not an option.** Basic mode looked like the simpler choice, and it is what this feature first shipped; it is unusable here. Its handler (`scripts/forge_couple.py`) rejects any prompt with fewer than **three** lines (`len(couples) < 3 - int(background == "None")`) and derives its geometry from the WebUI's own persisted UI state, so a two-group prompt — a shared scene plus one character, i.e. any POV scene where the viewer is never named — died on a live WebUI with `[Forge Couple] ERROR - Not Enough Lines in Prompt... [2 / 3]`. Advanced mode instead validates `len(couples) == len(mapping)` and takes its boxes **from us**, which is the only stateless, deterministic version of this. The remaining honest limitation is that those boxes are an even split: a composition the split does not match (two people lying down, one behind the other) is still the direction switch's problem, and a hand-placed box editor — or Mask mode, which wants a painted mask this app cannot produce — would be the next upgrade.
+**Advanced mode is required (Basic mode is incompatible).** Forge Couple's Basic handler (`scripts/forge_couple.py`) rejects prompts with fewer than three lines (`len(couples) < 3 - int(background == "None")`) and derives geometry from persisted WebUI state, breaking two-group POV prompts (`[Forge Couple] ERROR - Not Enough Lines in Prompt... [2 / 3]`). Advanced mode validates `len(couples) == len(mapping)` and accepts explicit stateless boxes from BobbinLoom. Those boxes are an even split: compositions that fight an even left/right or top/bottom split remain what `regionDirection` addresses (hand-placed boxes or Mask mode are not generated).
 
 **What the extension says about itself.** Its own README warns that effectiveness depends on how well the checkpoint follows prompts, and that a checkpoint which cannot compose two people to begin with will not be rescued by regions. That matches this app's own advice: the models these presets target (`WAI`/`Illustrious`-class danbooru-tag checkpoints, or CLIP SDXL finetunes) are the ones worth trying.
 
@@ -234,7 +234,7 @@ Defaults are **180000 ms** and **1** retry — except on `a1111`, where the time
 | `DELETE /api/playthroughs/:id/messages/:messageId/images/:file` | Drop one image ref, then sweep. Idempotent. |
 | `PATCH /api/playthroughs/:id/messages/:messageId/images/:file` | Replace one image's stored request body — the editor's **Save**. Generates nothing: the image, its bytes and the message are untouched, and the body becomes what the next re-send posts. |
 | `POST /api/settings/images/sweep` | Manual orphan sweep. |
-| `GET /api/prompt-config` · `PATCH /api/prompt-config` · `PUT /api/prompt-config/active` | The one **global prompt config** every playthrough generates from. Not image routes: they live in `src/server/routes/promptConfig.ts` — see [*Resolution order*](#resolution-order). |
+| `GET /api/prompt-config` · `PATCH /api/prompt-config` · `PUT /api/prompt-config/active` | The global **Working Prompt Config** (used by unpinned playthroughs). Not image routes: they live in `src/server/routes/promptConfig.ts` — see [*Resolution order*](#resolution-order). |
 
 The generate body is `z.object({ imageProviderId?, promptOverride?, negativeOverride?, seed?, promptDurationMs?, writerPrompt?, writerNegative?, rawRequest?, replaceFile? })` — all optional. The last three are the review path's echo: the dry run measured the text call and holds the writer's answer, and this request makes no text call of its own, so the client hands them back for the ref to store (see [*The previous-answer reference*](#the-previous-answer-reference)). A request `seed` wins over the connection's `seed`; with neither, the provider picks at random and the ref stores nothing. `rawRequest` and `replaceFile` are the re-send path — see [*Editing and re-sending a stored request body*](#editing-and-re-sending-a-stored-request-body). The response is:
 
@@ -569,15 +569,16 @@ The image-prompt config is **not a prompt module** — the module set stays turn
 ### Resolution order
 
 ```
-global promptConfig.imageGeneration   (the live global config — wins)
-  → DEFAULT_IMAGE_GENERATION_SETTINGS  (src/engine/imageDefaults.ts)
+playthrough's pinned Prompt Preset imageGeneration (when playthrough.presetId is set)
+  → global Working Prompt Config imageGeneration   (when unpinned)
+  → DEFAULT_IMAGE_GENERATION_SETTINGS              (src/engine/imageDefaults.ts)
 ```
 
-The block is parsed through `ImageGenerationSettingsSchema`, so a partial block always resolves to a complete one. `resolveImageSettings` in `src/server/routes/images.ts` is the only read site.
+All four image routes in `src/server/routes/images.ts` resolve the effective prompt config via `resolvePlaythroughPromptConfig(settingsDir, playthrough.presetId).promptConfig.imageGeneration` and parse it through `resolveImageSettings` (`src/server/imagePipeline.ts`), which validates via `ImageGenerationSettingsSchema` so a partial block always resolves to a complete one.
 
-### The global config
+### Working Prompt Config vs. pinned Prompt Presets
 
-There is **one** prompt configuration — `promptConfig` (+ `activePresetId`) in `data/user-settings.json` — and every playthrough generates from it. Editing the block in Settings → Prompts → Image Generation applies to the next generation **everywhere, immediately**: there is no per-playthrough snapshot and nothing to refresh.
+Unpinned playthroughs read the global **Working Prompt Config** (`promptConfig` + `activePresetId` in `data/user-settings.json`), so edits in **Settings → Prompts → Image Generation** apply immediately to every unpinned playthrough. Playthroughs pinned to a named **Prompt Preset** (`playthrough.presetId`) read that saved preset's `imageGeneration` block directly instead (matching [ADR-0003](adr/0003-server-owned-settings-task-providers-and-frozen-turn-provider.md)).
 
 - `PUT /api/prompt-config/active` copies a preset's config over the global one and points `activePresetId` at it (404s an unknown preset). The preset editor calls it for both **switching** and **Load/Reload** — the two are the same operation, and both discard unsaved edits.
 - `PATCH /api/prompt-config` merges one or more sections, leaving the others untouched (400s an invalid block with the reason, and writes nothing).
@@ -611,10 +612,10 @@ The first sentence is the load-bearing part: it is what carries gender and prono
 | | Default | Default (NSFW) |
 |---|---|---|
 | `positivePrefix` | `anime style` | `anime style` |
-| `negativePrefix` | `lowres, worst quality, low quality, normal quality, blurry, out of focus, jpeg artifacts, bad anatomy, deformed, bad proportions, poorly drawn face, long neck, malformed limbs, missing limbs, extra limbs, extra arms, extra legs, bad hands, extra fingers, extra digits, fewer digits, missing fingers, fused fingers, mutated hands, duplicate, text, dialogue, speech bubble, thought bubble, caption, subtitles, comic, comic panel, panel layout, multiple views, 4koma, storyboard, split screen, collage, border, watermark, signature, username, artist name, logo, web address, patreon username, twitter username, stamp, photorealistic, realistic, 3d, cgi` | …the same list, plus `, censored, mosaic censoring, bar censor` |
+| `negativePrefix` | 53-tag booru suppression list (quality/artifacts, anatomy/hands, text/comic panels, watermarks, photoreal drift — broken down below) | …the same 53 tags, plus `, censored, mosaic censoring, bar censor` |
 | `promptCharacterLimit` | `1200` | `1200` |
 | `includeState` / `includeCast` | `true` / `true` | `true` / `true` |
-| `instruction` | the shipped instruction | the shipped instruction, with the **rating bullet replaced** by the NSFW one and an **`EXPLICIT SCENES`** block inserted immediately before the final Return-JSON-only line |
+| `instruction` | the shipped instruction | the shipped instruction, with the **rating bullets replaced** by the NSFW wording and an **`EXPLICIT SCENES`** block inserted immediately before `BEFORE OUTPUTTING` |
 
 **The negative prefix is a 53-tag suppression list, shipped whole.** It is ordered the way a booru negative should be: quality and artifact tags first (`lowres, worst quality, low quality, normal quality, blurry, out of focus, jpeg artifacts`), then anatomy (`bad anatomy, deformed, bad proportions, poorly drawn face, long neck, malformed limbs, missing limbs, extra limbs, extra arms, extra legs, bad hands, extra fingers, extra digits, fewer digits, missing fingers, fused fingers, mutated hands, duplicate`), then text and comic-page artifacts (`text, dialogue, speech bubble, thought bubble, caption, subtitles, comic, comic panel, panel layout, multiple views, 4koma, storyboard, split screen, collage, border`), then provenance marks (`watermark, signature, username, artist name, logo, web address, patreon username, twitter username, stamp`), and last the photoreal-drift pair that the anime prefixes need (`photorealistic, realistic, 3d, cgi`).
 
@@ -649,7 +650,7 @@ Its sections, in order, each a rule rather than prose:
 `Default (NSFW)` is that same document with exactly two mechanical changes, asserted as a **string equality** against the core constant so the two cannot drift apart:
 
 - the **two** rating bullets are replaced (`... — nsfw or explicit when the scene is sexual, safe or sensitive when it is not, never a blend.`);
-- an `EXPLICIT SCENES` block — three bullets: tag the act plainly at the same explicitness, keep established appearance/clothing/arousal consistent, never censor or sanitise — is inserted immediately **before `BEFORE OUTPUTTING`**, not before the `Return JSON only:` line, which is where it was described before that was true.
+- an `EXPLICIT SCENES` block — three bullets: tag the act plainly at the same explicitness, keep established appearance/clothing/arousal consistent, never censor or sanitise — is inserted immediately **before `BEFORE OUTPUTTING`**.
 
 The Image Generation tab in the preset editor exposes **nine** fields in this order: instruction mode, instruction, positive prefix, negative prefix, character limit, the `include current state` and `include present characters` toggles, the history count, and the `include previous image prompt response` toggle. Changing the mode rewrites the instruction field in place, so the textarea always shows the document that will be sent.
 
@@ -672,30 +673,7 @@ The Image Generation tab in the preset editor exposes **nine** fields in this or
 
 ## Using an image as a playthrough cover
 
-Every image the story generates is also a candidate cover for its card on the playthrough shelf,
-and the shelf picks one by itself: your own pick first, then the newest image in the story, then
-a collage of the present cast, then the placeholder mark. Nothing has to be generated or chosen
-for a card to have art — the latest image is the cover until you say otherwise.
-
-The pick is made in **Gallery Media** (the play view's Journal tab, under **Media**), which
-lists every image the story has produced, newest first, with the chapter and turn each one came
-from.
-
-Archived chapters are included, and the list is sectioned by chapter — the running chapter first,
-then closed chapters newest-first — so a long story stays navigable. The automatic cover draws
-from a smaller set on purpose: the newest image of the chapter you are playing. **Use as cover** sets the pick, stored on the
-playthrough as a reference to the image's content-addressed file, so it costs no extra bytes and
-survives a duplicate or a timeline branch. **Clear custom cover** returns the card to the
-automatic chain.
-
-A cover fills its frame; the frame's shape is the **Cover Art** display setting (Portrait, 1:1
-Square or Landscape). Collage tiles are the one exception — each shows the whole portrait over a
-blurred copy of itself.
-
-Deleting an image that is the current cover removes the choice with it; that confirm says so
-before it acts, and the card falls back to the latest remaining image.
-
-[`playthroughs.md`](playthroughs.md) owns the shelf and the priority order.
+Any story or gallery image can be picked as a playthrough's manual cover from **Journal → Story → Media** (**Use as cover** / **Clear custom cover**), and automatic cover fallback Priority #2 uses the newest non-hidden message image followed by `playthrough.galleryImages`. See [`playthroughs.md`](playthroughs.md#cover-art) for the complete priority chain, aspect ratios, and collage rules.
 
 ## Troubleshooting
 
@@ -725,7 +703,7 @@ The OpenAI-compatible `/images/generations` endpoint rejects prompts over 1500 c
 
 This whole section is about the **prompt**. The negative has its own ceiling — the dialect cap alone, never the preset's soft limit — so none of the soft-limit arithmetic above applies to it (see *The negative has its own ceiling*). It is also worth restating here that the `openai` dialect sends **no `negative_prompt` at all**: this cap is the only clamp the negative could ever meet on that dialect, and it never meets it because the field is not sent.
 
-**The `a1111` ceiling is a sanity cap, not a trim.** The WebUI publishes no prompt cap at all — it chunks the prompt at **75 CLIP tokens** and simply weights everything past the first chunk less — so cutting at the ceiling would silently delete the tail tags the user was explicitly warned about in the review modal instead. `A1111_IMAGE_PROMPT_CAP` is **10000** characters, sized so a runaway string cannot be posted; a 2000-character prompt is sent unchanged. The signal moves to the modal instead: on an `a1111` connection the review modal shows a chunk estimate (`About N tokens — M CLIP chunks of 75`) and, past the first chunk, that the tail tags are weighted less and that **the text is sent unchanged**. The preset's `promptCharacterLimit` still applies to the composed prompt — the server clamps to `min(preset limit, 10000)` — and it is the only thing that can cut an `a1111` prompt below the ceiling. See *The prompt is chunked, never trimmed*.
+**`a1111` ceiling:** `A1111_IMAGE_PROMPT_CAP` (10000) is a sanity ceiling rather than a trim, and the modal surfaces 75-token CLIP chunk warnings instead — see [*The prompt is chunked, never trimmed*](#the-prompt-is-chunked-never-trimmed).
 
 Soft-limit cuts are reported: the dry run adds a **truncation warning** to its `warnings` array (shown in the review modal) whenever the composed prompt was cut, at either ceiling. That matters here — a tag list puts its most disposable tags last and its action/physical-state tags at the end, so a cut removes exactly the part the instruction insists on. The reviewed generate call still sends the identical clamped text; only the dry run reports. The negative is deliberately not part of this warning: it is a curated list, not a model answer, and its only ceiling is the dialect cap.
 

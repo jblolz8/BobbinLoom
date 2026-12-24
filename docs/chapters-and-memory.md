@@ -22,7 +22,11 @@ chapter**; the transcript opens at the chapter's first message, not at wherever 
 story was scrolled. On a phone the chat panel comes forward, and the Journal is one tap away
 with its chapter still open.
 
-**Current Chapter & Close Chapter** live in the play view's Journal tab (marked with a subtle amber dot on the Journal tab whenever messages are approaching or outside the prompt window). The **Current Chapter** accordion shows a **Chapter Window Coverage** strip (`X of Y messages in active prompt` plus calibrated dropped tokens) and a **cause-aware verdict** so you know whether closing will actually reclaim active chat runway (computing reclaimable headroom strictly from kept `chatHistory` tokens, with an explicit check when remaining prompt runway is exhausted), whether fewer than 6 messages are present, or whether a large **Output Reserve** (`maxTokens`) / heavy Fixed Prompt (lorebooks, cast, rules) is the real bottleneck. If the raw chapter transcript itself approaches the chapter summarizer's window, a quiet pre-flight warning appears.
+**Journal layout (`Story` | `Setup`) & Current Chapter:** The play view's **Journal** tab keeps a pinned **Timeline bar** at the top (`Main Timeline` or active branch name, `From T{N}` fork badge when branched, and the **Timelines** button) above two sub-tabs with subtle warning dots whenever action is needed:
+- **Story** — **Media**, **Chapter {N}** (**Current Chapter**), **Earlier Story & Archived Chapters**, **Dramatis Personae**, and **Event Log**.
+- **Setup** — **Story Model & Preset**, **Lorebooks**, and **Setting & Scenario**.
+
+In **Journal → Story**, the **Current Chapter** accordion (flagged by an amber dot when messages approach or slip outside the prompt window) shows a **Chapter Window Coverage** strip (`X of Y messages in active prompt` plus calibrated dropped tokens) and a **cause-aware verdict** so you know whether closing will actually reclaim active chat runway (computing reclaimable headroom strictly from kept `chatHistory` tokens, with an explicit check when remaining prompt runway is exhausted), whether fewer than 6 messages are present, or whether a large **Output Reserve** (`maxTokens`) / heavy Fixed Prompt (lorebooks, cast, rules) is the real bottleneck. If the raw chapter transcript itself approaches the chapter summarizer's window, a quiet pre-flight warning appears.
 
 **Close Chapter** asks three things:
 
@@ -76,7 +80,7 @@ no longer match them."*
 
 A chapter is a save point in both directions. **Revert** turns the story back to one:
 
-- **Journal → Chapters → a chapter's accordion → Revert to this Chapter** — every later chapter is
+- **Journal → Story → Earlier Story & Archived Chapters → a chapter's accordion → Revert to this Chapter** — every later chapter is
   discarded and this one becomes the running chapter again, its messages live in the chat once
   more.
 - **View Transcript → an assistant response → Revert** — the same operation with the cut at that
@@ -143,9 +147,9 @@ read-compat: persisted `authorNote` entries on older playthrough JSON files cont
 
 ## Memory events
 
-The model chronicles the story as it unfolds by recording **1–2 Event Log entries per turn**: a short summary, a type (`action`, `dialogue`, `discovery`, `combat`, `milestone`), an importance rating (1–5), and relevant tags. These form the chronological **Event Log** displayed in the Journal tab and fuel memory retrieval.
+The model chronicles the story as it unfolds by recording **1–2 Event Log entries per turn**: a short summary, a type (`action`, `dialogue`, `discovery`, `combat`, `milestone`), an importance rating (1–5), and relevant tags. These form the chronological **Event Log** displayed in **Journal → Story** (grouped by chapter, collapsed by default for scannability, with a `SimpleSelect` importance filter: `All`, `1★+`–`5★`) and fuel memory retrieval.
 
-You can also curate the **Event Log** directly in the Journal tab:
+You can also curate the **Event Log** directly in **Journal → Story**:
 
 - **Add, Edit, Delete, and Pin** — create manual events, edit any event's summary, turn, type,
   importance, or tags across both live and compressed layers, delete unwanted entries (automatically

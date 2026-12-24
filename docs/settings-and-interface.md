@@ -113,6 +113,37 @@ saved preset directly instead, so global scratchpad edits never leak into pinned
 
 Details of the modules themselves are in [Prompt modules](prompt-modules.md).
 
+## Tags & Taxonomy
+
+`src/engine/tagTaxonomy.ts` resolves raw tag strings (namespaced such as `species:fox` or standalone such as `elf`) into a styled, categorized `TagStyle` — namespace, category, label, and colors — shared across libraries. **Built-in categories** ship with prefix lists and hex colors:
+
+| Category | Prefixes |
+|---|---|
+| Rating: NSFW | `rating` (+ standalone `nsfw`, `explicit`, `lewd`, `18+`, …) |
+| Rating: SFW | `rating` (+ standalone `sfw`, `safe`, `general_audience`, …) |
+| Copyright & Franchise | `copyright`, `franchise`, `series`, `origin`, `fandom`, `universe`, `anime`, `game`, `novel` |
+| Character & Persona | `character`, `char`, `persona`, `who` |
+| Species & Race | `species`, `race`, `monster`, `creature`, `beast`, `subspecies` |
+| Artist & Creator | `artist`, `creator`, `author`, `illustrator`, `circle` |
+| Theme & Class | `theme`, `class`, `role`, `element`, `genre`, `setting`, `job`, `archetype`, `style`, `magic` |
+| Meta & System | `meta`, `source`, `status`, `version`, `bl`, `ccv2`, `format` |
+| General | (no prefix) — catch-all |
+
+**Resolution order** (`resolveTagStyle`): user **tag overrides** → namespaced `rating:*` → standalone ratings → prefix match against **custom categories** → prefix match against **built-in** categories → unrecognized prefix (dynamically generated stable color) → General. A raw tag's `namespace` is the part before the first `:`, its `value` the part after.
+
+The taxonomy is **user-configurable** in **Settings → Tags & Taxonomy** and persisted under `tagTaxonomy` in `data/user-settings.json` (with committed `data/settings.json` as the shipped-default template):
+
+```ts
+type TagTaxonomyConfig = {
+  customCategories: Array<{ id; label; prefixes: string[]; color; description? }>;
+  tagOverrides: Record<string, string>; // rawTag -> categoryId OR hex color
+};
+```
+
+- **Custom categories** — define your own prefix sets with a color; matching tags group under them in the sidebar and filter UI.
+- **Tag overrides** — pin a specific tag to a category id, or give it a custom hex color directly.
+- User overrides and custom categories evaluate before built-in categories, so customizations always win.
+
 ## The layout
 
 The app is a single shell: a header, then a three-panel play view — scene on the left, chat in
@@ -163,6 +194,7 @@ A few patterns are consistent across every surface:
   discard guard over the character sheet): only the top one traps focus, answers Escape and lets its
   backdrop dismiss it, and the ones beneath stay inert. Below 680px the character sheet and Settings
   are full-screen sheets — `100dvh` with a pinned header, a scrolling body and the action row in reach.
+- **Nested dropdown `Escape` guard** — when a `SimpleSelect` dropdown is open inside a `Modal`, pressing `Escape` closes the dropdown first without dismissing the enclosing modal.
 - **A gesture works everywhere it appears** — the ⋮ menu on a playthrough card is the same menu
   in the save/load list; the same pager component drives every paginated list
 - **Compact controls are real controls** — inline remove buttons, tag chips and menu triggers

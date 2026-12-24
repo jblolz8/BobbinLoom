@@ -47,71 +47,17 @@ rest) and reports the quarantine path in the log.
 
 ---
 
-## 2. Tags
+## 2. Tags & taxonomy
 
-Tags are **`string[]`** stored on the character template. Two shapes:
-
-| Shape | Example |
-|---|---|
-| Namespaced | `species:fox`, `rating:nsfw`, `theme:enchantress`, `copyright:pokemon` |
-| Standalone | `nsfw`, `elf`, `adventurer`, `submissive` |
-
-Tags drive the library's **search + sidebar filtering**, and each tag renders
-with a **color derived from its category** (see below).
+Tags are **`string[]`** stored on the character template — either namespaced (`species:fox`, `rating:nsfw`, `theme:enchantress`, `copyright:pokemon`) or standalone (`nsfw`, `elf`, `adventurer`, `submissive`). Tags drive the library's **search + sidebar filtering**, and each tag renders with a color derived from the shared taxonomy configured in **Settings → Tags & Taxonomy** — see [Settings & interface](settings-and-interface.md#tags--taxonomy) for built-in categories, resolution order, and `TagTaxonomyConfig`.
 
 ---
 
-## 3. Tag taxonomy & color engine
+## 3. Card import, export & CCv2 conversion
 
-`src/engine/tagTaxonomy.ts` resolves a raw tag string into a styled, categorized
-`TagStyle` — namespace, category, label, and colors. **Built-in categories** ship
-with prefix lists and hex colors:
+Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 / CCv3 PNG cards** (`ccv3` with `chara` tEXt/iTXt fallback), or **standalone JSON** cards (V1 flat, V2 `chara_card_v2`, V3 `chara_card_v3`, or BL JSON; `system_prompt` and `post_history_instructions` remain excluded so Prompt Presets stay the single prompt-behavior source of truth). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export is unified under the editor header's **Export** dropdown, supporting `.webp` (default), `.png`, `.json`, standard `chara_card_v2` (`.png` / `.json`) compatibility export, and `.charapack` family tree bundles.
 
-| Category | Prefixes |
-|---|---|
-| Rating: NSFW | `rating` (+ standalone `nsfw`, `explicit`, `lewd`, `18+`, …) |
-| Rating: SFW | `rating` (+ standalone `sfw`, `safe`, `general_audience`, …) |
-| Copyright & Franchise | `copyright`, `franchise`, `series`, `origin`, `fandom`, `universe`, `anime`, `game`, `novel` |
-| Character & Persona | `character`, `char`, `persona`, `who` |
-| Species & Race | `species`, `race`, `monster`, `creature`, `beast`, `subspecies` |
-| Artist & Creator | `artist`, `creator`, `author`, `illustrator`, `circle` |
-| Theme & Class | `theme`, `class`, `role`, `element`, `genre`, `setting`, `job`, `archetype`, `style`, `magic` |
-| Meta & System | `meta`, `source`, `status`, `version`, `bl`, `ccv2`, `format` |
-| General | (no prefix) — catch-all |
-
-**Resolution order** (`resolveTagStyle`): user **tag overrides** → namespaced
-`rating:*` → standalone ratings → prefix match against **custom categories** →
-prefix match against **built-in** categories → unrecognized prefix (dynamically
-generated stable color) → General. A raw tag's `namespace` is the part before the
-first `:`, its `value` the part after.
-
-### Customization (Settings → Taxonomy)
-
-The taxonomy is **user-configurable** and persisted under `tagTaxonomy` in the
-gitignored runtime file `data/user-settings.json` (the committed
-`data/settings.json` is only the shipped-default template):
-
-```ts
-type TagTaxonomyConfig = {
-  customCategories: Array<{ id; label; prefixes: string[]; color; description? }>;
-  tagOverrides: Record<string, string>; // rawTag -> categoryId OR hex color
-};
-```
-
-- **Custom categories** — define your own prefix sets with a color; matching tags
-  group under them in the sidebar and filter UI.
-- **Tag overrides** — pin a specific tag to a category id, or give it a custom
-  hex color directly.
-- The engine applies user config **before** built-in categories, so overrides and
-  customs win.
-
----
-
-## 4. Card import, export & CCv2 conversion
-
-Import accepts **BobbinLoom `.webp` / `.png` cards** (embedded `bobbinloom_chara` payload), **`.charapack` family archives** (bundling a card family tree and avatars), **SillyTavern CCv2 / CCv3 PNG cards** (`ccv3` with `chara` tEXt/iTXt fallback), or **standalone JSON** cards (V1 flat, V2 `chara_card_v2`, V3 `chara_card_v3`, or BL JSON; `system_prompt` and `post_history_instructions` remain excluded so Prompt Presets stay the single prompt-behavior source of truth). The route allows large uploads (`bodyLimit: 25MB`) for high-resolution portraits and family packs. Export supports `.webp` (default), `.png`, `.json`, standard `chara_card_v2` (`.png` / `.json`) compatibility export, and `.charapack` family tree bundles.
-
-- **Card Interop, Greetings & Embedded Lorebooks:** Imported cards preserve `personality`, `mesExample`, `firstMes`, and `alternateGreetings` (editable in the card's collapsible **Card Interop & Greetings** section and compiled via `Character Personality` / `Chat Examples` Engine Markers or `{{personality}}` / `{{mesExamples}}` macros). Any embedded `character_book` automatically imports into the Lorebook Library and links to the card via `linkedLorebookIds` (and is pre-selected during Playthrough Setup). In **New Playthrough**, cards with a `firstMes` enable **"Start from Card Greeting"** with macro expansion and turn-0 **Head-Turn Swipes** across `alternateGreetings`.
+- **4-Tab Editor Studio, Greetings & Embedded Lorebooks:** The character editor uses a 4-tab layout — **Sheet**, **Greetings & Interop**, **Meta & Art**, and (when backed by an imported card) **Original Diff**. Imported cards preserve `personality`, `mesExample`, `firstMes`, and `alternateGreetings` (editable in the **Greetings & Interop** tab and compiled via `Character Personality` / `Chat Examples` Engine Markers or `{{personality}}` / `{{mesExamples}}` macros). Any embedded `character_book` automatically imports into the Lorebook Library and links to the card via `linkedLorebookIds` (and is pre-selected during Playthrough Setup). In **New Playthrough**, cards with a `firstMes` enable **"Start from Card Greeting"** with macro expansion and turn-0 **Head-Turn Swipes** across `alternateGreetings`.
 
 - **Dedup:** importing a card whose name+creator already exists as a converted
   BL record is a no-op (`already_converted` notice).
@@ -158,7 +104,7 @@ CCv2 sheets are rejected here ("convert to BL first").
 
 ---
 
-## 5. AI tag suggestion
+## 4. AI tag suggestion
 
 `POST /api/characters/suggest-tags` → `provider.suggestCharacterTags(...)`.
 
@@ -169,7 +115,7 @@ existing library vocabulary (so it doesn't invent wildly off-taxonomy tags).
 
 ---
 
-## 6. AI character brainstorming assistant
+## 5. AI character brainstorming assistant
 
 `POST /api/characters/brainstorm` -> `provider.brainstormCharacter(...)`.
 
@@ -182,7 +128,7 @@ brainstorm button. Request:
   chatHistory: [{ role: "user"|"assistant"; content }],  // multi-turn; a reply's proposals are
                                                          // folded back in as a fenced block
   userMessage: string,
-  includeOriginalCard?: boolean,     // attach the raw CCv2 content for reference
+  includeOriginalCard?: boolean,     // attach the imported CCv2 description (ccv2Content) for reference
   allowNewSections?: boolean,        // may a section the format does not list be proposed
   providerId?: string,               // which connection to think with; absent = the active one
   format?: CharacterFormat           // the section guidance the assistant should follow
@@ -242,9 +188,10 @@ button:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `includeOriginalCard` | `false` | attach the raw CCv2 content to the prompt |
+| `includeOriginalCard` | `false` | attach the imported CCv2 description (`ccv2Content`) to the prompt *(planned upgrade to full CCv2 fields alongside Scenario Cards — see [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md))* |
 | `textProviderId` | `null` | connection to brainstorm with; `null` = the active one |
 | `allowNewSections` | `true` | see above |
+| `confirmReset` | `true` | ask before resetting the brainstorm session (`brainstormConfirmReset`) |
 
 ### The conversation
 
@@ -258,14 +205,15 @@ applied flags reach disk until the character is saved.
 
 ---
 
-## 7. API surface (character library)
+## 6. API surface (character library)
 
 | Method & path | Purpose |
 |---|---|
 | `GET /api/characters` | list templates |
 | `GET/POST /api/characters`, `PUT/DELETE /api/characters/:id` | CRUD |
 | `POST /api/characters/import` | import BL `.webp`/`.png`, `.charapack`, or CCv2/CCv3 PNG/JSON card (25MB bodyLimit) |
-| `GET /api/characters/:id/export` | export card as `.webp`, `.png`, `.json`, `.charapack` family bundle, or `chara_card_v2` JSON/PNG |
+| `GET /api/characters/:id/export` | export card as `.webp`, `.png`, `.json`, or `.charapack` family bundle |
+| `POST /api/characters/:id/export-ccv2` | export card as standard `chara_card_v2` JSON or PNG |
 | `GET /api/characters/:id/avatar` | serve card avatar (`.webp` / `.png`) |
 | `POST /api/characters/:id/convert` | CCv2→BL `generate` / `apply` |
 | `POST /api/characters/:id/reformat` | BL sheet → target format `generate` / `apply` |

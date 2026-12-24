@@ -14,9 +14,10 @@ A local-first AI-Roleplay Story Engine. Story-first characters with thin runtime
 
 Start with [`docs/index.md`](docs/index.md) for the full feature map, [`docs/GLOSSARY.md`](docs/GLOSSARY.md) for canonical terms, and [`docs/ROADMAP.md`](docs/ROADMAP.md) for planned phases. Key references:
 
-- [`docs/playthroughs.md`](docs/playthroughs.md) — playthrough creation, scenario generation, timelines, and `.blplay.zip` archives
+- [`docs/playthroughs.md`](docs/playthroughs.md) — playthrough creation, scenario generation, and `.blplay.zip` archives
+- [`docs/timelines.md`](docs/timelines.md) — branching timelines, Timeline Tree Graph, and timeline family exports
 - [`docs/turns-and-chat.md`](docs/turns-and-chat.md) — turn loop, message actions, Display-Only HTML, debug panel, and context meter
-- [`docs/chapters-and-memory.md`](docs/chapters-and-memory.md) — chapter save points, Event Log curation, Author's Note, and memory retrieval
+- [`docs/chapters-and-memory.md`](docs/chapters-and-memory.md) — chapter save points, Event Log curation, Journal Setup controls, and memory retrieval
 - [`docs/character-format.md`](docs/character-format.md) — character sheet, instance, and runtime-state format
 - [`docs/character-library.md`](docs/character-library.md) — Booru-style library, tags/taxonomy, CCv2 import, AI tag suggestion & brainstorming
 - [`docs/lorebooks.md`](docs/lorebooks.md) — SillyTavern-compatible World Info lorebooks

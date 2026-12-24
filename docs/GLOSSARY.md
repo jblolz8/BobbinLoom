@@ -71,6 +71,16 @@ _Avoid_: Main cast (when referring to the data tier)
 A lightweight named character with a short description and story role that can later be fleshed out into a Detailed Character.
 _Avoid_: SimpleNPC, `npcs`
 
+## Scenarios
+
+**Scenario Card**:
+_(Planned — see [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md))_ A reusable worldbuilding, rules, and premise card stored in the Scenario Library and live-linked to playthroughs by ID without entering the character cast state machine.
+_Avoid_: World Character Card, Scenario Template
+
+**Local Story Hook**:
+_(Planned terminology for `scenarioDescription`)_ The optional per-playthrough starting premise or twist authored for one specific story, composed alongside any linked Scenario Card without modifying the library card.
+_Avoid_: Scenario override, Scenario snapshot
+
 ## Appearance & Chat Display
 
 **Theme Preset**:

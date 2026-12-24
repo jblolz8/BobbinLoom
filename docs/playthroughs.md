@@ -44,7 +44,7 @@ A playthrough wears the first of these that exists:
 | Priority | Source | When it applies |
 |---|---|---|
 | 1 | **A picture you picked** | Chosen by hand in **Gallery Media** |
-| 2 | **The latest image** | The newest image generated anywhere in the story so far |
+| 2 | **The latest image** | The newest image on a non-hidden message, falling back to the newest file in `playthrough.galleryImages` |
 | 3 | **The present cast** | No images yet: a collage of the active characters in the scene, in cast order — up to four, with a **+N** count for the rest |
 | 4 | **The placeholder** | Nothing to show — the monochrome BobbinLoom mark |
 
@@ -58,7 +58,7 @@ of itself**, because cutting a character out of their own art is worse than a so
 tiles divide the frame the way the frame has room for: a row in Landscape and Square, a **stacked
 column in Portrait**, and quadrants once there are four characters.
 
-**Gallery Media** — in the play view's Journal tab, under **Media** — lists every image the
+**Gallery Media** — in the play view's **Journal → Story → Media** — lists every image the
 story has produced, newest first, each with the chapter and turn it came from. **Use as cover**
 sets the pick and **Clear custom cover** hands the item back to the automatic chain. Removing an
 image that happens to be the cover asks first and says so, and the cover then falls back to the
@@ -84,17 +84,19 @@ tabs open the matching manager as a dialog.
 
 A few other things live on the setting step:
 
+- **Start from Card Greeting** — whenever one or more selected cast cards define a `firstMes` (and optional `alternateGreetings`), `SimpleSelect` pickers let you pick the greeting character and greeting index (safely clamped via `clampGreetingIndex`) to seed turn 0 directly with **Head-Turn Swipes** and macro expansion, skipping seed generation.
 - **Opening mode** — *Quick start* uses the generated scenario's opening text as the first
   message and spends no extra call; *Fleshed-out opening* generates a written scene grounded
   in the setting and the cast.
 - **Generate opening choices** (off by default) — also produce the first set of suggested
   choices alongside the opening.
-- **Text Provider** (last block on the step) — which text connection writes this playthrough's
-  world and opening scene. It lists your connections, with **Current active text provider** as
-  the default: that slot *follows* whichever connection is active rather than pinning today's.
-  The choice is remembered for the next New Playthrough (`taskProviders.generation`). This is a
-  creation-time choice — turns after the opening follow the playthrough's pinned **Story Model**
-  (`textProviderId`, configurable in **Journal → Story Model & Preset**) when set, or the global
+- **Allow AI to invent additional characters** — toggles whether scenario generation may seed
+  extra lead/background characters beyond the cast you selected.
+- **Text Provider & Character Flesh Out Provider** (bottom of the step) — which text connection writes this playthrough's
+  world and opening scene (`taskProviders.generation`), plus the character-flesh-out connection selector (`taskProviders.character`). Each lists your connections with **Current active text provider** as
+  the default so it *follows* whichever connection is active rather than pinning today's.
+  This is a creation-time choice — turns after the opening follow the playthrough's pinned **Story Model**
+  (`textProviderId`, configurable in **Journal → Setup → Story Model & Preset**) when set, or the global
   active text connection otherwise. A choice whose connection has been deleted falls back to the
   active one instead of failing the generation.
 
