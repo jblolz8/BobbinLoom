@@ -151,20 +151,27 @@ function rollDice(spec: string, rng: () => number): string {
   return "0";
 }
 
-function splitMacroParts(inner: string): { name: string; args: string[] } {
+function splitMacroParts(inner: string): {
+  name: string;
+  rawName: string;
+  args: string[];
+} {
   const trimmed = inner.trim();
   if (trimmed.includes("::")) {
-    const [rawName, ...rest] = trimmed.split("::");
-    return { name: (rawName ?? "").trim().toLowerCase(), args: rest };
+    const [rawPart, ...rest] = trimmed.split("::");
+    const rawName = (rawPart ?? "").trim();
+    return { name: rawName.toLowerCase(), rawName, args: rest };
   }
   const spaceIdx = trimmed.search(/\s/);
   if (spaceIdx > 0) {
+    const rawName = trimmed.slice(0, spaceIdx).trim();
     return {
-      name: trimmed.slice(0, spaceIdx).trim().toLowerCase(),
+      name: rawName.toLowerCase(),
+      rawName,
       args: [trimmed.slice(spaceIdx + 1).trim()],
     };
   }
-  return { name: trimmed.toLowerCase(), args: [] };
+  return { name: trimmed.toLowerCase(), rawName: trimmed, args: [] };
 }
 
 function evaluateSingleMacro(
@@ -188,7 +195,7 @@ function evaluateSingleMacro(
     return "{{trim}}";
   }
 
-  const { name, args } = splitMacroParts(inner);
+  const { name, rawName, args } = splitMacroParts(inner);
   const shieldIfNeeded = (val: string): string =>
     val.includes("{{") || val.includes(sentinelStart) ? shield(val) : val;
 
@@ -263,18 +270,18 @@ function evaluateSingleMacro(
         ? String(ctx.firstIncludedMessageId)
         : "";
     case "setvar": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       const val = unshield(args.slice(1).join("::"));
       if (key) vars.set(key, val);
       return "";
     }
     case "getvar": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       const val = key ? (vars.get(key) ?? "") : "";
       return shieldIfNeeded(val);
     }
     case "addvar": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       const delta = unshield(args.slice(1).join("::"));
       if (key) {
         const prev = vars.get(key) ?? "";
@@ -294,7 +301,7 @@ function evaluateSingleMacro(
       return "";
     }
     case "incvar": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       if (!key) return "0";
       const prev = Number(vars.get(key) ?? "0");
       const next = (Number.isFinite(prev) ? prev : 0) + 1;
@@ -302,7 +309,7 @@ function evaluateSingleMacro(
       return String(next);
     }
     case "decvar": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       if (!key) return "0";
       const prev = Number(vars.get(key) ?? "0");
       const next = (Number.isFinite(prev) ? prev : 0) - 1;
@@ -311,12 +318,12 @@ function evaluateSingleMacro(
     }
     case "hasvar":
     case "varexists": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       return key && vars.has(key) ? "true" : "false";
     }
     case "deletevar":
     case "flushvar": {
-      const key = (args[0] ?? "").trim();
+      const key = unshield(args[0] ?? "").trim();
       if (key) vars.delete(key);
       return "";
     }
@@ -328,8 +335,9 @@ function evaluateSingleMacro(
     case "roll":
       return rollDice(args.join(" "), rng);
     default: {
-      if (name) {
-        unknownMacros.add(`{{${name}}}`);
+      const displayName = unshield(rawName).trim().toLowerCase();
+      if (displayName) {
+        unknownMacros.add(`{{${displayName}}}`);
       }
       return null; // Leave unknown macros literal
     }

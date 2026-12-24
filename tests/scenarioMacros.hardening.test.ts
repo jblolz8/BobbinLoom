@@ -687,6 +687,241 @@ describe("scenario and macro hardening contracts", () => {
 
     expect(assembled.messages[0]?.content).toBe("Alice greets Rowan.");
   });
+
+  const bug204UnknownMacroSentinelRows: ReadonlyArray<{
+    label: string;
+    entries: MacroEntryInput[];
+    ctx: PromptMacroContext;
+    expectedResolved: Record<string, string>;
+    expectedUnknownMacros: string[];
+    expectedScenarioEmitted?: boolean;
+  }> = [
+    {
+      label: "outer unknown wrapping {{scenario}}",
+      entries: [{ id: "e1", enabled: true, content: "{{ {{scenario}} }}" }],
+      ctx: { scenario: "Glass Spire" },
+      expectedResolved: { e1: "{{ Glass Spire }}" },
+      expectedUnknownMacros: ["{{glass spire}}"],
+      expectedScenarioEmitted: true,
+    },
+    {
+      label: "outer unknown wrapping {{user}} with brace payload",
+      entries: [{ id: "e1", enabled: true, content: "{{ {{user}} }}" }],
+      ctx: { userName: "{{bar}}" },
+      expectedResolved: { e1: "{{ {{bar}} }}" },
+      expectedUnknownMacros: ["{{{{bar}}}}"],
+    },
+    {
+      label: "outer unknown wrapping {{getvar::s}} with shielded braces",
+      entries: [
+        { id: "e1", enabled: true, content: "{{setvar::s::{{user}} baz}}" },
+        { id: "e2", enabled: true, content: "{{ {{getvar::s}} }}" },
+      ],
+      ctx: { userName: "{{bar}}" },
+      expectedResolved: { e1: "", e2: "{{ {{bar}} baz }}" },
+      expectedUnknownMacros: ["{{{{bar}} baz}}"],
+    },
+    {
+      label: "outer unknown wrapping {{trim}} alongside real {{trim}}",
+      entries: [
+        {
+          id: "e1",
+          enabled: true,
+          content: "A\n{{trim}}\n{{ {{trim}} }}\nB",
+        },
+      ],
+      ctx: {},
+      expectedResolved: { e1: "A{{ {{trim}} }}\nB" },
+      expectedUnknownMacros: ["{{{{trim}}}}"],
+    },
+    {
+      label: "prefixed unknown macro embedding {{scenario}}",
+      entries: [{ id: "e1", enabled: true, content: "{{ foo_{{scenario}} }}" }],
+      ctx: { scenario: "Bar" },
+      expectedResolved: { e1: "{{ foo_Bar }}" },
+      expectedUnknownMacros: ["{{foo_bar}}"],
+      expectedScenarioEmitted: true,
+    },
+    {
+      label:
+        "shielded {{scenario}} resolving to built-in macro name stays non-re-evaluated",
+      entries: [{ id: "e1", enabled: true, content: "{{ {{scenario}} }}" }],
+      ctx: { scenario: "user", userName: "Alice" },
+      expectedResolved: { e1: "{{ user }}" },
+      expectedUnknownMacros: ["{{user}}"],
+      expectedScenarioEmitted: true,
+    },
+    {
+      label: "whitespace-only {{scenario}} wrapped by outer braces",
+      entries: [{ id: "e1", enabled: true, content: "{{ {{scenario}} }}" }],
+      ctx: { scenario: "   " },
+      expectedResolved: { e1: "{{     }}" },
+      expectedUnknownMacros: [],
+      expectedScenarioEmitted: false,
+    },
+    {
+      label: "3-level nested unknown wrapping {{scenario}}",
+      entries: [
+        { id: "e1", enabled: true, content: "{{ {{ {{scenario}} }} }}" },
+      ],
+      ctx: { scenario: "Vault" },
+      expectedResolved: { e1: "{{ {{ Vault }} }}" },
+      expectedUnknownMacros: ["{{vault}}", "{{{{ vault }}}}"],
+      expectedScenarioEmitted: true,
+    },
+  ];
+
+  it.each(bug204UnknownMacroSentinelRows)(
+    "BUG-204: evaluatePromptMacros_OuterUnknownWrappingShieldedInner_UnshieldsUnknownMacros ($label)",
+    ({
+      entries,
+      ctx,
+      expectedResolved,
+      expectedUnknownMacros,
+      expectedScenarioEmitted,
+    }) => {
+      const result = evaluatePromptMacros(entries, ctx);
+
+      for (const [entryId, expectedText] of Object.entries(expectedResolved)) {
+        const actual = result.resolvedContentById.get(entryId);
+        expect(actual).toBe(expectedText);
+        expect(actual).not.toMatch(/[\uE000-\uE0FF]/);
+      }
+      expect(result.unknownMacros).toEqual(expectedUnknownMacros);
+      for (const macro of result.unknownMacros) {
+        expect(macro).not.toMatch(/[\uE000-\uE0FF]/);
+        expect(macro.toLowerCase()).not.toMatch(/bl\d+_|_\d+lb/);
+      }
+      if (expectedScenarioEmitted !== undefined) {
+        expect(result.emittedSurfaces.has("scenario")).toBe(
+          expectedScenarioEmitted,
+        );
+      }
+    },
+  );
+
+  it("BUG-204: evaluatePromptMacros_All256PuaOccupiedNonceFallback_UnshieldsUnknownMacrosWithoutLeak", () => {
+    const all256Pua = Array.from({ length: 256 }, (_, idx) =>
+      String.fromCharCode(0xe000 + idx),
+    ).join("");
+    // Also include nonce 0 delimiters verbatim so chooseSentinelDelimiters advances to nonce 1
+    const saturationPrefix = `${all256Pua}|\uE000BL0_|_0LB\uE001|`;
+
+    const result = evaluatePromptMacros(
+      [
+        {
+          id: "setup",
+          enabled: true,
+          content: "{{setvar::s::{{char}}}}",
+        },
+        {
+          id: "wrapped",
+          enabled: true,
+          content: `${saturationPrefix}{{ {{scenario}} }}|{{ {{user}} }}|{{ {{getvar::s}} }}|{{ {{trim}} }}|{{ foo_{{scenario}} }}`,
+        },
+      ],
+      {
+        scenario: "Sunken Keep",
+        userName: "{{baz}}",
+        charName: "{{bar}}",
+      },
+    );
+
+    expect(result.resolvedContentById.get("wrapped")).toBe(
+      `${saturationPrefix}{{ Sunken Keep }}|{{ {{baz}} }}|{{ {{bar}} }}|{{ {{trim}} }}|{{ foo_Sunken Keep }}`,
+    );
+    expect(result.unknownMacros).toEqual([
+      "{{sunken keep}}",
+      "{{{{baz}}}}",
+      "{{{{bar}}}}",
+      "{{{{trim}}}}",
+      "{{foo_sunken keep}}",
+    ]);
+    for (const macro of result.unknownMacros) {
+      expect(macro).not.toMatch(/[\uE000-\uE0FF]/);
+      expect(macro.toLowerCase()).not.toContain("bl0_");
+      expect(macro.toLowerCase()).not.toContain("bl1_");
+      expect(macro.toLowerCase()).not.toContain("_0lb");
+      expect(macro.toLowerCase()).not.toContain("_1lb");
+    }
+  });
+
+  it("BUG-204: assembleTurnPrompt_OuterUnknownWrappingShieldedInner_EmitsCleanWarningsWithoutSentinels", () => {
+    const scenarioCard = makeScenarioCard({
+      id: "scen_warn",
+      name: "Amber Vault",
+      content: "Vault of {{char}}",
+    });
+    const state = makeCastPlaythrough("Warning Run", "Rowan", [
+      makeCharacter("char_lyra", "Lyra"),
+    ]);
+    state.scenarioId = scenarioCard.id;
+
+    const assembled = assembleTurnPrompt(
+      parseUserInput("Check warnings."),
+      state,
+      false,
+      [],
+      DEFAULT_BUDGET,
+      makePromptConfig([
+        makeModule("wrapped_unknown", 1, "{{ {{scenario}} }} {{ {{trim}} }}"),
+        makeMarker(ENGINE_MARKER_IDS.CHAT_HISTORY, 2, true),
+        makeMarker(ENGINE_MARKER_IDS.WORLD_RUNTIME_STATE, 3, true),
+        makeMarker(ENGINE_MARKER_IDS.OUTPUT_FORMAT, 4, true),
+      ]),
+      {
+        getScenario: (id: string) =>
+          id === scenarioCard.id ? scenarioCard : null,
+      },
+    );
+
+    expect(assembled.messages[0]?.content).toBe(
+      "{{ Vault of Amber Vault }} {{ {{trim}} }}",
+    );
+    expect(findRuntimeMessage(assembled.messages)).not.toContain("SCENARIO\n");
+    const unknownWarnings = (assembled.warnings ?? []).filter((w) =>
+      /unrecognized macros/i.test(w),
+    );
+    expect(unknownWarnings).toEqual([
+      "Unrecognized macros left literal in prompt: {{vault of amber vault}}, {{{{trim}}}}",
+    ]);
+    for (const warning of assembled.warnings ?? []) {
+      expect(warning).not.toMatch(/[\uE000-\uE0FF]/);
+    }
+  });
+
+  it("evaluatePromptMacros_ShieldedMacroUsedAsVariableKey_UnshieldsKeysWithoutSentinelLeak", () => {
+    const result = evaluatePromptMacros(
+      [
+        {
+          id: "set",
+          enabled: true,
+          content:
+            "{{setvar::{{user}}::hello}}{{addvar::{{user}}:: world}}{{setvar::{{scenario}}::1}}{{incvar::{{scenario}}}}",
+        },
+        {
+          id: "read",
+          enabled: true,
+          content:
+            "u={{getvar::{{user}}}}|has={{hasvar::{{user}}}}|s={{getvar::{{scenario}}}}|{{deletevar::{{user}}}}after={{hasvar::{{user}}}}",
+        },
+      ],
+      {
+        userName: "{{alice}}",
+        scenario: "VaultKey",
+      },
+    );
+
+    expect(result.resolvedContentById.get("set")).toBe("2");
+    expect(result.resolvedContentById.get("read")).toBe(
+      "u=hello world|has=true|s=2|after=false",
+    );
+    expect(result.variables.get("VaultKey")).toBe("2");
+    expect(result.variables.has("{{alice}}")).toBe(false);
+    for (const key of result.variables.keys()) {
+      expect(key).not.toMatch(/[\uE000-\uE0FF]/);
+    }
+  });
 });
 
 function makePersona(name: string): PlayerPersona {
