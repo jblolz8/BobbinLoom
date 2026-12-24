@@ -30,6 +30,7 @@ import type {
   Playthrough,
   PromptConfig,
   RegexScript,
+  ScenarioCard,
 } from "../schemas";
 import {
   imageFilePath,
@@ -42,6 +43,7 @@ import {
   getPlaythroughRecord,
   listCharacterTemplates,
   mutatePlaythroughAsync,
+  resolvePlaythroughScenarioText,
   saveCharacterAvatar,
   saveCharacterTemplateRecord,
   updatePlaythroughRecord,
@@ -162,6 +164,8 @@ export type CharacterContextOptions = {
   recentCount?: number;
   maxTokens?: number;
   getLorebook?: (id: string) => LorebookFile | null;
+  getScenario?: (id: string) => ScenarioCard | null;
+  scenariosDir?: string;
 };
 
 export function buildFleshOutStoryContext(
@@ -173,8 +177,11 @@ export function buildFleshOutStoryContext(
   options?: CharacterContextOptions,
 ): string {
   const parts: string[] = [];
-  if (loaded.scenarioDescription)
-    parts.push(`Setting: ${loaded.scenarioDescription}`);
+  const scenarioText = resolvePlaythroughScenarioText(
+    loaded,
+    options?.getScenario ?? options?.scenariosDir,
+  );
+  if (scenarioText) parts.push(`Setting: ${scenarioText}`);
 
   // Active World State
   if (loaded.worldState && loaded.worldState.length > 0) {
@@ -301,7 +308,7 @@ export function buildFleshOutStoryContext(
   const haystack = [
     character.description ?? "",
     character.storyRole ?? "",
-    loaded.scenarioDescription ?? "",
+    scenarioText,
   ].join(" ");
   const lore = buildLorebookContext(
     loaded.lorebookIds,
@@ -1078,6 +1085,7 @@ export async function closeChapterAction(
     globalRegexScripts?: RegexScript[];
     embeddingProvider?: EmbeddingProvider | null;
     getLorebook?: (id: string) => LorebookFile | null;
+    getScenario?: (id: string) => ScenarioCard | null;
     /** Optional pre-summarization baseline of closeable messages; if on-disk
      *  messages diverged while summarizing, abort with 409 instead of archiving
      *  under a stale summary. */
@@ -1311,6 +1319,7 @@ export async function closeChapterAction(
           ? { embeddingProvider: options.embeddingProvider }
           : {}),
         ...(options?.getLorebook ? { getLorebook: options.getLorebook } : {}),
+        ...(options?.getScenario ? { getScenario: options.getScenario } : {}),
         ...(options?.reserveOutputTokens !== undefined
           ? { reserveOutputTokens: options.reserveOutputTokens }
           : {}),
@@ -1724,6 +1733,7 @@ export async function recompactMetaSummaryAction(
 }
 
 export interface PlaythroughContextPatch {
+  scenarioId?: string | null;
   scenarioDescription?: string;
   lorebookIds?: string[];
   authorNote?: AuthorNote | null;
@@ -1732,10 +1742,11 @@ export interface PlaythroughContextPatch {
 }
 
 /**
- * Update live mid-story Journal context (`scenarioDescription`, `lorebookIds`,
- * per-playthrough `authorNote`, `textProviderId`, and/or `presetId`). When
- * `lorebookIds` changes, prunes orphaned entry UIDs from `lorebookTimingStates`
- * against surviving attached lorebooks so immediate context-usage checks stay accurate.
+ * Update live mid-story Journal context (`scenarioId`, `scenarioDescription`,
+ * `lorebookIds`, per-playthrough `authorNote`, `textProviderId`, and/or
+ * `presetId`). When `lorebookIds` changes, prunes orphaned entry UIDs from
+ * `lorebookTimingStates` against surviving attached lorebooks so immediate
+ * context-usage checks stay accurate.
  */
 export function updatePlaythroughContextAction(
   dataDir: string,
@@ -1747,6 +1758,15 @@ export function updatePlaythroughContextAction(
 ): { ok: true; state: Playthrough } | ActionFailure {
   const loaded = load(dataDir, playthroughId);
   if (isFailure(loaded)) return loaded;
+
+  if (patch.scenarioId !== undefined) {
+    const trimmed = patch.scenarioId?.trim() ?? "";
+    if (trimmed) {
+      loaded.scenarioId = trimmed;
+    } else {
+      delete loaded.scenarioId;
+    }
+  }
 
   if (patch.scenarioDescription !== undefined) {
     const trimmed = patch.scenarioDescription.trim();

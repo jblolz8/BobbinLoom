@@ -2,6 +2,7 @@ import { resolveActiveEmbeddingModel } from "../engine/embeddingModel";
 import type {
   ImageApiStyle,
   ProviderConnection,
+  ScenarioCard,
   TextProviderSource,
 } from "../schemas";
 import type {
@@ -51,13 +52,24 @@ import {
   setTaskProviderOverrides as setRegistryTaskProviderOverrides,
   updateConnection,
 } from "./providerRegistry";
+import { getScenario } from "./stores/scenarios";
 
 export class ProviderManager {
+  private readonly lookupScenario?: (id: string) => ScenarioCard | null;
+
   constructor(
     private readonly dataDir: string,
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+    scenariosDirOrLookup?: string | ((id: string) => ScenarioCard | null),
+  ) {
+    if (typeof scenariosDirOrLookup === "function") {
+      this.lookupScenario = scenariosDirOrLookup;
+    } else if (typeof scenariosDirOrLookup === "string") {
+      const dir = scenariosDirOrLookup;
+      this.lookupScenario = (id: string) => getScenario(id, dir);
+    }
+  }
 
   /** The active TEXT connection, or null when no text connection is configured.
    *  Reads the persisted registry (never re-seeds over it — that would wipe
@@ -92,6 +104,7 @@ export class ProviderManager {
     return new OpenAICompatibleProvider(
       resolveConnectionConfig(conn, this.env),
       this.fetchImpl,
+      this.lookupScenario,
     );
   }
 
@@ -392,6 +405,7 @@ export class ProviderManager {
     return new OpenAICompatibleProvider(
       resolveConnectionConfig(conn, this.env),
       this.fetchImpl,
+      this.lookupScenario,
     );
   }
 
@@ -662,6 +676,9 @@ export class ProviderManager {
   }
 }
 
-export function createProviderManager(dataDir: string): ProviderManager {
-  return new ProviderManager(dataDir);
+export function createProviderManager(
+  dataDir: string,
+  scenariosDirOrLookup?: string | ((id: string) => ScenarioCard | null),
+): ProviderManager {
+  return new ProviderManager(dataDir, process.env, fetch, scenariosDirOrLookup);
 }

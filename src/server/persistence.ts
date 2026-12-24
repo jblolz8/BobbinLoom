@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   copyFileSync,
+  type Dirent,
   existsSync,
   mkdirSync,
   openSync,
@@ -240,20 +241,25 @@ export function quarantineFolder(dir: string): string | null {
   }
 }
 
-/** Remove stale `*.tmp` and `*.tmp.<pid>.<uuid>` files in `dir` (leftovers from
- *  crashed atomic writes). Call at startup or explicit maintenance — NOT inside
- *  per-write hot paths where sibling async writers may hold active temp files. */
+/** Remove stale `*.tmp` and `*.tmp.<pid>.<uuid>` files in `dir` and its active
+ *  non-backup subdirectories (leftovers from crashed atomic writes). Call at
+ *  startup or explicit maintenance — NOT inside per-write hot paths where sibling
+ *  async writers may hold active temp files. */
 export function cleanupStaleTmp(dir: string): void {
-  let entries: string[];
+  let entries: Dirent[];
   try {
-    entries = readdirSync(dir);
+    entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return;
   }
   for (const entry of entries) {
-    if (isTempEntryName(entry)) {
+    if (isBackupEntryName(entry.name)) continue;
+    const entryPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      cleanupStaleTmp(entryPath);
+    } else if (entry.isFile() && isTempEntryName(entry.name)) {
       try {
-        unlinkSync(join(dir, entry));
+        unlinkSync(entryPath);
       } catch {
         // ignore per-file failures — best effort cleanup
       }

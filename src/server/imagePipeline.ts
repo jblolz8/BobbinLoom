@@ -6,6 +6,7 @@ import type {
   ImageGenerationSettings,
   Playthrough,
   ProviderConnection,
+  ScenarioCard,
 } from "../schemas";
 import { ImageGenerationSettingsSchema } from "../schemas";
 import {
@@ -188,6 +189,10 @@ export function buildImagePromptInput(
   playthrough: Playthrough,
   message: ChatMessage,
   settings: ImageGenerationSettings,
+  options?: {
+    scenariosDir?: string;
+    getScenario?: (id: string) => ScenarioCard | null;
+  },
 ): { input: ImagePromptInput; historyMessages: number } {
   const history = buildImageHistoryBlock(
     playthrough,
@@ -206,7 +211,10 @@ export function buildImagePromptInput(
       previousAnswer: settings.includePreviousAnswer
         ? previousWriterAnswer(playthrough, message)
         : undefined,
-      stateSummary: buildImageStateBlock(playthrough),
+      stateSummary: buildImageStateBlock(
+        playthrough,
+        options?.getScenario ?? options?.scenariosDir,
+      ),
       castSummary: buildImageCastBlock(playthrough, settings.instructionMode),
     },
     historyMessages: history.messageIds.length,

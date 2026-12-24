@@ -7,6 +7,7 @@ import { z } from "zod";
 import {
   getLorebook,
   getPlaythroughRecordAsync,
+  getScenario,
   withPlaythroughLock,
 } from "../store";
 import {
@@ -104,6 +105,7 @@ export type TurnRoutesOptions = FastifyPluginOptions & {
   dataDir?: string;
   imagesDir?: string;
   lorebooksDir?: string;
+  scenariosDir?: string;
   settingsDir?: string;
   manager?: ProviderManager;
 };
@@ -212,10 +214,14 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir;
   const lorebooksDir = options.lorebooksDir;
+  const scenariosDir = options.scenariosDir;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const providerManager = options.manager ?? defaultProviderManager;
   const getLorebookLookup = lorebooksDir
     ? (id: string) => getLorebook(id, lorebooksDir)
+    : undefined;
+  const getScenarioLookup = scenariosDir
+    ? (id: string) => getScenario(id, scenariosDir)
     : undefined;
 
   function resolveTurnProviders(playthrough: Playthrough) {
@@ -302,6 +308,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: providerManager.getEmbeddingProvider(),
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          ...(getScenarioLookup ? { getScenario: getScenarioLookup } : {}),
           ...(reserveOutputTokens !== undefined
             ? { reserveOutputTokens }
             : {}),
@@ -378,6 +385,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
           globalRegexScripts,
           embeddingProvider,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          ...(getScenarioLookup ? { getScenario: getScenarioLookup } : {}),
           ...(reserveOutputTokens !== undefined
             ? { reserveOutputTokens }
             : {}),
@@ -458,6 +466,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
       {
         mode: body.mode ?? "replace",
         reserveOutputTokens,
+        ...(getScenarioLookup ? { getScenario: getScenarioLookup } : {}),
         ...(jsonMode !== undefined ? { jsonMode } : {}),
         ...(calibrationKey ? { calibrationKey } : {}),
         preloaded: {
@@ -529,6 +538,7 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
         {
           mode: resolvedMode,
           onStreamEvent,
+          ...(getScenarioLookup ? { getScenario: getScenarioLookup } : {}),
           ...(reserveOutputTokens !== undefined
             ? { reserveOutputTokens }
             : {}),
@@ -649,7 +659,11 @@ export const turnRoutes: FastifyPluginAsync<TurnRoutesOptions> = async (
     try {
       const result = await impersonatePlayerTurn(
         resolvedConfig,
-        { playthrough, guidance: body.guidance },
+        {
+          playthrough,
+          guidance: body.guidance,
+          ...(scenariosDir ? { scenariosDir } : {}),
+        },
         fetchImpl,
         controller.signal,
       );

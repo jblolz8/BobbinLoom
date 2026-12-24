@@ -18,14 +18,16 @@ import {
   normalizeTags,
 } from "../../engine/characterCards";
 import {
-  convertCharacterBookToLorebook,
   normalizeIdList,
   normalizeStringList,
 } from "../../engine/ccv2Interop";
 import { DEMO_TEMPLATE } from "../../engine/demoData";
-import { cleanTag } from "../../engine/tagTaxonomy";
 import type { CharacterTemplate } from "../../schemas";
 import { CharacterTemplateSchema } from "../../schemas";
+import {
+  type ImportedCardLorebookInfo,
+  importEmbeddedCharacterBook,
+} from "../cards/embeddedLorebook";
 import type { ParsedCard } from "../characterCards/parseCard";
 import {
   atomicWriteFile,
@@ -37,7 +39,6 @@ import {
   readJsonFile,
 } from "../persistence";
 import { slugify, uniqueSlug } from "../slugs";
-import { getLorebook, saveLorebook, uniqueLorebookId } from "./lorebooks";
 import { ensureStoreDir, findFolderContainingId } from "./shared";
 
 export const CHARACTERS_DIR = join(process.cwd(), "data", "characters");
@@ -1067,11 +1068,7 @@ export function saveCharacterTemplateRecord(
   return recordToSave;
 }
 
-export interface ImportedCardLorebookInfo {
-  id: string;
-  name: string;
-  entryCount: number;
-}
+export type { ImportedCardLorebookInfo };
 
 export interface ImportResult {
   record: CharacterTemplate;
@@ -1115,38 +1112,12 @@ export function importCharacterCard(
   const originalFile = kind === "png" ? `${slug}.png` : `${slug}.card.json`;
   atomicWriteFile(join(folder, originalFile), originalBytes); // raw, untouched
 
-  let importedLorebook: ImportedCardLorebookInfo | undefined;
-  const linkedIds = new Set<string>(existing?.linkedLorebookIds ?? []);
-  if (card.characterBook) {
-    const convertedBook = convertCharacterBookToLorebook(
-      card.characterBook,
-      card.name,
-    );
-    if (convertedBook) {
-      let existingLinkedMatchId: string | undefined;
-      if (existing?.linkedLorebookIds?.length) {
-        for (const candidateId of existing.linkedLorebookIds) {
-          const existingLb = getLorebook(candidateId, options?.lorebooksDir);
-          if (existingLb && existingLb.name === convertedBook.lorebook.name) {
-            existingLinkedMatchId = candidateId;
-            break;
-          }
-        }
-      }
-      const lbId =
-        existingLinkedMatchId ??
-        uniqueLorebookId(convertedBook.lorebook.name, options?.lorebooksDir);
-      saveLorebook(lbId, convertedBook.lorebook, options?.lorebooksDir);
-      linkedIds.add(lbId);
-      importedLorebook = {
-        id: lbId,
-        name: convertedBook.lorebook.name,
-        entryCount: convertedBook.entryCount,
-      };
-    }
-  }
-  const linkedLorebookIds =
-    linkedIds.size > 0 ? Array.from(linkedIds) : undefined;
+  const { linkedLorebookIds, importedLorebook } = importEmbeddedCharacterBook(
+    card.characterBook,
+    card.name,
+    existing?.linkedLorebookIds,
+    options?.lorebooksDir,
+  );
   const alternateGreetings = normalizeStringList(card.alternateGreetings);
 
   const now = new Date().toISOString();

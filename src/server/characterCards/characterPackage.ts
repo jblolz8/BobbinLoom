@@ -18,16 +18,14 @@ import {
   type CharacterTemplate,
   type ExportFormat,
 } from "../../schemas";
+import { loadSharp, transcodeToWebp } from "../imageTranscode";
 import {
-  loadSharp,
-  transcodeToPng,
-  transcodeToWebp,
-} from "../imageTranscode";
-import {
-  encodeWebpPersonaChunk,
-  extractWebpPersonaChunk,
+  encodeWebpBlomChunk,
+  ensurePngBytes,
+  ensureWebpBytes,
+  extractWebpBlomChunk,
   isWebpBuffer,
-} from "../personaCards";
+} from "../cards/cardMedia";
 import {
   CHARACTERS_DIR,
   characterFolderForId,
@@ -251,24 +249,6 @@ export async function buildCharacterPackCollage(
   return pipeline.png().toBuffer();
 }
 
-async function ensurePngBytes(imageBytes: Buffer): Promise<Buffer> {
-  if (imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(PNG_SIG)) {
-    return imageBytes;
-  }
-  return transcodeToPng(imageBytes);
-}
-
-async function ensureWebpBytes(imageBytes: Buffer): Promise<Buffer> {
-  if (isWebpBuffer(imageBytes)) {
-    return imageBytes;
-  }
-  const transcoded = await transcodeToWebp(imageBytes, "webp", 90);
-  if (isWebpBuffer(transcoded.bytes)) {
-    return transcoded.bytes;
-  }
-  throw new Error("Could not encode portrait image to WebP");
-}
-
 function buildExportEntry(
   record: CharacterTemplate,
   opts: {
@@ -476,7 +456,7 @@ export async function exportCharacterPackage(
     const webpImage = isMultiCard
       ? await buildCharacterPackCollage(collageTiles, "webp")
       : await ensureWebpBytes(primaryPortraitBytes!);
-    const encoded = encodeWebpPersonaChunk(webpImage, jsonString);
+    const encoded = encodeWebpBlomChunk(webpImage, jsonString);
     return {
       buffer: encoded,
       mimeType: "image/webp",
@@ -526,7 +506,7 @@ export function tryExtractBobbinLoomCharacterPackage(
   let outerPortraitBytes: Buffer | null = null;
 
   if (isWebpBuffer(bytes)) {
-    const { jsonPayload, cleanWebpBytes } = extractWebpPersonaChunk(bytes);
+    const { jsonPayload, cleanWebpBytes } = extractWebpBlomChunk(bytes);
     if (!jsonPayload) {
       throw new Error(
         "WebP image has no embedded BobbinLoom character card data.",

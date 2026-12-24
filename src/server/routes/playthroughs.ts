@@ -13,6 +13,7 @@ import {
   getAllMemoryEvents,
   parseUserInput,
 } from "../../engine/engine";
+import { composeScenarioContext } from "../../engine/scenarioCards";
 import { assembleTurnPrompt } from "../openAiCompatibleProvider";
 import {
   formatCalibrationKey,
@@ -31,13 +32,17 @@ import {
   getPersona,
   getPlaythroughRecord,
   getPlaythroughRecordAsync,
+  getScenario,
   isSafePlaythroughId,
   listPlaythroughSummaries,
   listPlaythroughTimelines,
   loadDefaultPersona,
   mutatePlaythroughAsync,
   renamePlaythroughRecord,
+  resolveAllScenarioCovers,
   resolveCast,
+  resolvePlaythroughScenarioText,
+  SCENARIOS_DIR,
   setPlaythroughCoverRecord,
   setPlaythroughTagsRecord,
   updatePlaythroughRecord,
@@ -111,13 +116,23 @@ const CreatePlaythroughBody = z.object({
   blank: z.boolean().optional(),
   lorebookIds: z.array(z.string()).optional(),
   setting: z.string().optional(),
+  scenarioId: z.string().nullable().optional(),
+  tags: z.array(z.string()).optional(),
   textProviderId: z.string().nullable().optional(),
   presetId: z.string().nullable().optional(),
   cardGreeting: z
-    .object({
-      characterTemplateId: z.string().min(1),
-      greetingIndex: z.number().int().min(0).optional(),
-    })
+    .union([
+      z.object({
+        source: z.literal("character").optional(),
+        characterTemplateId: z.string().min(1),
+        greetingIndex: z.number().int().min(0).optional(),
+      }),
+      z.object({
+        source: z.literal("scenario"),
+        scenarioId: z.string().min(1),
+        greetingIndex: z.number().int().min(0).optional(),
+      }),
+    ])
     .optional(),
 });
 
@@ -150,6 +165,8 @@ const GenerateBody = z.object({
    *  active connection; an id that no longer resolves falls back the same way. */
   providerId: z.string().optional(),
   setting: z.string().optional(),
+  scenarioId: z.string().nullable().optional(),
+  tags: z.array(z.string()).optional(),
   personaId: z.string().optional(),
   castIds: z.array(z.string()).optional(),
   generateOpeningChoices: z.boolean().optional(),
@@ -201,6 +218,8 @@ export type PlaythroughRoutesOptions = FastifyPluginOptions & {
   imagesDir?: string;
   /** The character library, read for a cast-collage cover. Same seam idea as `dataDir`. */
   charactersDir?: string;
+  /** The scenario library, read for linked scenario context, greetings, and Priority #3 covers. */
+  scenariosDir?: string;
   /** Injectable settings directory for prompt config & app settings. */
   settingsDir?: string;
   /** Injectable personas directory for seed persona resolution. */
@@ -218,6 +237,7 @@ export const playthroughRoutes: FastifyPluginAsync<
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir ?? defaultImagesDir;
   const charactersDir = options.charactersDir ?? CHARACTERS_DIR;
+  const scenariosDir = options.scenariosDir ?? SCENARIOS_DIR;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const personasDir = options.personasDir;
   const lorebooksDir = options.lorebooksDir;
@@ -225,6 +245,7 @@ export const playthroughRoutes: FastifyPluginAsync<
   const getLorebookLookup = lorebooksDir
     ? (id: string) => getLorebook(id, lorebooksDir)
     : undefined;
+  const getScenarioLookup = (id: string) => getScenario(id, scenariosDir);
 
   function validatePlaythroughPins(input: {
     textProviderId?: string | null;
@@ -334,6 +355,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         ...(lorebooksDir
           ? { getLorebook: (id: string) => getLorebook(id, lorebooksDir) }
           : {}),
+        getScenario: getScenarioLookup,
         ...(metering.jsonMode !== undefined
           ? { jsonMode: metering.jsonMode }
           : {}),
@@ -405,6 +427,7 @@ export const playthroughRoutes: FastifyPluginAsync<
       string,
       { id: string; avatarUpdatedAt?: number } | null
     >();
+    const scenarioCoverCache = resolveAllScenarioCovers(scenariosDir);
     return listPlaythroughSummaries(dataDir, {
       includeTimelineBranches,
       lineageFilter: query.lineageFilter,
@@ -419,7 +442,9 @@ export const playthroughRoutes: FastifyPluginAsync<
           imagesDir,
           dataDir,
           charactersDir,
+          scenariosDir,
           libraryPortraitCache,
+          scenarioCoverCache,
         }),
     });
   });
@@ -443,6 +468,9 @@ export const playthroughRoutes: FastifyPluginAsync<
       const createOpts = {
         personasDir,
         charactersDir,
+        scenariosDir,
+        ...(body.scenarioId !== undefined ? { scenarioId: body.scenarioId } : {}),
+        ...(body.tags !== undefined ? { tags: body.tags } : {}),
         ...(body.cardGreeting ? { cardGreeting: body.cardGreeting } : {}),
         ...(pins.textProviderId
           ? { textProviderId: pins.textProviderId }
@@ -554,10 +582,12 @@ export const playthroughRoutes: FastifyPluginAsync<
     const sections: string[] = [];
 
     if (body.includeWorldState) {
-      if (playthrough.scenarioDescription?.trim()) {
-        sections.push(
-          `[Scenario / Premise]\n${playthrough.scenarioDescription.trim()}`,
-        );
+      const resolvedScenario = resolvePlaythroughScenarioText(
+        playthrough,
+        scenariosDir,
+      );
+      if (resolvedScenario) {
+        sections.push(`[Scenario / Premise]\n${resolvedScenario}`);
       }
       if (playthrough.worldState.length > 0) {
         const wsLines = playthrough.worldState.map(
@@ -875,15 +905,29 @@ export const playthroughRoutes: FastifyPluginAsync<
       ? (getPersona(body.personaId, personasDir) ??
         loadDefaultPersona(personasDir))
       : loadDefaultPersona(personasDir);
+    const castTemplates =
+      body.castIds && body.castIds.length
+        ? (resolveCast(body.castIds, charactersDir) ?? [])
+        : [];
+    const scenarioCard = body.scenarioId?.trim()
+      ? getScenario(body.scenarioId.trim(), scenariosDir)
+      : null;
+    const composedScenario = composeScenarioContext(
+      {
+        scenarioDescription: body.setting,
+        playerCharacter: { name: selectedPersona.name },
+      },
+      scenarioCard,
+      castTemplates.map((t) => t.name),
+    );
     const preferences: ScenarioPreferences = {
       name: body.name,
-      setting: body.setting,
+      setting: composedScenario || body.setting,
       allowAdditionalCharacters,
       generateOpeningChoices: openingChoices,
       playerName: selectedPersona.name,
     };
-    if (body.castIds && body.castIds.length) {
-      const castTemplates = resolveCast(body.castIds, charactersDir) ?? [];
+    if (castTemplates.length) {
       preferences.cast = castTemplates.map((t) => ({
         name: t.name,
         summary: t.summary,
@@ -929,7 +973,16 @@ export const playthroughRoutes: FastifyPluginAsync<
           body.setting,
           /* includeOpening */ true,
           allowAdditionalCharacters,
-          { personasDir, charactersDir },
+          {
+            personasDir,
+            charactersDir,
+            scenariosDir,
+            ...(body.scenarioId !== undefined
+              ? { scenarioId: body.scenarioId }
+              : {}),
+            ...(body.tags !== undefined ? { tags: body.tags } : {}),
+            ...(body.presetId !== undefined ? { presetId: body.presetId } : {}),
+          },
         );
         updatePlaythroughRecord(dataDir, playthrough);
         return reply.code(201).send({
@@ -953,7 +1006,16 @@ export const playthroughRoutes: FastifyPluginAsync<
         body.setting,
         /* includeOpening */ false,
         allowAdditionalCharacters,
-        { personasDir, charactersDir },
+        {
+          personasDir,
+          charactersDir,
+          scenariosDir,
+          ...(body.scenarioId !== undefined
+            ? { scenarioId: body.scenarioId }
+            : {}),
+          ...(body.tags !== undefined ? { tags: body.tags } : {}),
+          ...(body.presetId !== undefined ? { presetId: body.presetId } : {}),
+        },
       );
 
       if (openingMode === "fleshedOut") {
@@ -975,9 +1037,10 @@ export const playthroughRoutes: FastifyPluginAsync<
               fleshed,
               char,
               contextWindow,
-              getLorebookLookup
-                ? { getLorebook: getLorebookLookup }
-                : undefined,
+              {
+                ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+                getScenario: getScenarioLookup,
+              },
             );
             let content = await characterProvider.generateCharacterSheet(
               {
@@ -1035,7 +1098,11 @@ export const playthroughRoutes: FastifyPluginAsync<
       );
       const result = await executeTurn(
         fleshed,
-        buildOpeningPrompt(body.setting, seed, allowAdditionalCharacters),
+        buildOpeningPrompt(
+          resolvePlaythroughScenarioText(fleshed, scenariosDir) || body.setting,
+          seed,
+          allowAdditionalCharacters,
+        ),
         provider,
         openingChoices,
         contextWindow,
@@ -1049,6 +1116,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
           embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          getScenario: getScenarioLookup,
           reserveOutputTokens: openingMetering.reserveOutputTokens,
           ...(openingMetering.jsonMode !== undefined
             ? { jsonMode: openingMetering.jsonMode }
@@ -1104,6 +1172,7 @@ export const playthroughRoutes: FastifyPluginAsync<
 
   const UpdatePlaythroughContextBody = z
     .object({
+      scenarioId: z.string().nullable().optional(),
       scenarioDescription: z.string().optional(),
       lorebookIds: z.array(z.string()).optional(),
       authorNote: AuthorNoteSchema.nullable().optional(),
@@ -1112,6 +1181,7 @@ export const playthroughRoutes: FastifyPluginAsync<
     })
     .refine(
       (body) =>
+        body.scenarioId !== undefined ||
         body.scenarioDescription !== undefined ||
         body.lorebookIds !== undefined ||
         body.authorNote !== undefined ||
@@ -1120,7 +1190,10 @@ export const playthroughRoutes: FastifyPluginAsync<
       { message: "At least one context field must be provided" },
     );
 
-  app.put("/api/playthroughs/:id/context", async (request, reply) => {
+  const handleUpdatePlaythroughContext = async (
+    request: { params: unknown; body: unknown },
+    reply: import("fastify").FastifyReply,
+  ) => {
     const params = z.object({ id: z.string() }).parse(request.params);
     const body = parseRouteBody(
       UpdatePlaythroughContextBody,
@@ -1157,7 +1230,10 @@ export const playthroughRoutes: FastifyPluginAsync<
       return reply.code(result.status).send({ error: result.error });
     }
     return result.state;
-  });
+  };
+
+  app.put("/api/playthroughs/:id/context", handleUpdatePlaythroughContext);
+  app.patch("/api/playthroughs/:id/context", handleUpdatePlaythroughContext);
 
   app.post(
     "/api/playthroughs/:id/world-state-action",
@@ -1281,6 +1357,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           scope: body.scope,
           recentCount: body.recentCount,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          getScenario: getScenarioLookup,
         },
       );
       if (controller.signal.aborted) return;
@@ -1323,6 +1400,7 @@ export const playthroughRoutes: FastifyPluginAsync<
           scope: body.scope,
           recentCount: body.recentCount,
           ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+          getScenario: getScenarioLookup,
         },
       );
       if (controller.signal.aborted) return;
@@ -1386,6 +1464,7 @@ export const playthroughRoutes: FastifyPluginAsync<
             recentCount: body.recentCount,
             maxTokens,
             ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+            getScenario: getScenarioLookup,
           },
         },
         controller.signal,
@@ -1522,6 +1601,7 @@ export const playthroughRoutes: FastifyPluginAsync<
         globalRegexScripts: loadAppSettings(settingsDir).globalRegexScripts,
         embeddingProvider: manager.getEmbeddingProvider?.() ?? null,
         ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+        getScenario: getScenarioLookup,
         expectedMessages,
         reserveOutputTokens: chapterConfig?.maxTokens ?? maxTokens,
         ...(chapterConfig?.jsonMode !== undefined

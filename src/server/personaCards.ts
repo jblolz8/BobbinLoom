@@ -7,12 +7,19 @@ import {
   type PlayerPersona,
 } from "../schemas";
 import {
+  encodeWebpBlomChunk,
+  ensurePngBytes,
+  ensureWebpBytes,
+  extractWebpBlomChunk,
+  isWebpBuffer,
+} from "./cards/cardMedia";
+import {
   encodePngCharaChunk,
   extractCharaPayload,
   PNG_SIG,
   parseCharaJsonPayload,
 } from "./characterCards/pngText";
-import { transcodeToPng, transcodeToWebp } from "./imageTranscode";
+import { transcodeToWebp } from "./imageTranscode";
 import {
   createPersonaRecord,
   getPersona,
@@ -21,9 +28,9 @@ import {
   savePersonaAvatar,
 } from "./store";
 
-export { encodePngCharaChunk };
-
-const WEBP_BLOM_FOURCC = "BLOM";
+export { encodePngCharaChunk, isWebpBuffer };
+export const extractWebpPersonaChunk = extractWebpBlomChunk;
+export const encodeWebpPersonaChunk = encodeWebpBlomChunk;
 
 const PersonaDataFieldsSchema = z.object({
   name: z.string().trim().min(1),
@@ -48,115 +55,6 @@ export type PersonaCardPayload = {
     profileBase64?: string;
   };
 };
-
-export function isWebpBuffer(bytes: Buffer): boolean {
-  return (
-    bytes.length >= 12 &&
-    bytes.toString("ascii", 0, 4) === "RIFF" &&
-    bytes.toString("ascii", 8, 12) === "WEBP"
-  );
-}
-
-/** Strip any existing `BLOM` chunk from a RIFF WebP buffer and return clean image bytes + extracted JSON string. */
-export function extractWebpPersonaChunk(webpBytes: Buffer): {
-  jsonPayload: string | null;
-  cleanWebpBytes: Buffer;
-} {
-  if (!isWebpBuffer(webpBytes)) {
-    return { jsonPayload: null, cleanWebpBytes: webpBytes };
-  }
-
-  const keptChunks: Buffer[] = [];
-  let foundPayload: string | null = null;
-  let offset = 12;
-
-  while (offset + 8 <= webpBytes.length) {
-    const fourCC = webpBytes.toString("ascii", offset, offset + 4);
-    const chunkSize = webpBytes.readUInt32LE(offset + 4);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + chunkSize;
-    const paddedSize = chunkSize + (chunkSize % 2);
-    const nextOffset = dataStart + paddedSize;
-
-    if (dataEnd > webpBytes.length) break;
-
-    if (fourCC === WEBP_BLOM_FOURCC) {
-      const raw = webpBytes.subarray(dataStart, dataEnd).toString("utf8");
-      try {
-        // Support either raw UTF-8 JSON or base64-encoded JSON
-        foundPayload = raw.trim().startsWith("{")
-          ? raw
-          : Buffer.from(raw, "base64").toString("utf8");
-      } catch {
-        foundPayload = null;
-      }
-    } else {
-      const sliceEnd = Math.min(nextOffset, webpBytes.length);
-      keptChunks.push(webpBytes.subarray(offset, sliceEnd));
-      if (sliceEnd < nextOffset) {
-        keptChunks.push(Buffer.from([0]));
-      }
-    }
-
-    offset = nextOffset;
-  }
-
-  const body = Buffer.concat(keptChunks);
-  const header = Buffer.alloc(12);
-  header.write("RIFF", 0, 4, "ascii");
-  header.writeUInt32LE(4 + body.length, 4);
-  header.write("WEBP", 8, 4, "ascii");
-
-  return {
-    jsonPayload: foundPayload,
-    cleanWebpBytes: Buffer.concat([header, body]),
-  };
-}
-
-/** Append a `BLOM` metadata chunk to a RIFF WebP buffer and update the RIFF container size. */
-export function encodeWebpPersonaChunk(
-  webpBytes: Buffer,
-  jsonPayload: string,
-): Buffer {
-  const { cleanWebpBytes } = extractWebpPersonaChunk(webpBytes);
-  if (!isWebpBuffer(cleanWebpBytes)) {
-    throw new Error("Invalid WebP buffer");
-  }
-
-  const payloadBytes = Buffer.from(jsonPayload, "utf8");
-  const padByte =
-    payloadBytes.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0);
-  const chunkHeader = Buffer.alloc(8);
-  chunkHeader.write(WEBP_BLOM_FOURCC, 0, 4, "ascii");
-  chunkHeader.writeUInt32LE(payloadBytes.length, 4);
-
-  const combined = Buffer.concat([
-    cleanWebpBytes,
-    chunkHeader,
-    payloadBytes,
-    padByte,
-  ]);
-  combined.writeUInt32LE(combined.length - 8, 4);
-  return combined;
-}
-
-async function ensurePngBytes(imageBytes: Buffer): Promise<Buffer> {
-  if (imageBytes.length >= 8 && imageBytes.subarray(0, 8).equals(PNG_SIG)) {
-    return imageBytes;
-  }
-  return transcodeToPng(imageBytes);
-}
-
-async function ensureWebpBytes(imageBytes: Buffer): Promise<Buffer> {
-  if (isWebpBuffer(imageBytes)) {
-    return imageBytes;
-  }
-  const transcoded = await transcodeToWebp(imageBytes, "webp", 90);
-  if (isWebpBuffer(transcoded.bytes)) {
-    return transcoded.bytes;
-  }
-  throw new Error("Could not encode portrait image to WebP");
-}
 
 export type ExportedPersonaPackage = {
   buffer: Buffer;

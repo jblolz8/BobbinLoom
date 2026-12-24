@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { z } from "zod";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import {
   createCharacterTemplateRecord,
+  createScenario,
   deleteCharacterTemplateRecord,
   detachCharacterCcv2Source,
   duplicateCharacterTemplateRecord,
@@ -16,10 +17,12 @@ import {
   mutatePlaythroughAsync,
   restoreCharacterOriginalAvatar,
   saveCharacterAvatar,
+  saveScenarioCover,
   updateCharacterTemplateRecord,
   withPlaythroughLock,
 } from "../store";
 import { displayTitle, normalizeCreator } from "../../engine/characterCards";
+import { copyCharacterToScenarioRecord } from "../../engine/scenarioCards";
 import { commitHeadSwipeState } from "../../engine/engine";
 import { parseCard } from "../characterCards/parseCard";
 import {
@@ -104,6 +107,7 @@ export type CharacterRoutesOptions = {
   dataDir?: string;
   imagesDir?: string;
   charactersDir?: string;
+  scenariosDir?: string;
   lorebooksDir?: string;
   settingsDir?: string;
   providerManager?: Pick<ProviderManager, "getProvider" | "getTagProvider"> &
@@ -121,6 +125,7 @@ export const characterRoutes: FastifyPluginAsync<
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir;
   const charactersDir = options.charactersDir;
+  const scenariosDir = options.scenariosDir;
   const lorebooksDir = options.lorebooksDir;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
   const providerManager = options.providerManager ?? defaultProviderManager;
@@ -161,6 +166,37 @@ export const characterRoutes: FastifyPluginAsync<
     if (!duplicated)
       return reply.code(404).send({ error: "Character not found" });
     return reply.code(201).send(duplicated);
+  });
+
+  // Non-destructive copy from Character Library into Scenario Library (ADR-0004).
+  app.post("/api/characters/:id/copy-to-scenario", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const template = getCharacterTemplate(params.id, charactersDir);
+    if (!template) {
+      return reply.code(404).send({ error: "Character not found" });
+    }
+    const scenarioInput = copyCharacterToScenarioRecord(template);
+    let created = createScenario(scenarioInput, scenariosDir);
+    const portraitPath = getCharacterAvatarPath(
+      params.id,
+      "portrait",
+      charactersDir,
+    );
+    if (portraitPath) {
+      try {
+        const bytes = readFileSync(portraitPath);
+        const ext = portraitPath.split(".").pop()?.toLowerCase() ?? "png";
+        created =
+          (await saveScenarioCover(created.id, bytes, ext, scenariosDir)) ??
+          created;
+      } catch (err) {
+        console.warn(
+          `[scenarios] failed to copy character ${params.id} portrait to scenario ${created.id}:`,
+          err,
+        );
+      }
+    }
+    return reply.code(201).send({ record: created });
   });
 
   app.post("/api/characters/:id/detach-ccv2", async (request, reply) => {

@@ -1,6 +1,7 @@
 import { expandUserMacro } from "../../engine/macros";
-import type { Playthrough } from "../../schemas";
+import type { Playthrough, ScenarioCard } from "../../schemas";
 import type { ResolvedProviderConfig } from "../providerConfig";
+import { resolvePlaythroughScenarioText } from "../stores/scenarios";
 import { completionValidator, stripThinkBlocks } from "./patchParser";
 import {
   compilePlayerPersona,
@@ -17,6 +18,8 @@ import {
 export type ImpersonateInput = {
   playthrough: Playthrough;
   guidance?: string;
+  scenariosDir?: string;
+  getScenario?: (id: string) => ScenarioCard | null;
 };
 
 export type ImpersonateOutput = {
@@ -122,11 +125,15 @@ export function buildImpersonateMessages(
   guidance: string | undefined,
   contextWindow: number,
   reserveOutputTokens: number,
+  scenariosDirOrLookup?: string | ((id: string) => ScenarioCard | null),
 ): CompletionChatMessage[] {
   const playerName = playthrough.playerCharacter.name.trim() || "Player";
   const persona = compilePlayerPersona(playthrough);
   const activeCast = summarizeActiveCast(playthrough);
-  const scenario = playthrough.scenarioDescription?.trim() ?? "";
+  const scenario = resolvePlaythroughScenarioText(
+    playthrough,
+    scenariosDirOrLookup,
+  );
   const trimmedGuidance = guidance?.trim();
   const expandedGuidance = trimmedGuidance
     ? expandUserMacro(trimmedGuidance, playerName)
@@ -227,6 +234,7 @@ export async function impersonatePlayerTurn(
     input.guidance,
     contextWindow,
     reserveOutputTokens,
+    input.getScenario ?? input.scenariosDir,
   );
 
   const result = await runChatCompletion(config, fetchImpl, {

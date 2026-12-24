@@ -496,12 +496,28 @@ export function buildCardGreetingOpening(
   return { message, headSwipeState };
 }
 
+export type Ccv2CardExportInput = Pick<
+  CharacterTemplate,
+  | "name"
+  | "content"
+  | "personality"
+  | "scenario"
+  | "firstMes"
+  | "mesExample"
+  | "creatorNotes"
+  | "alternateGreetings"
+  | "tags"
+  | "creator"
+  | "cardVersion"
+>;
+
 /**
- * Build a spec-compliant `chara_card_v2` payload from a `CharacterTemplate`.
+ * Build a spec-compliant `chara_card_v2` payload from a `CharacterTemplate` or
+ * `ScenarioCard` (via `buildScenarioCcv2Input`).
  * `system_prompt` and `post_history_instructions` are always emitted empty.
  */
 export function buildCcv2CardPayload(
-  template: CharacterTemplate,
+  template: Ccv2CardExportInput,
   options?: { lorebooks?: readonly LorebookFile[] },
 ): Ccv2CardV2Payload {
   const characterBook = options?.lorebooks?.length
@@ -531,4 +547,74 @@ export function buildCcv2CardPayload(
       ...(characterBook ? { character_book: characterBook } : {}),
     },
   };
+}
+
+export type OriginalCcv2ReferenceInput = {
+  ccv2Content?: string;
+  scenario?: string;
+  ccv2Scenario?: string;
+  personality?: string;
+  ccv2Personality?: string;
+  mesExample?: string;
+  ccv2MesExample?: string;
+  firstMes?: string;
+  alternateGreetings?: readonly string[];
+  ccv2CreatorNotes?: string;
+  ccv2Tags?: readonly string[];
+};
+
+/**
+ * Format all 8 preserved original CCv2 fields cleanly for AI Brainstorm
+ * reference (shared by both Character Brainstorm and Scenario Brainstorm).
+ * Returns `""` when none of the 8 fields carry non-empty content.
+ */
+export function formatOriginalCcv2Reference(
+  card: OriginalCcv2ReferenceInput,
+): string {
+  const sections: string[] = [];
+
+  const description = card.ccv2Content?.trim();
+  if (description) {
+    sections.push(`[Original Description]\n${description}`);
+  }
+
+  const scenario = card.ccv2Scenario?.trim() || card.scenario?.trim();
+  if (scenario) {
+    sections.push(`[Original Scenario]\n${scenario}`);
+  }
+
+  const personality = card.ccv2Personality?.trim() || card.personality?.trim();
+  if (personality) {
+    sections.push(`[Original Personality]\n${personality}`);
+  }
+
+  const mesExample = card.ccv2MesExample?.trim() || card.mesExample?.trim();
+  if (mesExample) {
+    sections.push(`[Original Example Dialogue]\n${mesExample}`);
+  }
+
+  const firstMes = card.firstMes?.trim();
+  if (firstMes) {
+    sections.push(`[Original First Message]\n${firstMes}`);
+  }
+
+  const altGreetings = normalizeStringList(card.alternateGreetings);
+  if (altGreetings && altGreetings.length > 0) {
+    const formattedAlts = altGreetings
+      .map((g, idx) => `${idx + 1}. ${g}`)
+      .join("\n\n");
+    sections.push(`[Original Alternate Greetings]\n${formattedAlts}`);
+  }
+
+  const creatorNotes = card.ccv2CreatorNotes?.trim();
+  if (creatorNotes) {
+    sections.push(`[Original Creator Notes]\n${creatorNotes}`);
+  }
+
+  const tags = normalizeStringList(card.ccv2Tags);
+  if (tags && tags.length > 0) {
+    sections.push(`[Original Tags]\n${tags.join(", ")}`);
+  }
+
+  return sections.join("\n\n");
 }

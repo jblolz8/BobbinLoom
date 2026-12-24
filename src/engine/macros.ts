@@ -1,16 +1,16 @@
 /** Runtime-only macro expansion (D10) and sequential ST-compatible prompt macro bus.
  *  Source data is never modified. */
 import { sortPlaythroughTags } from "./playthroughTagTaxonomy";
+import { ENGINE_MARKER_IDS } from "./promptTimeline";
 
 /**
  * These carry `/g`, so `String.replace` resets `lastIndex` on every call and reuse
  * here is safe. Anything reaching for `.test()` or `.exec()` must build its own
  * regex rather than use these.
  */
-const CHAR_RE = /\{\{\s*char\s*\}\}/gi;
+const CHAR_OR_USER_RE = /\{\{\s*(char|user)\s*\}\}/gi;
 const USER_RE = /\{\{\s*user\s*\}\}/gi;
 const PLAYTHROUGH_TAGS_RE = /\{\{\s*playthroughTags\s*\}\}/gi;
-const TRIM_MACRO_RE = /(?:\r?\n)*\{\{\s*trim\s*\}\}(?:\r?\n)*/gi;
 
 export const EMPTY_PLAYTHROUGH_TAGS_FALLBACK =
   "determined by the scenario and story so far";
@@ -22,9 +22,9 @@ export function expandMacros(
   charName: string,
   playerName: string,
 ): string {
-  return text
-    .replace(CHAR_RE, () => charName)
-    .replace(USER_RE, () => playerName);
+  return text.replace(CHAR_OR_USER_RE, (_match, name: string) =>
+    name.toLowerCase() === "char" ? charName : playerName,
+  );
 }
 
 /** `{{user}}` only; `{{char}}` is deliberately left literal. For shared or ownerless
@@ -174,7 +174,9 @@ function evaluateSingleMacro(
   emittedSurfaces: Set<EmittedSurface>,
   unknownMacros: Set<string>,
   rng: () => number,
+  shield: (value: string) => string,
   unshield: (value: string) => string,
+  sentinelStart: string,
 ): string | null {
   const rawTrimmed = inner.trim();
   // Comments: `{{// ...}}`
@@ -187,15 +189,19 @@ function evaluateSingleMacro(
   }
 
   const { name, args } = splitMacroParts(inner);
+  const shieldIfNeeded = (val: string): string =>
+    val.includes("{{") || val.includes(sentinelStart) ? shield(val) : val;
 
   switch (name) {
     case "user":
-      return ctx.userName ?? "{{user}}";
+      return shieldIfNeeded(ctx.userName ?? "{{user}}");
     case "char":
-      return ctx.charName !== undefined ? ctx.charName : "{{char}}";
+      return shieldIfNeeded(
+        ctx.charName !== undefined ? ctx.charName : "{{char}}",
+      );
     case "group":
     case "charifnotgroup":
-      return ctx.groupNames ?? ctx.charName ?? "";
+      return shieldIfNeeded(ctx.groupNames ?? ctx.charName ?? "");
     case "playthroughtags":
       return formatPlaythroughTagsMacro(ctx.playthroughTags);
     case "description":
@@ -219,7 +225,7 @@ function evaluateSingleMacro(
     case "scenario": {
       const value = ctx.scenario ?? "";
       if (value.trim()) emittedSurfaces.add("scenario");
-      return value;
+      return value ? shield(value) : "";
     }
     case "wibefore":
     case "worldinfobefore": {
@@ -245,11 +251,11 @@ function evaluateSingleMacro(
     case "maxresponse":
       return ctx.maxResponse !== undefined ? String(ctx.maxResponse) : "";
     case "lastmessage":
-      return ctx.lastMessage ?? "";
+      return shieldIfNeeded(ctx.lastMessage ?? "");
     case "lastcharmessage":
-      return ctx.lastCharMessage ?? "";
+      return shieldIfNeeded(ctx.lastCharMessage ?? "");
     case "lastusermessage":
-      return ctx.lastUserMessage ?? "";
+      return shieldIfNeeded(ctx.lastUserMessage ?? "");
     case "lastmessageid":
       return ctx.lastMessageId !== undefined ? String(ctx.lastMessageId) : "";
     case "firstincludedmessageid":
@@ -264,7 +270,8 @@ function evaluateSingleMacro(
     }
     case "getvar": {
       const key = (args[0] ?? "").trim();
-      return key ? (vars.get(key) ?? "") : "";
+      const val = key ? (vars.get(key) ?? "") : "";
+      return shieldIfNeeded(val);
     }
     case "addvar": {
       const key = (args[0] ?? "").trim();
@@ -329,32 +336,155 @@ function evaluateSingleMacro(
   }
 }
 
+const PUA_BASE = 0xe000;
+const PUA_SPAN = 256;
+
+function markPuaChars(text: string | undefined, used: Uint8Array): void {
+  if (!text) return;
+  for (let i = 0; i < text.length; i += 1) {
+    const offset = text.charCodeAt(i) - PUA_BASE;
+    if (offset >= 0 && offset < PUA_SPAN) {
+      used[offset] = 1;
+    }
+  }
+}
+
+function buildContextPuaBitmap(ctx: PromptMacroContext): Uint8Array {
+  const used = new Uint8Array(PUA_SPAN);
+  markPuaChars(ctx.userName, used);
+  markPuaChars(ctx.charName, used);
+  markPuaChars(ctx.groupNames, used);
+  markPuaChars(ctx.charDescription, used);
+  markPuaChars(ctx.charPersonality, used);
+  markPuaChars(ctx.personaDescription, used);
+  markPuaChars(ctx.scenario, used);
+  markPuaChars(ctx.worldInfoBefore, used);
+  markPuaChars(ctx.worldInfoAfter, used);
+  markPuaChars(ctx.mesExamples, used);
+  markPuaChars(ctx.lastMessage, used);
+  markPuaChars(ctx.lastCharMessage, used);
+  markPuaChars(ctx.lastUserMessage, used);
+  if (ctx.playthroughTags) {
+    for (const tag of ctx.playthroughTags) {
+      markPuaChars(tag, used);
+    }
+  }
+  return used;
+}
+
+function stringSourceContains(
+  needle: string,
+  text: string,
+  ctx: PromptMacroContext,
+  vars: Map<string, string>,
+): boolean {
+  if (text.includes(needle)) return true;
+  if (ctx.userName?.includes(needle)) return true;
+  if (ctx.charName?.includes(needle)) return true;
+  if (ctx.groupNames?.includes(needle)) return true;
+  if (ctx.charDescription?.includes(needle)) return true;
+  if (ctx.charPersonality?.includes(needle)) return true;
+  if (ctx.personaDescription?.includes(needle)) return true;
+  if (ctx.scenario?.includes(needle)) return true;
+  if (ctx.worldInfoBefore?.includes(needle)) return true;
+  if (ctx.worldInfoAfter?.includes(needle)) return true;
+  if (ctx.mesExamples?.includes(needle)) return true;
+  if (ctx.lastMessage?.includes(needle)) return true;
+  if (ctx.lastCharMessage?.includes(needle)) return true;
+  if (ctx.lastUserMessage?.includes(needle)) return true;
+  if (ctx.playthroughTags) {
+    for (const tag of ctx.playthroughTags) {
+      if (tag.includes(needle)) return true;
+    }
+  }
+  for (const val of vars.values()) {
+    if (val.includes(needle)) return true;
+  }
+  return false;
+}
+
 /**
- * Evaluate `{{...}}` macros inside a single string, resolving nested braces
- * innermost-first (capped to prevent runaway recursion), then collapsing `{{trim}}`.
+ * Pick per-call unforgeable sentinel delimiters absent from `text`, `ctx`, and `vars`
+ * using a single-pass `Uint8Array(256)` PUA occupancy bitmap (preferring a single
+ * unused code unit that cannot be forged via split concatenation).
  */
-export function expandPromptMacrosInText(
+function chooseSentinelDelimiters(
+  text: string,
+  ctx: PromptMacroContext,
+  vars: Map<string, string>,
+  precomputedCtxUsed?: Uint8Array,
+): { start: string; end: string } {
+  const used = precomputedCtxUsed
+    ? new Uint8Array(precomputedCtxUsed)
+    : buildContextPuaBitmap(ctx);
+  markPuaChars(text, used);
+  for (const val of vars.values()) {
+    markPuaChars(val, used);
+  }
+  for (let offset = 0; offset < PUA_SPAN; offset += 1) {
+    if (used[offset] === 0) {
+      const ch = String.fromCharCode(PUA_BASE + offset);
+      return { start: ch, end: ch };
+    }
+  }
+  let nonce = 0;
+  while (true) {
+    const start = `\uE000BL${nonce}_`;
+    const end = `_${nonce}LB\uE001`;
+    if (
+      !stringSourceContains(start, text, ctx, vars) &&
+      !stringSourceContains(end, text, ctx, vars)
+    ) {
+      return { start, end };
+    }
+    nonce += 1;
+  }
+}
+
+function expandPromptMacrosInTextInternal(
   text: string,
   ctx: PromptMacroContext,
   vars: Map<string, string>,
   emittedSurfaces: Set<EmittedSurface>,
   unknownMacros: Set<string>,
-  rng: () => number = ctx.rng ?? Math.random,
+  rng: () => number,
+  precomputedCtxUsed?: Uint8Array,
 ): string {
   if (!text || !text.includes("{{")) return text;
 
   let current = text;
+  const { start: sentinelStart, end: sentinelEnd } = chooseSentinelDelimiters(
+    text,
+    ctx,
+    vars,
+    precomputedCtxUsed,
+  );
+  const trimSentinel = `${sentinelStart}T${sentinelEnd}`;
+  let sentinelRe: RegExp | null = null;
+
   // Iteratively resolve innermost `{{...}}` spans (no nested `{{` or `}}` inside).
-  // Unknown macros are temporarily shielded with placeholders so they stay literal
-  // without stalling outer loops.
+  // Unknown macros and pre-expanded surfaces like `{{scenario}}` are shielded with
+  // per-call unforgeable placeholders so they stay literal without 8-pass
+  // double-evaluation, stalling outer loops, or colliding with literal PUA text.
   const shielded: string[] = [];
-  const unshield = (value: string): string =>
-    shielded.length === 0 || !value.includes("\uE000")
-      ? value
-      : value.replace(
-          /\uE000MACRO_(\d+)\uE001/g,
-          (_m, idx) => shielded[Number(idx)] ?? "",
-        );
+  const shield = (value: string): string => {
+    const token = `${sentinelStart}M${shielded.length}${sentinelEnd}`;
+    shielded.push(value);
+    return token;
+  };
+  const unshield = (value: string): string => {
+    if (!value.includes(sentinelStart)) return value;
+    if (!sentinelRe) {
+      sentinelRe = new RegExp(
+        `${sentinelStart}(T|M(\\d+))${sentinelEnd}`,
+        "g",
+      );
+    }
+    return value.replace(sentinelRe, (_m, kind: string, idx?: string) => {
+      if (kind === "T") return "{{trim}}";
+      return shielded[Number(idx)] ?? "";
+    });
+  };
   const INNERMOST_RE = /\{\{((?:(?!\{\{|\}\})[\s\S])*)\}\}/g;
 
   for (let pass = 0; pass < 8; pass += 1) {
@@ -367,19 +497,17 @@ export function expandPromptMacrosInText(
         emittedSurfaces,
         unknownMacros,
         rng,
+        shield,
         unshield,
+        sentinelStart,
       );
       if (evaluated === null) {
-        const token = `\uE000MACRO_${shielded.length}\uE001`;
-        shielded.push(full);
         changed = true;
-        return token;
+        return shield(unshield(full));
       }
       if (evaluated === "{{trim}}") {
-        const token = `\uE000MACRO_${shielded.length}\uE001`;
-        shielded.push("{{trim}}");
         changed = true;
-        return token;
+        return trimSentinel;
       }
       changed = true;
       return evaluated;
@@ -387,15 +515,44 @@ export function expandPromptMacrosInText(
     if (!changed) break;
   }
 
-  // Restore shielded literal/trim tokens.
-  current = unshield(current);
+  // Collapse template `{{trim}}` markers and adjacent newlines BEFORE restoring
+  // shielded surfaces so literal `{{trim}}` inside `{{scenario}}` stays byte-identical.
+  if (current.includes(trimSentinel)) {
+    const trimSentinelRe = new RegExp(
+      `(?:\\r?\\n)*${trimSentinel}(?:\\r?\\n)*`,
+      "g",
+    );
+    current = current.replace(trimSentinelRe, "");
+  }
 
-  // Collapse `{{trim}}` and any adjacent newlines (mirrors ST MacroEngine.js:L313-L315).
-  if (current.includes("{{")) {
-    current = current.replace(TRIM_MACRO_RE, "");
+  // Restore shielded literal/pre-expanded tokens in a single non-re-scanning pass.
+  if (shielded.length > 0 || current.includes(sentinelStart)) {
+    current = unshield(current);
   }
 
   return current;
+}
+
+/**
+ * Evaluate `{{...}}` macros inside a single string, resolving nested braces
+ * innermost-first (capped to prevent runaway recursion), then collapsing `{{trim}}`.
+ */
+export function expandPromptMacrosInText(
+  text: string,
+  ctx: PromptMacroContext,
+  vars: Map<string, string>,
+  emittedSurfaces: Set<EmittedSurface>,
+  unknownMacros: Set<string>,
+  rng: () => number = ctx.rng ?? Math.random,
+): string {
+  return expandPromptMacrosInTextInternal(
+    text,
+    ctx,
+    vars,
+    emittedSurfaces,
+    unknownMacros,
+    rng,
+  );
 }
 
 /**
@@ -412,40 +569,44 @@ export function evaluatePromptMacros(
   const unknownMacros = new Set<string>();
   const resolvedContentById = new Map<string, string>();
   const rng = ctx.rng ?? Math.random;
+  let ctxPuaBitmap: Uint8Array | undefined;
 
   for (const entry of entries) {
     if (!entry.enabled) continue;
     if (entry.marker) {
       // Record Engine Marker surface emission when its compiled content is non-empty.
       if (
-        entry.id === "charDescription" &&
+        entry.id === ENGINE_MARKER_IDS.CHAR_DESCRIPTION &&
         (ctx.charDescription ?? "").trim()
       ) {
         emittedSurfaces.add("charDescription");
       } else if (
-        entry.id === "personaDescription" &&
+        entry.id === ENGINE_MARKER_IDS.PERSONA_DESCRIPTION &&
         (ctx.personaDescription ?? "").trim()
       ) {
         emittedSurfaces.add("personaDescription");
       } else if (
-        entry.id === "charPersonality" &&
+        entry.id === ENGINE_MARKER_IDS.CHAR_PERSONALITY &&
         (ctx.charPersonality ?? "").trim()
       ) {
         emittedSurfaces.add("charPersonality");
       } else if (
-        entry.id === "dialogueExamples" &&
+        entry.id === ENGINE_MARKER_IDS.DIALOGUE_EXAMPLES &&
         (ctx.mesExamples ?? "").trim()
       ) {
         emittedSurfaces.add("mesExamples");
-      } else if (entry.id === "scenario" && (ctx.scenario ?? "").trim()) {
+      } else if (
+        entry.id === ENGINE_MARKER_IDS.SCENARIO &&
+        (ctx.scenario ?? "").trim()
+      ) {
         emittedSurfaces.add("scenario");
       } else if (
-        entry.id === "worldInfoBefore" &&
+        entry.id === ENGINE_MARKER_IDS.WORLD_INFO_BEFORE &&
         (ctx.worldInfoBefore ?? "").trim()
       ) {
         emittedSurfaces.add("worldInfoBefore");
       } else if (
-        entry.id === "worldInfoAfter" &&
+        entry.id === ENGINE_MARKER_IDS.WORLD_INFO_AFTER &&
         (ctx.worldInfoAfter ?? "").trim()
       ) {
         emittedSurfaces.add("worldInfoAfter");
@@ -453,15 +614,23 @@ export function evaluatePromptMacros(
       continue;
     }
 
-    const resolved = expandPromptMacrosInText(
-      entry.content,
-      ctx,
-      vars,
-      emittedSurfaces,
-      unknownMacros,
-      rng,
-    );
-    resolvedContentById.set(entry.id, resolved);
+    if (entry.content.includes("{{")) {
+      if (!ctxPuaBitmap) {
+        ctxPuaBitmap = buildContextPuaBitmap(ctx);
+      }
+      const resolved = expandPromptMacrosInTextInternal(
+        entry.content,
+        ctx,
+        vars,
+        emittedSurfaces,
+        unknownMacros,
+        rng,
+        ctxPuaBitmap,
+      );
+      resolvedContentById.set(entry.id, resolved);
+    } else {
+      resolvedContentById.set(entry.id, entry.content);
+    }
   }
 
   return {

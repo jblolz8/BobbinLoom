@@ -3,7 +3,10 @@ import { buildCcv2CardPayload } from "../../engine/ccv2Interop";
 import { displayTitle } from "../../engine/characterCards";
 import { sanitizeFilenameSlug } from "../../engine/promptEditorState";
 import type { LorebookFile } from "../../schemas";
-import { loadSharp, transcodeToPng } from "../imageTranscode";
+import {
+  createMinimalPlaceholderPng,
+  ensurePngBytes,
+} from "../cards/cardMedia";
 import {
   CHARACTERS_DIR,
   getCharacterAvatarPath,
@@ -11,7 +14,7 @@ import {
   getLorebook,
   LOREBOOKS_DIR,
 } from "../store";
-import { encodePngCharaChunk, PNG_SIG } from "./pngText";
+import { encodePngCharaChunk } from "./pngText";
 
 export type ExportCcv2Options = {
   format: "png" | "json";
@@ -25,20 +28,6 @@ export type ExportedCcv2Card = {
   actualFormat: "png" | "json";
 };
 
-async function createMinimalPlaceholderPng(): Promise<Buffer> {
-  const sharp = loadSharp();
-  return sharp({
-    create: {
-      width: 400,
-      height: 600,
-      channels: 4,
-      background: { r: 26, g: 34, b: 52, alpha: 1 },
-    },
-  })
-    .png()
-    .toBuffer();
-}
-
 async function resolveCardPngImage(
   id: string,
   charactersDir: string,
@@ -46,10 +35,7 @@ async function resolveCardPngImage(
   const portraitPath = getCharacterAvatarPath(id, "portrait", charactersDir);
   if (portraitPath) {
     const rawBytes = readFileSync(portraitPath);
-    if (rawBytes.length >= 8 && rawBytes.subarray(0, 8).equals(PNG_SIG)) {
-      return rawBytes;
-    }
-    return transcodeToPng(rawBytes);
+    return ensurePngBytes(rawBytes);
   }
   return createMinimalPlaceholderPng();
 }

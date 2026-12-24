@@ -31,6 +31,7 @@ import type {
   Playthrough,
   PromptConfig,
   RegexScript,
+  ScenarioCard,
   ScenarioSeed,
   StatePatch,
   SwipeCandidate,
@@ -54,6 +55,7 @@ import {
   getPlaythroughRecord,
   getPlaythroughRecordAsync,
   mutatePlaythroughAsync,
+  resolvePlaythroughScenarioText,
   updatePlaythroughRecord,
 } from "./store";
 import { buildFleshOutStoryContext } from "./stateActions";
@@ -139,6 +141,8 @@ export type RetryAssistantTurnOptions = {
   reserveOutputTokens?: number;
   jsonMode?: TextJsonMode;
   calibrationKey?: string;
+  /** Injectable scenario lookup for fallback prompt metering & inline character flesh-out. */
+  getScenario?: (id: string) => ScenarioCard | null;
   /** Optional preloaded playthrough + validated target (used by `/retry/stream`
    *  after pre-hijack validation to avoid a redundant synchronous disk read). */
   preloaded?: {
@@ -182,6 +186,8 @@ export type TurnOptions = {
   signal?: AbortSignal;
   /** Injectable lorebook lookup for headless tests (defaults to disk `getLorebook`). */
   getLorebook?: (id: string) => LorebookFile | null;
+  /** Injectable scenario lookup for fallback prompt assembly & inline character flesh-out. */
+  getScenario?: (id: string) => ScenarioCard | null;
   /** Global Regex Scripts (stored in AppSettings) applied on Prompt-Only fallback metering. */
   globalRegexScripts?: RegexScript[];
   /** Explicit embeddings provider seam (`null`/absent = Disabled — Keyword Only).
@@ -381,6 +387,14 @@ export function mergeConcurrentPlaythroughEdits(
   if (!baseline) return;
 
   // ── Merge concurrent Live Journal Context edits ──
+  if ((onDisk.scenarioId ?? null) !== (baseline.scenarioId ?? null)) {
+    if (onDisk.scenarioId !== undefined) {
+      nextState.scenarioId = onDisk.scenarioId;
+    } else {
+      delete nextState.scenarioId;
+    }
+  }
+
   if (onDisk.scenarioDescription !== baseline.scenarioDescription) {
     if (onDisk.scenarioDescription !== undefined) {
       nextState.scenarioDescription = onDisk.scenarioDescription;
@@ -1009,8 +1023,15 @@ export async function executeTurn(
             playthrough,
             character,
             options?.contextWindow ?? contextWindow,
-            options?.getLorebook
-              ? { getLorebook: options.getLorebook }
+            options?.getLorebook || options?.getScenario
+              ? {
+                  ...(options.getLorebook
+                    ? { getLorebook: options.getLorebook }
+                    : {}),
+                  ...(options.getScenario
+                    ? { getScenario: options.getScenario }
+                    : {}),
+                }
               : undefined,
           );
           content = await charProvider.generateCharacterSheet(
@@ -1150,6 +1171,7 @@ export async function executeTurn(
         promptConfig ?? { modules: { turn: [] } },
         {
           getLorebook: lookupLorebook,
+          ...(options?.getScenario ? { getScenario: options.getScenario } : {}),
           ...(options?.jsonMode !== undefined
             ? { jsonMode: options.jsonMode }
             : {}),
@@ -1484,6 +1506,7 @@ export async function retryAssistantTurn(
     embeddingProvider,
     captureSwipeCandidate: effectiveMode === "swipe",
     ...(getLorebookLookup ? { getLorebook: getLorebookLookup } : {}),
+    ...(options?.getScenario ? { getScenario: options.getScenario } : {}),
     ...(options?.onStreamEvent ? { onStreamEvent: options.onStreamEvent } : {}),
     ...(options?.reserveOutputTokens !== undefined
       ? { reserveOutputTokens: options.reserveOutputTokens }
@@ -1914,13 +1937,29 @@ function sweepAfterDeleteForward(
 }
 
 export function buildOpeningPrompt(
-  scenarioDescription: string | undefined,
+  scenarioContext:
+    | string
+    | Pick<
+        Playthrough,
+        | "scenarioId"
+        | "scenarioDescription"
+        | "playerCharacter"
+        | "characters"
+        | "activeCharacters"
+      >
+    | undefined,
   seed: ScenarioSeed,
   allowAdditionalCharacters = true,
+  scenariosDirOrLookup?: string | ((id: string) => ScenarioCard | null),
 ): string {
   const parts: string[] = [];
-  if (scenarioDescription?.trim())
-    parts.push(`World context: ${scenarioDescription.trim()}`);
+  const resolvedText =
+    typeof scenarioContext === "string"
+      ? scenarioContext.trim()
+      : scenarioContext
+        ? resolvePlaythroughScenarioText(scenarioContext, scenariosDirOrLookup)
+        : "";
+  if (resolvedText) parts.push(`World context: ${resolvedText}`);
   parts.push(
     "Introduce the scene to the player character. Establish the atmosphere and immediate surroundings. " +
       "Write in second person. Do not take actions on behalf of the player. " +

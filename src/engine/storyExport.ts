@@ -1,11 +1,37 @@
-import type { ChatMessage, Playthrough } from "../schemas";
+import type { ChatMessage, Playthrough, ScenarioCard } from "../schemas";
 import { sanitizeFilenameSlug } from "./promptEditorState";
+import { composeScenarioContext } from "./scenarioCards";
 
 export interface StoryExportOptions {
   /** Include archived chapter summaries under chapter headings (default true). */
   includeChapterSummaries?: boolean;
   /** Include the scenario description header when present (default true). */
   includeScenario?: boolean;
+  /** Optional pre-resolved dual-source scenario text (e.g. from server `resolvePlaythroughScenarioText`). */
+  resolvedScenarioText?: string;
+  /** Optional linked Scenario Card for pure callers to compose dual-source scenario text. */
+  scenarioCard?: Pick<ScenarioCard, "name" | "content"> | null;
+}
+
+function resolveExportScenarioText(
+  playthrough: Playthrough,
+  options: StoryExportOptions,
+): string {
+  if (options.resolvedScenarioText !== undefined) {
+    return options.resolvedScenarioText.trim();
+  }
+  if (options.scenarioCard) {
+    const activeSet = new Set(playthrough.activeCharacters ?? []);
+    const activeCastNames = playthrough.characters
+      .filter((c) => activeSet.has(c.id))
+      .map((c) => c.name);
+    return composeScenarioContext(
+      playthrough,
+      options.scenarioCard,
+      activeCastNames,
+    ).trim();
+  }
+  return playthrough.scenarioDescription?.trim() ?? "";
 }
 
 /**
@@ -103,10 +129,13 @@ export function formatPlaythroughAsMarkdown(
   lines.push(`# ${playthrough.name || "Untitled Story"}`);
   lines.push("");
 
-  if (includeScenario && playthrough.scenarioDescription?.trim()) {
+  const scenarioText = includeScenario
+    ? resolveExportScenarioText(playthrough, options)
+    : "";
+  if (scenarioText) {
     lines.push("## Scenario");
     lines.push("");
-    lines.push(playthrough.scenarioDescription.trim());
+    lines.push(scenarioText);
     lines.push("");
   }
 
@@ -151,10 +180,13 @@ export function formatPlaythroughAsText(
   lines.push("=".repeat(Math.max(3, title.length)));
   lines.push("");
 
-  if (includeScenario && playthrough.scenarioDescription?.trim()) {
+  const scenarioText = includeScenario
+    ? resolveExportScenarioText(playthrough, options)
+    : "";
+  if (scenarioText) {
     lines.push("SCENARIO");
     lines.push("--------");
-    lines.push(playthrough.scenarioDescription.trim());
+    lines.push(scenarioText);
     lines.push("");
   }
 

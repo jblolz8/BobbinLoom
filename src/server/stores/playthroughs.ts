@@ -56,6 +56,7 @@ import {
 } from "../playthroughLock";
 import { resolveCast } from "./characters";
 import { getPersona, loadDefaultPersona } from "./personas";
+import { getScenario } from "./scenarios";
 import {
   copyPlaythroughImages,
   ensureStoreDir,
@@ -78,13 +79,49 @@ export class CardGreetingValidationError extends Error {
 export type PlaythroughCreateDirOptions = {
   personasDir?: string;
   charactersDir?: string;
+  scenariosDir?: string;
 };
 
 export type PlaythroughCreateOptions = PlaythroughCreateDirOptions & {
   cardGreeting?: CardGreetingOption;
+  scenarioId?: string | null;
+  tags?: string[];
   textProviderId?: string | null;
   presetId?: string | null;
 };
+
+function applyCreationMetadataAndGreeting(
+  playthrough: Playthrough,
+  options?: PlaythroughCreateOptions,
+): void {
+  const scenarioId = options?.scenarioId?.trim();
+  if (scenarioId) {
+    playthrough.scenarioId = scenarioId;
+  }
+  if (options?.tags && options.tags.length > 0) {
+    playthrough.tags = sortPlaythroughTags(options.tags);
+  }
+  if (options?.textProviderId) {
+    playthrough.textProviderId = options.textProviderId;
+  }
+  if (options?.presetId) {
+    playthrough.presetId = options.presetId;
+  }
+  if (options?.cardGreeting) {
+    const scenarioCard =
+      options.cardGreeting.source === "scenario"
+        ? getScenario(options.cardGreeting.scenarioId, options.scenariosDir)
+        : undefined;
+    const applied = applyCardGreetingToPlaythrough(
+      playthrough,
+      options.cardGreeting,
+      scenarioCard,
+    );
+    if (!applied.ok) {
+      throw new CardGreetingValidationError(applied.error);
+    }
+  }
+}
 
 export function createBlankPlaythroughRecord(
   dir: string,
@@ -106,21 +143,7 @@ export function createBlankPlaythroughRecord(
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds.length > 0) playthrough.initialCastIds = castIds;
-  if (options?.textProviderId) {
-    playthrough.textProviderId = options.textProviderId;
-  }
-  if (options?.presetId) {
-    playthrough.presetId = options.presetId;
-  }
-  if (options?.cardGreeting) {
-    const applied = applyCardGreetingToPlaythrough(
-      playthrough,
-      options.cardGreeting,
-    );
-    if (!applied.ok) {
-      throw new CardGreetingValidationError(applied.error);
-    }
-  }
+  applyCreationMetadataAndGreeting(playthrough, options);
   updatePlaythroughRecord(dir, playthrough);
   return playthrough;
 }
@@ -145,21 +168,7 @@ export function createPlaythroughRecord(
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds && castIds.length > 0) playthrough.initialCastIds = castIds;
-  if (options?.textProviderId) {
-    playthrough.textProviderId = options.textProviderId;
-  }
-  if (options?.presetId) {
-    playthrough.presetId = options.presetId;
-  }
-  if (options?.cardGreeting) {
-    const applied = applyCardGreetingToPlaythrough(
-      playthrough,
-      options.cardGreeting,
-    );
-    if (!applied.ok) {
-      throw new CardGreetingValidationError(applied.error);
-    }
-  }
+  applyCreationMetadataAndGreeting(playthrough, options);
   updatePlaythroughRecord(dir, playthrough);
   return playthrough;
 }
@@ -180,7 +189,12 @@ export function createPlaythroughFromSeedRecord(
   scenarioDescription?: string,
   includeOpening = true,
   allowAdditionalCharacters = true,
-  dirs?: PlaythroughCreateDirOptions,
+  dirs?: PlaythroughCreateDirOptions & {
+    scenarioId?: string | null;
+    tags?: string[];
+    textProviderId?: string | null;
+    presetId?: string | null;
+  },
 ): Playthrough {
   const persona = personaId
     ? (getPersona(personaId, dirs?.personasDir) ??
@@ -199,6 +213,13 @@ export function createPlaythroughFromSeedRecord(
     playthrough.scenarioDescription = scenarioDescription;
   if (personaId) playthrough.personaId = personaId;
   if (castIds && castIds.length > 0) playthrough.initialCastIds = castIds;
+  const scenarioId = dirs?.scenarioId?.trim();
+  if (scenarioId) playthrough.scenarioId = scenarioId;
+  if (dirs?.tags && dirs.tags.length > 0) {
+    playthrough.tags = sortPlaythroughTags(dirs.tags);
+  }
+  if (dirs?.textProviderId) playthrough.textProviderId = dirs.textProviderId;
+  if (dirs?.presetId) playthrough.presetId = dirs.presetId;
   return playthrough;
 }
 

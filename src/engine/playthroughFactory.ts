@@ -9,6 +9,7 @@ import {
   PlayerPersona,
   Playthrough,
   PromptModuleSet,
+  ScenarioCard,
   ScenarioSeed,
   ImageGenerationSettings,
   TurnSnapshot,
@@ -295,42 +296,81 @@ export function createPlaythroughFromSeed(
   };
 }
 
-export type CardGreetingOption = {
-  /** Template ID of the selected cast member whose greeting starts the playthrough. */
-  characterTemplateId: string;
-  /** 0-based index into that character's collected greetings (`firstMes` + `alternateGreetings`). */
-  greetingIndex?: number;
-};
+export type CardGreetingOption =
+  | {
+      source?: "character";
+      /** Template ID of the selected cast member whose greeting starts the playthrough. */
+      characterTemplateId: string;
+      /** 0-based index into that character's collected greetings (`firstMes` + `alternateGreetings`). */
+      greetingIndex?: number;
+    }
+  | {
+      source: "scenario";
+      /** Scenario Card ID whose greeting starts the playthrough. */
+      scenarioId: string;
+      /** 0-based index into that scenario's collected greetings (`firstMes` + `alternateGreetings`). */
+      greetingIndex?: number;
+    };
+
+export type ScenarioGreetingSource = Pick<
+  ScenarioCard,
+  "id" | "name" | "firstMes" | "alternateGreetings"
+>;
 
 /**
  * Seed a fresh turn-0 playthrough with an expanded Card Greeting (and Phase 9A
- * turn-0 `headSwipeState` when the character has 2+ greetings).
+ * turn-0 `headSwipeState` when the source card has 2+ greetings).
+ * Supports both Character Card greetings (`source?: "character"`) and
+ * Scenario Card greetings (`source: "scenario"`, pure even with 0 cast).
  * Returns `{ ok: true }` when applied, or `{ ok: false, error }` when the
- * template is missing from the playthrough's cast or has no greetings.
+ * source card is missing or has no greetings.
  */
 export function applyCardGreetingToPlaythrough(
   playthrough: Playthrough,
   option: CardGreetingOption,
+  scenarioCard?: ScenarioGreetingSource | null,
 ): { ok: true } | { ok: false; error: string } {
-  const template = playthrough.characterTemplates.find(
-    (t) => t.id === option.characterTemplateId,
-  );
-  if (!template) {
-    return {
-      ok: false,
-      error: "Selected greeting character is not part of this playthrough's cast.",
-    };
+  let greetings: string[];
+  if (option.source === "scenario") {
+    if (!scenarioCard || scenarioCard.id !== option.scenarioId) {
+      return {
+        ok: false,
+        error: "Selected greeting scenario could not be found.",
+      };
+    }
+    greetings = expandCharacterGreetings(
+      scenarioCard,
+      playthrough.playerCharacter.name,
+    );
+    if (greetings.length === 0) {
+      return {
+        ok: false,
+        error: `Scenario "${scenarioCard.name}" has no greetings configured.`,
+      };
+    }
+  } else {
+    const template = playthrough.characterTemplates.find(
+      (t) => t.id === option.characterTemplateId,
+    );
+    if (!template) {
+      return {
+        ok: false,
+        error:
+          "Selected greeting character is not part of this playthrough's cast.",
+      };
+    }
+    greetings = expandCharacterGreetings(
+      template,
+      playthrough.playerCharacter.name,
+    );
+    if (greetings.length === 0) {
+      return {
+        ok: false,
+        error: `Character "${template.name}" has no greetings configured.`,
+      };
+    }
   }
-  const greetings = expandCharacterGreetings(
-    template,
-    playthrough.playerCharacter.name,
-  );
-  if (greetings.length === 0) {
-    return {
-      ok: false,
-      error: `Character "${template.name}" has no greetings configured.`,
-    };
-  }
+
   const { message, headSwipeState } = buildCardGreetingOpening(
     greetings,
     option.greetingIndex ?? 0,

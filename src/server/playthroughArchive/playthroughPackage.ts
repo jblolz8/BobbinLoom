@@ -23,6 +23,7 @@ import {
   invalidatePlaythroughCache,
   linkOrCopyFile,
   listPlaythroughTimelines,
+  listScenarios,
   playthroughFolderPath,
   playthroughImagesDir,
   updatePlaythroughRecord,
@@ -54,6 +55,8 @@ export type PlaythroughArchiveManifest = z.infer<typeof ArchiveManifestSchema>;
 export interface PlaythroughArchiveDirs {
   dataDir: string;
   imagesDir: string;
+  /** Optional scenario library dir for non-fatal missing-scenario warnings on import. */
+  scenariosDir?: string;
 }
 
 export interface ExportPlaythroughArchiveResult {
@@ -447,6 +450,29 @@ export function importPlaythroughArchive(
 
       updatePlaythroughRecord(opts.dataDir, remapped);
       persisted.push(remapped);
+    }
+
+    // Non-fatal check for linked Scenario Cards absent from the local Scenario Library (ADR-0004).
+    // Preserves `scenarioId` verbatim so Journal -> Setup can show the missing-scenario indicator.
+    const checkedScenarioIds = new Set<string>();
+    const referencedScenarioIds: string[] = [];
+    for (const pt of persisted) {
+      const scenarioId = pt.scenarioId?.trim();
+      if (!scenarioId || checkedScenarioIds.has(scenarioId)) continue;
+      checkedScenarioIds.add(scenarioId);
+      referencedScenarioIds.push(scenarioId);
+    }
+    if (referencedScenarioIds.length > 0) {
+      const existingScenarioIds = new Set(
+        listScenarios(opts.scenariosDir).map((s) => s.id),
+      );
+      for (const scenarioId of referencedScenarioIds) {
+        if (!existingScenarioIds.has(scenarioId)) {
+          warnings.push(
+            `Linked scenario card "${scenarioId}" was not found in the local Scenario Library; attach, swap, or detach it in Journal → Setup.`,
+          );
+        }
+      }
     }
   } catch (err) {
     for (const id of createdIds) {

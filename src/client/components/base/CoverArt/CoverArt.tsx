@@ -1,5 +1,9 @@
 import type { CoverAspect, PlaythroughCoverView } from "../../../../schemas";
-import { buildImageUrl, getCharacterAvatarUrl } from "../../../api";
+import {
+  buildImageUrl,
+  getCharacterAvatarUrl,
+  getScenarioCoverUrl,
+} from "../../../api";
 import { CharacterAvatar } from "../CharacterAvatar/CharacterAvatar";
 import { Icon } from "../Icon/Icon";
 import { ThreadIcon } from "../ThreadIcon/ThreadIcon";
@@ -40,7 +44,11 @@ export function CoverArt({
     .filter(Boolean)
     .join(" ");
 
-  if (!cover || (cover.source !== "cast" && !cover.file)) {
+  if (
+    !cover ||
+    (cover.source !== "cast" && cover.source !== "scenario" && !cover.file) ||
+    (cover.source === "scenario" && !cover.scenario?.id)
+  ) {
     return (
       <div
         className={`${frame} cover-art-empty`}
@@ -48,6 +56,23 @@ export function CoverArt({
         aria-label="No cover art yet"
       >
         <ThreadIcon size={size === "thumb" ? 18 : 32} />
+      </div>
+    );
+  }
+
+  if (cover.source === "scenario" && cover.scenario) {
+    return (
+      <div className={frame}>
+        <img
+          className="cover-art-main"
+          src={getScenarioCoverUrl(
+            cover.scenario.id,
+            cover.scenario.avatarUpdatedAt,
+          )}
+          alt={cover.scenario.name || ""}
+          loading="lazy"
+          decoding="async"
+        />
       </div>
     );
   }

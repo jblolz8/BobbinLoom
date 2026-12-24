@@ -28,6 +28,7 @@ import {
   SwatchBadge,
   ThemePreviewSurface,
 } from "../../src/client/components/base/ColorSwatch/ColorSwatch";
+import { CoverArt } from "../../src/client/components/base/CoverArt/CoverArt";
 import {
   StatusMessage,
   type StatusMessageTone,
@@ -1168,5 +1169,63 @@ describe("Phase 6D Base Primitives", () => {
       </TooltipProvider>,
     );
     expect(getTagRowCounts(row)).toEqual({ visible: 1, hidden: 10 });
+  });
+
+  it("CoverArt_RendersSoloScenarioCoverEmptyFallbackAndAdversarialAltStrings", () => {
+    // 1. Empty / null cover -> placeholder
+    const empty = render(<CoverArt cover={null} />);
+    expect(empty.getByRole("img", { name: "No cover art yet" })).toHaveClass(
+      "cover-art-empty",
+    );
+    empty.unmount();
+
+    // 2. Malformed scenario cover with missing scenario object -> placeholder (no crash)
+    const malformed = render(
+      <CoverArt cover={{ source: "scenario" }} />,
+    );
+    expect(
+      malformed.getByRole("img", { name: "No cover art yet" }),
+    ).toHaveClass("cover-art-empty");
+    malformed.unmount();
+
+    // 3. Populated solo scenario cover -> solo .cover-art-main with scenario cover URL, never cast collage
+    const populated = render(
+      <CoverArt
+        cover={{
+          source: "scenario",
+          scenario: {
+            id: "scen_glass_spire",
+            name: "Glass Spire",
+            avatarUpdatedAt: 1712345678,
+          },
+        }}
+      />,
+    );
+    const img = populated.getByRole("img", { name: "Glass Spire" });
+    expect(img).toHaveClass("cover-art-main");
+    expect(img).toHaveAttribute(
+      "src",
+      "/api/scenarios/scen_glass_spire/cover?t=1712345678",
+    );
+    expect(populated.container.querySelector(".cover-art-collage")).toBeNull();
+    populated.unmount();
+
+    // 4. Adversarial scenario name string renders safely with exact alt text
+    const adversarialName = "%s %n 100% <script>alert(1)</script>";
+    const adversarial = render(
+      <CoverArt
+        cover={{
+          source: "scenario",
+          scenario: {
+            id: "scen_adv",
+            name: adversarialName,
+          },
+        }}
+      />,
+    );
+    const advImg = adversarial.getByRole("img", { name: adversarialName });
+    expect(advImg).toHaveAttribute("src", "/api/scenarios/scen_adv/cover");
+    expect(adversarial.container.querySelector("script")).toBeNull();
+    adversarial.unmount();
   });
 });

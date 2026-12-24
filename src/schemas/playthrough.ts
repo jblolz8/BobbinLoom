@@ -321,6 +321,9 @@ export const PlaythroughSchema = z.object({
   storyMetaSummaries: z.array(ChapterMetaSummarySchema).default([]),
   currentChapterStartedAtTurn: z.number().default(1),
   // Creation-time metadata (for "Start New with same Scenario")
+  /** Live-linked Scenario Card ID (ADR-0004). Deliberately outside `TurnSnapshotSchema`
+   *  so Retry, Truncate, and Revert preserve it without snapshot bloat. */
+  scenarioId: z.string().optional(),
   scenarioDescription: z.string().optional(),
   /** Optional per-playthrough Author's Note spliced at `depth` in chat history.
    *  Deliberately outside `TurnSnapshotSchema` so Retry/Revert never rewinds
@@ -387,9 +390,17 @@ export type LoadFailure = z.infer<typeof LoadFailureSchema>;
  *  at read time. `source` travels on the wire so the UI can offer "Clear custom
  *  cover" for a manual one only. */
 export const PlaythroughCoverViewSchema = z.object({
-  source: z.enum(["manual", "latest", "cast"]),
+  source: z.enum(["manual", "latest", "scenario", "cast"]),
   /** `manual` and `latest`: one content-addressed file under data/images/. */
   file: z.string().optional(),
+  /** `scenario`: the live-linked Scenario Card whose cover art renders solo (Priority #3, ADR-0004). */
+  scenario: z
+    .object({
+      id: z.string(),
+      name: z.string().default(""),
+      avatarUpdatedAt: z.number().optional(),
+    })
+    .optional(),
   /** How many present cast have art, BEFORE the cap — a collage shows at most
    *  `COVER_COLLAGE_LIMIT` tiles, and the card says "+N" for the rest rather than
    *  pretending they are not there. */

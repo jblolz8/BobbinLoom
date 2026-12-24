@@ -12,7 +12,10 @@ export {
   buildMockAssistantTurn,
 } from "./playthroughFactory";
 
-export type { CardGreetingOption } from "./playthroughFactory";
+export type {
+  CardGreetingOption,
+  ScenarioGreetingSource,
+} from "./playthroughFactory";
 
 export { applyStatePatch } from "./stateMutations";
 

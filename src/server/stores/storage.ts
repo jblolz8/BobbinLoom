@@ -34,7 +34,14 @@ export type StorageCategoryStat = {
 
 export type StorageBackupItem = {
   name: string;
-  category: "playthroughs" | "characters" | "personas" | "lorebooks" | "settings" | "images";
+  category:
+    | "playthroughs"
+    | "characters"
+    | "scenarios"
+    | "personas"
+    | "lorebooks"
+    | "settings"
+    | "images";
   kind: "file" | "folder";
   bytes: number;
 };
@@ -70,6 +77,7 @@ export type StorageBreakdown = {
     playthroughsJson: StorageCategoryStat;
     playthroughsImages: StorageCategoryStat;
     characters: StorageCategoryStat;
+    scenarios: StorageCategoryStat;
     personas: StorageCategoryStat;
     lorebooks: StorageCategoryStat;
     settingsAndPresets: StorageCategoryStat;
@@ -84,6 +92,7 @@ export type StorageDirs = {
   playthroughsDir?: string;
   imagesDir?: string;
   charactersDir?: string;
+  scenariosDir?: string;
   personasDir?: string;
   lorebooksDir?: string;
   settingsDir?: string;
@@ -152,6 +161,7 @@ function resolveStorageDirs(dirs?: StorageDirs) {
       : join(process.cwd(), "data"));
   const imagesDir = dirs?.imagesDir ?? join(settingsDir, "images");
   const charactersDir = dirs?.charactersDir ?? join(settingsDir, "characters");
+  const scenariosDir = dirs?.scenariosDir ?? join(settingsDir, "scenarios");
   const personasDir = dirs?.personasDir ?? join(settingsDir, "personas");
   const lorebooksDir = dirs?.lorebooksDir ?? join(settingsDir, "lorebooks");
   return {
@@ -159,6 +169,7 @@ function resolveStorageDirs(dirs?: StorageDirs) {
     settingsDir,
     imagesDir,
     charactersDir,
+    scenariosDir,
     personasDir,
     lorebooksDir,
   };
@@ -170,6 +181,7 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
     settingsDir,
     imagesDir,
     charactersDir,
+    scenariosDir,
     personasDir,
     lorebooksDir,
   } = resolveStorageDirs(dirs);
@@ -187,6 +199,13 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
   collectBackupEntriesInDir(
     charactersDir,
     "characters",
+    true,
+    seenBackupPaths,
+    discoveredBackups,
+  );
+  collectBackupEntriesInDir(
+    scenariosDir,
+    "scenarios",
     true,
     seenBackupPaths,
     discoveredBackups,
@@ -445,6 +464,55 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
     (a, b) => b.totalBytes - a.totalBytes || a.name.localeCompare(b.name),
   );
 
+  // 3b) Scenarios (folder-per-scenario in scenariosDir)
+  let scenariosBytes = 0;
+  let scenariosCount = 0;
+  if (existsSync(scenariosDir)) {
+    try {
+      const folders = readdirSync(scenariosDir, { withFileTypes: true }).filter(
+        (e) =>
+          e.isDirectory() &&
+          !isBackupEntryName(e.name) &&
+          !isTempEntryName(e.name),
+      );
+      for (const folder of folders) {
+        const folderPath = join(scenariosDir, folder.name);
+        let entries: string[];
+        try {
+          entries = readdirSync(folderPath);
+        } catch {
+          continue;
+        }
+        let folderBytes = 0;
+        for (const file of entries) {
+          if (isBackupEntryName(file) || isTempEntryName(file)) continue;
+          try {
+            const st = statSync(join(folderPath, file));
+            if (st.isFile()) folderBytes += st.size;
+          } catch {
+            /* ignore */
+          }
+        }
+        try {
+          const sessionStat = statSync(
+            join(folderPath, "brainstorm", "session.json"),
+          );
+          if (sessionStat.isFile()) {
+            folderBytes += sessionStat.size;
+          }
+        } catch {
+          // No brainstorm session file for this scenario.
+        }
+        if (folderBytes > 0) {
+          scenariosBytes += folderBytes;
+          scenariosCount += 1;
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   // 4) Personas
   let personasBytes = 0;
   let personasCount = 0;
@@ -529,6 +597,7 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
     playthroughsJsonBytes +
     playthroughsImagesBytes +
     charactersBytes +
+    scenariosBytes +
     personasBytes +
     lorebooksBytes +
     settingsBytes +
@@ -549,6 +618,10 @@ export function computeStorageBreakdown(dirs?: StorageDirs): StorageBreakdown {
       characters: {
         bytes: charactersBytes,
         count: charactersCount,
+      },
+      scenarios: {
+        bytes: scenariosBytes,
+        count: scenariosCount,
       },
       personas: {
         bytes: personasBytes,
@@ -586,6 +659,7 @@ export function cleanupBackupFiles(dirs?: StorageDirs): {
     settingsDir,
     imagesDir,
     charactersDir,
+    scenariosDir,
     personasDir,
     lorebooksDir,
   } = resolveStorageDirs(dirs);
@@ -602,6 +676,13 @@ export function cleanupBackupFiles(dirs?: StorageDirs): {
   collectBackupEntriesInDir(
     charactersDir,
     "characters",
+    true,
+    seenBackupPaths,
+    discoveredBackups,
+  );
+  collectBackupEntriesInDir(
+    scenariosDir,
+    "scenarios",
     true,
     seenBackupPaths,
     discoveredBackups,

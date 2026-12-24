@@ -41,12 +41,14 @@ import {
   applyRegexScripts,
   REGEX_PLACEMENT,
 } from "../../engine/regexEngine";
+import { composeScenarioContext } from "../../engine/scenarioCards";
 import type {
   ActivatedLorebookEntryInfo,
   EntryTimingState,
   LorebookEntry,
   LorebookFile,
   RegexScript,
+  ScenarioCard,
   TextJsonMode,
 } from "../../schemas";
 import type {
@@ -65,6 +67,7 @@ import type {
 } from "../provider";
 import { VERBATIM_CHAPTER_LIMIT } from "../provider";
 import { getLorebook } from "../store";
+import { getScenario } from "../stores/scenarios";
 
 /**
  * Render one character's sheet blob for the prompt (D6/D9/D10).
@@ -740,6 +743,8 @@ export type AssembledTurnPrompt = {
 export type AssembleTurnPromptOptions = {
   /** Injectable lorebook lookup for headless tests (defaults to disk `getLorebook`). */
   getLorebook?: (id: string) => LorebookFile | null;
+  /** Injectable scenario lookup for headless tests / custom dirs (defaults to disk `getScenario`). */
+  getScenario?: (id: string) => ScenarioCard | null;
   /** Active text provider's `jsonMode` — gates `assistant_prefill` emission. */
   jsonMode?: TextJsonMode;
   /** Global Regex Scripts (stored in AppSettings, separate from Preset-scoped scripts). */
@@ -985,7 +990,15 @@ export function assembleTurnPrompt(
   const compiledCharPersonality = compileCharacterPersonalities(state);
   const compiledMesExamples = compileDialogueExamples(state);
   const compiledPersonaDescription = compilePlayerPersona(state);
-  const compiledScenario = state.scenarioDescription?.trim() ?? "";
+  const lookupScenario = options?.getScenario ?? getScenario;
+  const scenarioCard = state.scenarioId?.trim()
+    ? lookupScenario(state.scenarioId.trim())
+    : null;
+  const compiledScenario = composeScenarioContext(
+    state,
+    scenarioCard,
+    activeCastNames,
+  );
 
   const lastVisibleMsg = transformedVisible[transformedVisible.length - 1];
   let lastCharMsg: PromptMessage | undefined;

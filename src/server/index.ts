@@ -19,7 +19,8 @@ import {
 import { CHARACTERS_DIR } from "./stores/characters";
 import { LOREBOOKS_DIR } from "./stores/lorebooks";
 import { PERSONAS_DIR } from "./stores/personas";
-import type { ProviderManager } from "./providerManager";
+import { SCENARIOS_DIR } from "./stores/scenarios";
+import { ProviderManager } from "./providerManager";
 
 import { characterRoutes } from "./routes/characters";
 import { docsRoutes } from "./routes/docs";
@@ -32,6 +33,7 @@ import { playthroughRoutes } from "./routes/playthroughs";
 import { presetRoutes } from "./routes/presets";
 import { promptConfigRoutes } from "./routes/promptConfig";
 import { providerRoutes } from "./routes/providers";
+import { scenarioRoutes } from "./routes/scenarios";
 import { settingsRoutes } from "./routes/settings";
 import { turnRoutes } from "./routes/turns";
 
@@ -42,6 +44,7 @@ export type BuildAppOptions = {
   imagesDir?: string;
   settingsDir?: string;
   charactersDir?: string;
+  scenariosDir?: string;
   personasDir?: string;
   lorebooksDir?: string;
   providerManager?: ProviderManager;
@@ -54,6 +57,16 @@ export async function buildApp(
   const effectiveSettingsDir = options.settingsDir ?? defaultSettingsDir;
   // Fold legacy user-settings.json task provider pointers into providers.json (ADR-0003).
   migrateLegacySettingsTaskOverrides(effectiveSettingsDir);
+  const effectiveProviderManager =
+    options.providerManager ??
+    (options.scenariosDir
+      ? new ProviderManager(
+          effectiveSettingsDir,
+          process.env,
+          fetch,
+          options.scenariosDir,
+        )
+      : undefined);
 
   app.get("/api/health", async () => ({ ok: true, name: "bobbinloom" }));
 
@@ -73,15 +86,20 @@ export async function buildApp(
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
     ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
-    ...(options.providerManager
-      ? { providerManager: options.providerManager }
+    ...(effectiveProviderManager
+      ? { providerManager: effectiveProviderManager }
       : {}),
+  });
+  await app.register(scenarioRoutes, {
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
+    ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
   });
   await app.register(providerRoutes, {
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
-    ...(options.providerManager ? { manager: options.providerManager } : {}),
+    ...(effectiveProviderManager ? { manager: effectiveProviderManager } : {}),
   });
   await app.register(lorebookRoutes, {
     ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
@@ -90,40 +108,45 @@ export async function buildApp(
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
     ...(options.personasDir ? { personasDir: options.personasDir } : {}),
     ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
-    ...(options.providerManager ? { manager: options.providerManager } : {}),
+    ...(effectiveProviderManager ? { manager: effectiveProviderManager } : {}),
   });
   await app.register(playthroughArchiveRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
   });
   await app.register(memoryEventRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
-    ...(options.providerManager ? { manager: options.providerManager } : {}),
+    ...(effectiveProviderManager ? { manager: effectiveProviderManager } : {}),
   });
   await app.register(turnRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
-    ...(options.providerManager ? { manager: options.providerManager } : {}),
+    ...(effectiveProviderManager ? { manager: effectiveProviderManager } : {}),
   });
   await app.register(imageRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
-    ...(options.providerManager ? { manager: options.providerManager } : {}),
+    ...(effectiveProviderManager ? { manager: effectiveProviderManager } : {}),
   });
   await app.register(settingsRoutes, {
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.imagesDir ? { imagesDir: options.imagesDir } : {}),
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
     ...(options.charactersDir ? { charactersDir: options.charactersDir } : {}),
+    ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
     ...(options.personasDir ? { personasDir: options.personasDir } : {}),
     ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
-    ...(options.providerManager ? { manager: options.providerManager } : {}),
+    ...(effectiveProviderManager ? { manager: effectiveProviderManager } : {}),
   });
   await app.register(docsRoutes);
 
@@ -177,6 +200,7 @@ async function main(): Promise<void> {
     defaultSettingsDir,
     defaultPlaythroughsDir,
     CHARACTERS_DIR,
+    SCENARIOS_DIR,
     PERSONAS_DIR,
     LOREBOOKS_DIR,
   ]) {

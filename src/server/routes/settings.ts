@@ -36,6 +36,7 @@ export type SettingsRoutesOptions = FastifyPluginOptions & {
   imagesDir?: string;
   settingsDir?: string;
   charactersDir?: string;
+  scenariosDir?: string;
   personasDir?: string;
   lorebooksDir?: string;
   manager?: ProviderManager;
@@ -324,6 +325,7 @@ export const settingsRoutes: FastifyPluginAsync<SettingsRoutesOptions> = async (
         imagesDir: options.imagesDir,
         settingsDir: options.settingsDir,
         charactersDir: options.charactersDir,
+        scenariosDir: options.scenariosDir,
         personasDir: options.personasDir,
         lorebooksDir: options.lorebooksDir,
       });
@@ -344,6 +346,7 @@ export const settingsRoutes: FastifyPluginAsync<SettingsRoutesOptions> = async (
         imagesDir: options.imagesDir,
         settingsDir: options.settingsDir,
         charactersDir: options.charactersDir,
+        scenariosDir: options.scenariosDir,
         personasDir: options.personasDir,
         lorebooksDir: options.lorebooksDir,
       });

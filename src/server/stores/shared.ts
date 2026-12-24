@@ -60,7 +60,8 @@ export function findFolderContainingId(dir: string, id: string): string | null {
           !isBackupEntryName(e.name) &&
           !isTempEntryName(e.name),
       )
-      .map((e) => e.name);
+      .map((e) => e.name)
+      .sort();
   } catch {
     return null;
   }

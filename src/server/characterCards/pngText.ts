@@ -94,6 +94,55 @@ export function extractCharaPayload(png: Buffer): string | null {
   return ccv3Payload ?? charaPayload;
 }
 
+function rebuildPngWithoutCharaChunks(
+  pngBytes: Buffer,
+  insertBeforeIend?: Buffer,
+): Buffer {
+  const chunks: Buffer[] = [pngBytes.subarray(0, 8)];
+  let offset = 8;
+  let inserted = false;
+  while (offset + 8 <= pngBytes.length) {
+    const len = pngBytes.readUInt32BE(offset);
+    const type = pngBytes.toString("ascii", offset + 4, offset + 8);
+    const totalChunkLen = 8 + len + 4;
+    if (offset + totalChunkLen > pngBytes.length) break;
+
+    if (type === "tEXt" || type === "iTXt") {
+      const data = pngBytes.subarray(offset + 8, offset + 8 + len);
+      const nul = data.indexOf(0);
+      if (nul > 0) {
+        const kw = data.toString("latin1", 0, nul);
+        if (kw === "chara" || kw === "ccv3") {
+          offset += totalChunkLen;
+          continue;
+        }
+      }
+    }
+
+    if (insertBeforeIend && type === "IEND" && !inserted) {
+      chunks.push(insertBeforeIend);
+      inserted = true;
+    }
+    chunks.push(pngBytes.subarray(offset, offset + totalChunkLen));
+    offset += totalChunkLen;
+  }
+
+  if (insertBeforeIend && !inserted) {
+    chunks.push(insertBeforeIend);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Strip any `chara` or `ccv3` tEXt/iTXt chunks from a PNG buffer so card metadata
+ *  (including excluded `system_prompt` / `post_history_instructions`) never leaks
+ *  into stored cover art when image transcoding falls back to raw PNG bytes. */
+export function stripPngCharaChunks(pngBytes: Buffer): Buffer {
+  if (pngBytes.length < 8 || !pngBytes.subarray(0, 8).equals(PNG_SIG)) {
+    return pngBytes;
+  }
+  return rebuildPngWithoutCharaChunks(pngBytes);
+}
+
 /** Inject a `tEXt` chunk (`chara\0<base64>`) immediately before `IEND` in a PNG buffer,
  *  stripping any pre-existing `chara` or `ccv3` tEXt/iTXt chunks so stale card metadata
  *  cannot shadow the newly embedded payload. */
@@ -117,38 +166,5 @@ export function encodePngCharaChunk(
   chunkCrc.writeUInt32BE(crc32(Buffer.concat([chunkType, chunkData])), 0);
   const textChunk = Buffer.concat([chunkLen, chunkType, chunkData, chunkCrc]);
 
-  // Walk PNG chunks, stripping any existing `chara` or `ccv3` tEXt/iTXt chunks and inserting before IEND
-  const chunks: Buffer[] = [pngBytes.subarray(0, 8)];
-  let offset = 8;
-  let inserted = false;
-  while (offset + 8 <= pngBytes.length) {
-    const len = pngBytes.readUInt32BE(offset);
-    const type = pngBytes.toString("ascii", offset + 4, offset + 8);
-    const totalChunkLen = 8 + len + 4;
-    if (offset + totalChunkLen > pngBytes.length) break;
-
-    if (type === "tEXt" || type === "iTXt") {
-      const data = pngBytes.subarray(offset + 8, offset + 8 + len);
-      const nul = data.indexOf(0);
-      if (nul > 0) {
-        const kw = data.toString("latin1", 0, nul);
-        if (kw === "chara" || kw === "ccv3") {
-          offset += totalChunkLen;
-          continue;
-        }
-      }
-    }
-
-    if (type === "IEND" && !inserted) {
-      chunks.push(textChunk);
-      inserted = true;
-    }
-    chunks.push(pngBytes.subarray(offset, offset + totalChunkLen));
-    offset += totalChunkLen;
-  }
-
-  if (!inserted) {
-    chunks.push(textChunk);
-  }
-  return Buffer.concat(chunks);
+  return rebuildPngWithoutCharaChunks(pngBytes, textChunk);
 }

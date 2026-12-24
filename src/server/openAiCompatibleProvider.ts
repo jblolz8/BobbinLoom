@@ -20,6 +20,7 @@ import {
   ParsedUserInput,
   Playthrough,
   PromptConfig,
+  ScenarioCard,
   ScenarioPreferences,
   ScenarioSeed,
   ScenarioSeedSchema,
@@ -250,6 +251,7 @@ export class OpenAICompatibleProvider {
   constructor(
     private readonly config: ResolvedProviderConfig,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly lookupScenario?: (id: string) => ScenarioCard | null,
   ) {}
 
   private async executeRequest(
@@ -787,6 +789,7 @@ export class OpenAICompatibleProvider {
       promptConfig,
       {
         ...(lookupLorebook ? { getLorebook: lookupLorebook } : {}),
+        ...(this.lookupScenario ? { getScenario: this.lookupScenario } : {}),
         jsonMode: this.config.jsonMode,
         globalRegexScripts,
         activeEmbeddingModel,

@@ -1119,11 +1119,12 @@ describe("image generation: preset routes and the global prompt config", () => {
       url: "/api/settings/brainstorm",
     });
     expect(initial.statusCode).toBe(200);
-    // New sections are allowed out of the box; the other two default to off and to the active connection.
+    // New sections and reset confirmation are enabled out of the box; the other two default to off and to the active connection.
     expect(initial.json()).toEqual({
       includeOriginalCard: false,
       textProviderId: null,
       allowNewSections: true,
+      confirmReset: true,
     });
 
     // Each control saves as it changes, so a patch carries only what moved.
@@ -1137,6 +1138,7 @@ describe("image generation: preset routes and the global prompt config", () => {
       includeOriginalCard: true,
       textProviderId: null,
       allowNewSections: true,
+      confirmReset: true,
     });
 
     const pointed = await app.inject({
@@ -1148,6 +1150,7 @@ describe("image generation: preset routes and the global prompt config", () => {
       includeOriginalCard: true,
       textProviderId: "beta",
       allowNewSections: true,
+      confirmReset: true,
     });
 
     const restricted = await app.inject({
@@ -1159,6 +1162,7 @@ describe("image generation: preset routes and the global prompt config", () => {
       includeOriginalCard: true,
       textProviderId: "beta",
       allowNewSections: false,
+      confirmReset: true,
     });
 
     // And back to following the active connection.
@@ -1171,6 +1175,7 @@ describe("image generation: preset routes and the global prompt config", () => {
       includeOriginalCard: true,
       textProviderId: null,
       allowNewSections: false,
+      confirmReset: true,
     });
 
     const reread = await app.inject({
@@ -1181,6 +1186,7 @@ describe("image generation: preset routes and the global prompt config", () => {
       includeOriginalCard: true,
       textProviderId: null,
       allowNewSections: false,
+      confirmReset: true,
     });
 
     const rejected = await app.inject({

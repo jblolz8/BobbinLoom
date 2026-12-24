@@ -20,6 +20,7 @@
 import type { Playthrough, PlaythroughCoverView } from "../schemas";
 import { imageFilePath } from "./imageStore";
 import { resolveCharacterPortraits } from "./stores/characters";
+import { resolveScenarioCover } from "./stores/scenarios";
 
 /** How many present characters a collage tile grid holds before the rest are counted rather
  *  than drawn — a card is too small for readable art past four. */
@@ -34,12 +35,22 @@ export type CoverResolverOptions = {
   /** Injectable seam for the character library, where cast portraits live. Defaults to the
    *  real library directory. */
   charactersDir?: string;
+  /** Injectable seam for the scenario library, where linked scenario covers live. Defaults
+   *  to `SCENARIOS_DIR`. */
+  scenariosDir?: string;
   /** Optional per-request cache mapping character template IDs to their resolved library
    *  portrait metadata (`null` = verified absent in library). Shared across batch listings
    *  so `charactersDir` is not redundantly re-scanned for the same templates. */
   libraryPortraitCache?: Map<
     string,
     { id: string; avatarUpdatedAt?: number } | null
+  >;
+  /** Optional per-request cache mapping scenario IDs to their resolved cover metadata
+   *  (`null` = verified absent or artless in library). Shared across batch listings so
+   *  `scenariosDir` is not redundantly re-scanned. */
+  scenarioCoverCache?: Map<
+    string,
+    { id: string; name: string; avatarUpdatedAt?: number } | null
   >;
 };
 
@@ -74,6 +85,34 @@ export function resolvePlaythroughCover(
     const file = gallery[index]?.file;
     if (file && imageFilePath(file, options.imagesDir, options.dataDir, p.id)) {
       return { source: "latest", file };
+    }
+  }
+
+  // Priority #3 (ADR-0004): Linked Scenario Card cover — rendered solo, never mixed into
+  // the cast collage. Missing/deleted or artless scenarios fall through cleanly to Priority #4.
+  const scenarioId = p.scenarioId?.trim();
+  if (scenarioId) {
+    let scenarioCover: {
+      id: string;
+      name: string;
+      avatarUpdatedAt?: number;
+    } | null;
+    const cache = options.scenarioCoverCache;
+    if (cache) {
+      if (cache.has(scenarioId)) {
+        scenarioCover = cache.get(scenarioId) ?? null;
+      } else {
+        scenarioCover = resolveScenarioCover(scenarioId, options.scenariosDir);
+        cache.set(scenarioId, scenarioCover);
+      }
+    } else {
+      scenarioCover = resolveScenarioCover(scenarioId, options.scenariosDir);
+    }
+    if (scenarioCover) {
+      return {
+        source: "scenario",
+        scenario: scenarioCover,
+      };
     }
   }
 

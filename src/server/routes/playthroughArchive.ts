@@ -10,7 +10,10 @@ import {
   exportPlaythroughArchive,
   importPlaythroughArchive,
 } from "../playthroughArchive/playthroughPackage";
-import { getPlaythroughRecord } from "../store";
+import {
+  getPlaythroughRecord,
+  resolvePlaythroughScenarioText,
+} from "../store";
 import { dataDir as defaultDataDir } from "./helpers";
 
 /** 250 MiB limit for raw binary `.blplay.zip` playthrough archive imports. */
@@ -19,6 +22,7 @@ const IMPORT_BODY_LIMIT = 250 * 1024 * 1024;
 export interface PlaythroughArchiveRouteOptions {
   dataDir?: string;
   imagesDir?: string;
+  scenariosDir?: string;
 }
 
 export const playthroughArchiveRoutes: FastifyPluginAsync<
@@ -26,6 +30,7 @@ export const playthroughArchiveRoutes: FastifyPluginAsync<
 > = async (app, options = {}) => {
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir ?? IMAGES_DIR;
+  const scenariosDir = options.scenariosDir;
 
   // Scoped raw-binary parser for ZIP archives and bare JSON backups so multi-MB
   // transfers bypass base64 bloat and redundant JSON parse/stringify round-trips.
@@ -96,10 +101,14 @@ export const playthroughArchiveRoutes: FastifyPluginAsync<
     }
 
     const format = query.data.format;
+    const resolvedScenarioText = resolvePlaythroughScenarioText(
+      playthrough,
+      scenariosDir,
+    );
     const text =
       format === "txt"
-        ? formatPlaythroughAsText(playthrough)
-        : formatPlaythroughAsMarkdown(playthrough);
+        ? formatPlaythroughAsText(playthrough, { resolvedScenarioText })
+        : formatPlaythroughAsMarkdown(playthrough, { resolvedScenarioText });
     const fileName = buildStoryExportFileName(playthrough.name, format);
     const safeDispositionName = fileName.replace(/["\r\n]/g, "_");
     reply
@@ -147,6 +156,7 @@ export const playthroughArchiveRoutes: FastifyPluginAsync<
         const result = importPlaythroughArchive(rawBytes, {
           dataDir,
           imagesDir,
+          ...(scenariosDir ? { scenariosDir } : {}),
           fileName,
         });
         return reply.code(201).send(result);

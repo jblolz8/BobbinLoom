@@ -5,10 +5,12 @@ import type {
   ImageInstructionMode,
   Playthrough,
   PlayerCharacter,
+  ScenarioCard,
 } from "../../schemas";
 import { isStubSection, pickSections } from "../../engine/characterSections";
 import { expandMacros, expandUserMacro } from "../../engine/macros";
 import { clampChars } from "../imageProvider/shared";
+import { resolvePlaythroughScenarioText } from "../stores/scenarios";
 
 /**
  * The image-prompt call's context blocks.
@@ -121,11 +123,18 @@ function castHair(
  *  (`bodyType` / `appearance` / wardrobe), inventory, quests, allowed ids,
  *  absent characters, per-character memory and the turn
  *  counter. All of them are withheld here, not merely discouraged in prose. */
-export function buildImageStateBlock(playthrough: Playthrough): string {
+export function buildImageStateBlock(
+  playthrough: Playthrough,
+  scenariosDirOrLookup?: string | ((id: string) => ScenarioCard | null),
+): string {
   const lines: string[] = [];
 
-  if (playthrough.scenarioDescription) {
-    lines.push(`Setting: ${playthrough.scenarioDescription}`);
+  const scenarioText = resolvePlaythroughScenarioText(
+    playthrough,
+    scenariosDirOrLookup,
+  );
+  if (scenarioText) {
+    lines.push(`Setting: ${scenarioText}`);
   }
 
   // The player's conditions are on camera (restrained, handcuffed, wounded) and
@@ -394,7 +403,12 @@ export function buildCharacterPortraitPromptContext(
   playthrough: Playthrough,
   character: CharacterInstance,
   settings: ImageGenerationSettings,
-  options?: { note?: string; includeStoryContext?: boolean },
+  options?: {
+    note?: string;
+    includeStoryContext?: boolean;
+    scenariosDir?: string;
+    getScenario?: (id: string) => ScenarioCard | null;
+  },
 ): {
   input: {
     messageContent: string;
@@ -449,8 +463,12 @@ export function buildCharacterPortraitPromptContext(
   let stateSummary: string | undefined;
 
   if (options?.includeStoryContext) {
-    if (playthrough.scenarioDescription) {
-      stateSummary = `Setting (for background/lighting context only): ${playthrough.scenarioDescription}`;
+    const scenarioText = resolvePlaythroughScenarioText(
+      playthrough,
+      options.getScenario ?? options.scenariosDir,
+    );
+    if (scenarioText) {
+      stateSummary = `Setting (for background/lighting context only): ${scenarioText}`;
     }
     const maxCount =
       settings.historyMessages > 0 ? settings.historyMessages : 4;

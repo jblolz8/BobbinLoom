@@ -55,6 +55,7 @@ export type ImageRoutesOptions = FastifyPluginOptions & {
   imagesDir?: string;
   settingsDir?: string;
   charactersDir?: string;
+  scenariosDir?: string;
   personasDir?: string;
   lorebooksDir?: string;
   manager?: ProviderManager;
@@ -106,6 +107,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
   const dataDir = options.dataDir ?? defaultDataDir;
   const imagesDir = options.imagesDir ?? IMAGES_DIR;
   const settingsDir = options.settingsDir ?? defaultSettingsDir;
+  const scenariosDir = options.scenariosDir;
   const manager = options.manager ?? providerManager;
   const fetchImpl = options.fetchImpl ?? fetch;
 
@@ -185,6 +187,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         playthrough,
         message,
         settings,
+        scenariosDir ? { scenariosDir } : undefined,
       );
       const preview = await executeImagePromptPreview({
         promptConfig,
@@ -759,7 +762,12 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         settings,
         buildPromptContext: () => ({
           settings,
-          input: buildImagePromptInput(playthrough, message, settings).input,
+          input: buildImagePromptInput(
+            playthrough,
+            message,
+            settings,
+            scenariosDir ? { scenariosDir } : undefined,
+          ).input,
         }),
         imageProvider: manager.getImageProvider(body.imageProviderId),
         fetchImpl,
@@ -970,6 +978,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
         {
           note: body.note,
           includeStoryContext: body.includeStoryContext,
+          ...(scenariosDir ? { scenariosDir } : {}),
         },
       );
       const preview = await executeImagePromptPreview({
@@ -1077,6 +1086,7 @@ export const imageRoutes: FastifyPluginAsync<ImageRoutesOptions> = async (
             {
               note: body.note,
               includeStoryContext: body.includeStoryContext,
+              ...(scenariosDir ? { scenariosDir } : {}),
             },
           );
           return { settings: ctx.portraitSettings, input: ctx.input };
