@@ -18,8 +18,11 @@ export type ProposedSection = {
 export type BrainstormProposal = {
   sections?: ProposedSection[];
   name?: string;
+  summary?: string;
   creatorNotes?: string;
   tags?: string[];
+  firstMes?: string;
+  alternateGreetings?: string[];
   fullContent?: string;
 };
 
@@ -140,7 +143,11 @@ function findBareProposalBlocks(
       "sections" in inner ||
       "tags" in inner ||
       "creatorNotes" in inner ||
-      "fullContent" in inner
+      "fullContent" in inner ||
+      "firstMes" in inner ||
+      "first_mes" in inner ||
+      "alternateGreetings" in inner ||
+      "alternate_greetings" in inner
     ) {
       blocks.push({
         start: match.index,
@@ -194,6 +201,18 @@ function matchCanonicalName(
     if (/^\s*(?:&|and\b|[:,\/\-–—])/.test(rest)) return name;
   }
   return null;
+}
+
+/** Trimmed, non-empty string list preserving order (used for alternateGreetings). */
+function sanitiseGreetingList(input: unknown[]): string[] {
+  const out: string[] = [];
+  for (const value of input) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    out.push(trimmed);
+  }
+  return out;
 }
 
 /** Tags as the sheet stores them: trimmed, non-empty, case-insensitively unique. */
@@ -301,16 +320,37 @@ export function toProposal(
     typeof inner.name === "string" && inner.name.trim()
       ? inner.name.trim()
       : undefined;
-  const fullContent =
+  const summary =
+    typeof inner.summary === "string" && inner.summary.trim()
+      ? inner.summary.trim()
+      : undefined;
+  const firstMes =
+    typeof inner.firstMes === "string" && inner.firstMes.trim()
+      ? inner.firstMes.trim()
+      : typeof inner.first_mes === "string" && inner.first_mes.trim()
+        ? inner.first_mes.trim()
+        : undefined;
+  const alternateGreetings = Array.isArray(inner.alternateGreetings)
+    ? sanitiseGreetingList(inner.alternateGreetings)
+    : Array.isArray(inner.alternate_greetings)
+      ? sanitiseGreetingList(inner.alternate_greetings)
+      : undefined;
+  const rawFullContent =
     typeof inner.fullContent === "string" && inner.fullContent.trim()
       ? inner.fullContent.trim()
-      : undefined;
+      : typeof inner.content === "string" && inner.content.trim()
+        ? inner.content.trim()
+        : undefined;
+  const fullContent = rawFullContent;
 
   const proposal: BrainstormProposal = {
     ...(sections.length > 0 ? { sections } : {}),
     ...(tags !== undefined ? { tags } : {}),
     ...(creatorNotes ? { creatorNotes } : {}),
     ...(name ? { name } : {}),
+    ...(summary ? { summary } : {}),
+    ...(firstMes ? { firstMes } : {}),
+    ...(alternateGreetings !== undefined ? { alternateGreetings } : {}),
     ...(fullContent ? { fullContent } : {}),
   };
 
@@ -518,6 +558,9 @@ export type BrainstormFormSlice = {
   content: string;
   creatorNotes: string;
   tags: string[];
+  summary?: string;
+  firstMes?: string;
+  alternateGreetings?: string[];
 };
 
 export type BrainstormApplyOptions = {
@@ -526,7 +569,14 @@ export type BrainstormApplyOptions = {
   sortTags?: (tags: string[]) => string[];
 };
 
-export type BrainstormFieldKey = "name" | "creatorNotes" | "tags" | "fullContent";
+export type BrainstormFieldKey =
+  | "name"
+  | "summary"
+  | "creatorNotes"
+  | "tags"
+  | "firstMes"
+  | "alternateGreetings"
+  | "fullContent";
 
 /** Canonical key stored in `appliedChanges` for a proposed section edit. */
 export function brainstormSectionAppliedKey(header: string): string {
@@ -551,11 +601,20 @@ export function collectAppliedProposalKeys(
   if (proposed.name) {
     appliedKeys.name = true;
   }
+  if (proposed.summary !== undefined) {
+    appliedKeys.summary = true;
+  }
   if (proposed.creatorNotes !== undefined) {
     appliedKeys.creatorNotes = true;
   }
   if (Array.isArray(proposed.tags)) {
     appliedKeys.tags = true;
+  }
+  if (proposed.firstMes !== undefined) {
+    appliedKeys.firstMes = true;
+  }
+  if (Array.isArray(proposed.alternateGreetings)) {
+    appliedKeys.alternateGreetings = true;
   }
   return appliedKeys;
 }
@@ -574,7 +633,8 @@ export function applyBrainstormSection<T extends Pick<BrainstormFormSlice, "cont
 
 /**
  * Apply one non-section proposed field onto a draft form.
- * `tags` uses full-replacement semantics (including `[]` to clear) matching the brainstorm prompt contract.
+ * `tags` and `alternateGreetings` use full-replacement semantics (including `[]` to clear)
+ * matching the brainstorm prompt contract.
  */
 export function applyBrainstormField<T extends BrainstormFormSlice>(
   form: T,
@@ -585,12 +645,24 @@ export function applyBrainstormField<T extends BrainstormFormSlice>(
   if (field === "name" && proposed.name) {
     return { ...form, name: proposed.name };
   }
+  if (field === "summary" && proposed.summary !== undefined) {
+    return { ...form, summary: proposed.summary };
+  }
   if (field === "creatorNotes" && proposed.creatorNotes !== undefined) {
     return { ...form, creatorNotes: proposed.creatorNotes };
   }
   if (field === "tags" && Array.isArray(proposed.tags)) {
     const nextTags = opts.sortTags ? opts.sortTags(proposed.tags) : [...proposed.tags];
     return { ...form, tags: nextTags };
+  }
+  if (field === "firstMes" && proposed.firstMes !== undefined) {
+    return { ...form, firstMes: proposed.firstMes };
+  }
+  if (
+    field === "alternateGreetings" &&
+    Array.isArray(proposed.alternateGreetings)
+  ) {
+    return { ...form, alternateGreetings: [...proposed.alternateGreetings] };
   }
   if (field === "fullContent" && proposed.fullContent) {
     return { ...form, content: proposed.fullContent };
@@ -623,11 +695,20 @@ export function applyAllBrainstormChanges<T extends BrainstormFormSlice>(
   if (proposed.name) {
     next.name = proposed.name;
   }
+  if (proposed.summary !== undefined) {
+    next.summary = proposed.summary;
+  }
   if (proposed.creatorNotes !== undefined) {
     next.creatorNotes = proposed.creatorNotes;
   }
   if (Array.isArray(proposed.tags)) {
     next.tags = opts.sortTags ? opts.sortTags(proposed.tags) : [...proposed.tags];
+  }
+  if (proposed.firstMes !== undefined) {
+    next.firstMes = proposed.firstMes;
+  }
+  if (Array.isArray(proposed.alternateGreetings)) {
+    next.alternateGreetings = [...proposed.alternateGreetings];
   }
 
   return { form: next, appliedKeys };

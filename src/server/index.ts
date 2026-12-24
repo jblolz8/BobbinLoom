@@ -94,8 +94,13 @@ export async function buildApp(
       : {}),
   });
   await app.register(scenarioRoutes, {
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
     ...(options.scenariosDir ? { scenariosDir: options.scenariosDir } : {}),
     ...(options.lorebooksDir ? { lorebooksDir: options.lorebooksDir } : {}),
+    ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),
+    ...(effectiveProviderManager
+      ? { providerManager: effectiveProviderManager }
+      : {}),
   });
   await app.register(providerRoutes, {
     ...(options.settingsDir ? { settingsDir: options.settingsDir } : {}),

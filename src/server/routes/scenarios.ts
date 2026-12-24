@@ -2,6 +2,19 @@ import { createReadStream } from "node:fs";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
+  BRAINSTORM_MESSAGE_LIMIT,
+  buildBrainstormSession,
+} from "../../engine/brainstorm";
+import { canonicalizePlaythroughTag } from "../../engine/playthroughTagTaxonomy";
+import {
+  deleteBrainstormSession,
+  readBrainstormSession,
+  writeBrainstormSession,
+} from "../brainstormSessions";
+import { brainstormScenario } from "../provider/scenarioBrainstorm";
+import { suggestScenarioTags } from "../provider/scenarioTagSuggest";
+import type { ProviderManager } from "../providerManager";
+import {
   exportScenarioPackage,
   importScenarioPackage,
   ScenarioExportFormatSchema,
@@ -13,11 +26,21 @@ import {
   duplicateScenario,
   getScenario,
   getScenarioCoverPath,
+  listPlaythroughTags,
   listScenarios,
   saveScenarioCover,
+  SCENARIOS_DIR,
   updateScenario,
 } from "../store";
-import { parseRouteBody } from "./helpers";
+import {
+  abortOnClientDisconnect,
+  dataDir as defaultDataDir,
+  parseRouteBody,
+  providerManager as defaultProviderManager,
+  resolveBrainstormProviderOverride,
+  sendAiRouteError,
+  settingsDir as defaultSettingsDir,
+} from "./helpers";
 
 const UpdateScenarioBody = z.object({
   name: z.string().trim().min(1).optional(),
@@ -45,14 +68,70 @@ const CreateScenarioBody = UpdateScenarioBody.extend({
 export type ScenarioRoutesOptions = {
   scenariosDir?: string;
   lorebooksDir?: string;
+  dataDir?: string;
+  settingsDir?: string;
+  providerManager?: Pick<
+    ProviderManager,
+    "resolveTaskProviderConfig" | "getFetchImpl"
+  > &
+    Partial<
+      Pick<ProviderManager, "hasExplicitTaskProvider" | "taskProviderId">
+    >;
 };
+
+const SuggestScenarioTagsBody = z.object({
+  providerId: z.string().optional(),
+  name: z.string().default(""),
+  summary: z.string().optional(),
+  content: z.string().default(""),
+  creatorNotes: z.string().optional(),
+  currentTags: z.array(z.string()).optional(),
+  guidance: z.string().optional(),
+  existingTags: z.array(z.string()).optional(),
+  libraryTags: z.array(z.string()).optional(),
+});
+
+const BrainstormScenarioBody = z.object({
+  scenario: z.object({
+    name: z.string().default(""),
+    summary: z.string().optional(),
+    content: z.string().default(""),
+    creatorNotes: z.string().optional(),
+    tags: z.array(z.string()).optional(),
+    firstMes: z.string().optional(),
+    alternateGreetings: z.array(z.string()).optional(),
+    ccv2Content: z.string().optional(),
+    ccv2Scenario: z.string().optional(),
+    ccv2Personality: z.string().optional(),
+    ccv2MesExample: z.string().optional(),
+    ccv2CreatorNotes: z.string().optional(),
+    ccv2Tags: z.array(z.string()).optional(),
+  }),
+  chatHistory: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string(),
+      }),
+    )
+    .default([]),
+  userMessage: z.string().min(1),
+  includeOriginalCard: z.boolean().optional(),
+  allowNewSections: z.boolean().optional(),
+  providerId: z.string().optional(),
+});
 
 export const scenarioRoutes: FastifyPluginAsync<ScenarioRoutesOptions> = async (
   app,
   options = {},
 ) => {
   const scenariosDir = options.scenariosDir;
+  const effectiveScenariosDir = scenariosDir ?? SCENARIOS_DIR;
   const lorebooksDir = options.lorebooksDir;
+  const effectiveDataDir = options.dataDir ?? defaultDataDir;
+  const effectiveSettingsDir = options.settingsDir ?? defaultSettingsDir;
+  const effectiveProviderManager =
+    options.providerManager ?? defaultProviderManager;
 
   app.get("/api/scenarios", async () => {
     return listScenarios(scenariosDir);
@@ -248,4 +327,146 @@ export const scenarioRoutes: FastifyPluginAsync<ScenarioRoutesOptions> = async (
       }
     },
   );
+
+  // ── ADR-0003 Standalone Scenario AI Assistants ──
+  app.post("/api/scenarios/suggest-tags", async (request, reply) => {
+    const body = parseRouteBody(
+      SuggestScenarioTagsBody,
+      request.body ?? {},
+      reply,
+      "scenario tag suggestion request",
+    );
+    if (!body) return;
+
+    const controller = abortOnClientDisconnect(reply);
+    const config = effectiveProviderManager.resolveTaskProviderConfig(
+      "tag",
+      body.providerId,
+    );
+    const fetchImpl = effectiveProviderManager.getFetchImpl();
+
+    const tagSet = new Set<string>();
+    const addTags = (list?: readonly string[]) => {
+      for (const raw of list ?? []) {
+        const canonical = canonicalizePlaythroughTag(raw);
+        if (canonical) tagSet.add(canonical);
+      }
+    };
+    addTags(body.existingTags);
+    addTags(body.libraryTags);
+    for (const scenario of listScenarios(effectiveScenariosDir)) {
+      addTags(scenario.tags);
+    }
+    addTags(listPlaythroughTags(effectiveDataDir));
+
+    try {
+      const result = await suggestScenarioTags(
+        {
+          name: body.name,
+          summary: body.summary,
+          content: body.content,
+          creatorNotes: body.creatorNotes,
+          currentTags: body.currentTags,
+          guidance: body.guidance,
+          existingTags: Array.from(tagSet),
+        },
+        config,
+        fetchImpl,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      return result;
+    } catch (e) {
+      return sendAiRouteError(reply, controller, "Scenario tag suggestion", e);
+    }
+  });
+
+  app.post("/api/scenarios/brainstorm", async (request, reply) => {
+    const body = parseRouteBody(
+      BrainstormScenarioBody,
+      request.body ?? {},
+      reply,
+      "scenario brainstorm request",
+    );
+    if (!body) return;
+
+    const controller = abortOnClientDisconnect(reply);
+    const overrideId = resolveBrainstormProviderOverride(
+      effectiveProviderManager,
+      effectiveSettingsDir,
+      body.providerId,
+    );
+
+    const config = effectiveProviderManager.resolveTaskProviderConfig(
+      "brainstorm",
+      overrideId,
+    );
+    const fetchImpl = effectiveProviderManager.getFetchImpl();
+
+    try {
+      const result = await brainstormScenario(
+        {
+          scenario: body.scenario,
+          chatHistory: body.chatHistory,
+          userMessage: body.userMessage,
+          includeOriginalCard: body.includeOriginalCard,
+          allowNewSections: body.allowNewSections,
+        },
+        config,
+        fetchImpl,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      return result;
+    } catch (e) {
+      return sendAiRouteError(reply, controller, "Scenario brainstorming", e);
+    }
+  });
+
+  // ── Persisted Scenario Brainstorm Sessions (`data/scenarios/<slug>/brainstorm/session.json`) ──
+  app.get("/api/scenarios/:id/brainstorm", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    if (!getScenario(params.id, effectiveScenariosDir)) {
+      return reply.code(404).send({ error: "Scenario not found" });
+    }
+    const session = readBrainstormSession(params.id, effectiveScenariosDir);
+    if (!session) {
+      return reply.code(404).send({ error: "No brainstorm session" });
+    }
+    return session;
+  });
+
+  app.put("/api/scenarios/:id/brainstorm", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      z.object({
+        messages: z.array(z.unknown()).max(BRAINSTORM_MESSAGE_LIMIT * 2),
+      }),
+      request.body ?? {},
+      reply,
+      "scenario brainstorm session",
+    );
+    if (!body) return;
+    if (!getScenario(params.id, effectiveScenariosDir)) {
+      return reply.code(404).send({ error: "Scenario not found" });
+    }
+    const saved = writeBrainstormSession(
+      params.id,
+      buildBrainstormSession(body.messages),
+      effectiveScenariosDir,
+    );
+    if (!saved) {
+      return reply.code(404).send({ error: "Scenario not found" });
+    }
+    return saved;
+  });
+
+  app.delete("/api/scenarios/:id/brainstorm", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    if (!getScenario(params.id, effectiveScenariosDir)) {
+      return reply.code(404).send({ error: "Scenario not found" });
+    }
+    deleteBrainstormSession(params.id, effectiveScenariosDir);
+    return { ok: true };
+  });
 };

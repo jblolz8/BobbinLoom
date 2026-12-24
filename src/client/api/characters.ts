@@ -515,6 +515,13 @@ export type CharacterBrainstormPayload = {
     creatorNotes?: string;
     tags?: string[];
     ccv2Content?: string;
+    scenario?: string;
+    personality?: string;
+    mesExample?: string;
+    firstMes?: string;
+    alternateGreetings?: string[];
+    ccv2CreatorNotes?: string;
+    ccv2Tags?: string[];
   };
   chatHistory: Array<{
     role: "user" | "assistant";

@@ -65,7 +65,10 @@ type TestForm = {
   tags: string[];
 };
 
-function renderBrainstormHook(editingId: string | null = "char_reset") {
+function renderBrainstormHook(
+  editingId: string | null = "char_reset",
+  template: CharacterTemplate | null = null,
+) {
   const form: TestForm = {
     name: "Aria",
     content: "[Species]: Human",
@@ -73,7 +76,6 @@ function renderBrainstormHook(editingId: string | null = "char_reset") {
     tags: [],
   };
   const setForm = vi.fn<Dispatch<SetStateAction<TestForm>>>();
-  const template: CharacterTemplate | null = null;
   return renderHook(() =>
     useCharacterBrainstorm({
       editingId,
@@ -439,5 +441,276 @@ describe("useCharacterBrainstorm reset rollback & sequence fencing", () => {
 
     // Assert — server never acknowledged false, so confirmReset must remain true
     expect(result.current.brainstormConfirmReset).toBe(true);
+  });
+
+  it("sends all 8 original CCv2 fields when includeOriginalCard is true and omits all 8 when false", async () => {
+    const fullTemplate: CharacterTemplate = {
+      id: "char_ccv2_full",
+      name: "Aria",
+      version: 1,
+      content: "[Species]: Human",
+      summary: "",
+      startingClothing: [],
+      ccv2Content: "ORIG_DESC",
+      scenario: "ORIG_SCENARIO",
+      personality: "ORIG_PERSONALITY",
+      mesExample: "ORIG_MES_EXAMPLE",
+      firstMes: "ORIG_FIRST_MES",
+      alternateGreetings: ["ORIG_ALT_1", "ORIG_ALT_2"],
+      ccv2CreatorNotes: "ORIG_CREATOR_NOTES",
+      ccv2Tags: ["orig_tag_a", "orig_tag_b"],
+    };
+
+    mockGetBrainstormSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      includeOriginalCard: true,
+    });
+
+    const { result } = renderBrainstormHook("char_ccv2_full", fullTemplate);
+
+    await waitFor(() => {
+      expect(result.current.includeOriginalCcv2).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.handleSendBrainstormMessage("Check original fields");
+    });
+
+    expect(mockBrainstormCharacter).toHaveBeenCalledTimes(1);
+    const payloadWith = mockBrainstormCharacter.mock.calls[0]?.[0];
+    expect(payloadWith?.includeOriginalCard).toBe(true);
+    expect(payloadWith?.character).toMatchObject({
+      ccv2Content: "ORIG_DESC",
+      scenario: "ORIG_SCENARIO",
+      personality: "ORIG_PERSONALITY",
+      mesExample: "ORIG_MES_EXAMPLE",
+      firstMes: "ORIG_FIRST_MES",
+      alternateGreetings: ["ORIG_ALT_1", "ORIG_ALT_2"],
+      ccv2CreatorNotes: "ORIG_CREATOR_NOTES",
+      ccv2Tags: ["orig_tag_a", "orig_tag_b"],
+    });
+
+    // Now disable includeOriginalCard and verify all 8 original CCv2 fields are omitted.
+    act(() => {
+      result.current.handleToggleIncludeOriginalCard(false);
+    });
+
+    await act(async () => {
+      await result.current.handleSendBrainstormMessage("Without original");
+    });
+
+    expect(mockBrainstormCharacter).toHaveBeenCalledTimes(2);
+    const payloadWithout = mockBrainstormCharacter.mock.calls[1]?.[0];
+    expect(payloadWithout?.includeOriginalCard).toBe(false);
+    expect(payloadWithout?.character).not.toHaveProperty("ccv2Content");
+    expect(payloadWithout?.character).not.toHaveProperty("scenario");
+    expect(payloadWithout?.character).not.toHaveProperty("personality");
+    expect(payloadWithout?.character).not.toHaveProperty("mesExample");
+    expect(payloadWithout?.character).not.toHaveProperty("firstMes");
+    expect(payloadWithout?.character).not.toHaveProperty("alternateGreetings");
+    expect(payloadWithout?.character).not.toHaveProperty("ccv2CreatorNotes");
+    expect(payloadWithout?.character).not.toHaveProperty("ccv2Tags");
+  });
+
+  it("rolls back failed includeOriginalCard toggle and isolates all 8 CCv2 fields across character switches", async () => {
+    // Arrange
+    const ccv2Keys = [
+      "ccv2Content",
+      "scenario",
+      "personality",
+      "mesExample",
+      "firstMes",
+      "alternateGreetings",
+      "ccv2CreatorNotes",
+      "ccv2Tags",
+    ] as const;
+
+    const charAWithAll8: CharacterTemplate = {
+      id: "char_a",
+      name: "Aria",
+      version: 1,
+      content: "[Species]: Human",
+      summary: "",
+      startingClothing: [],
+      ccv2Content: "A_DESC",
+      scenario: "A_SCEN",
+      personality: "A_PERS",
+      mesExample: "A_MES",
+      firstMes: "A_FIRST",
+      alternateGreetings: ["A_ALT_1", "A_ALT_2"],
+      ccv2CreatorNotes: "A_NOTES",
+      ccv2Tags: ["a_tag_1", "a_tag_2"],
+    };
+
+    const charBPlain: CharacterTemplate = {
+      id: "char_b",
+      name: "Bram",
+      version: 1,
+      content: "[Species]: Dwarf",
+      summary: "",
+      startingClothing: [],
+    };
+
+    mockGetBrainstormSettings.mockResolvedValueOnce({
+      ...DEFAULT_SETTINGS,
+      includeOriginalCard: true,
+    });
+
+    const setForm = vi.fn<Dispatch<SetStateAction<TestForm>>>();
+    const { result, rerender } = renderHook(
+      (props: {
+        editingId: string | null;
+        template: CharacterTemplate | null;
+        form: TestForm;
+      }) =>
+        useCharacterBrainstorm({
+          ...props,
+          setForm,
+          targetFormat: DEFAULT_CHARACTER_FORMAT,
+          taxonomyConfig: null,
+        }),
+      {
+        initialProps: {
+          editingId: "char_a",
+          template: charAWithAll8,
+          form: {
+            name: "Aria",
+            content: "[Species]: Human",
+            creatorNotes: "",
+            tags: [],
+          },
+        },
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.includeOriginalCcv2).toBe(true);
+    });
+
+    // Step 1: Optimistic toggle off while PUT is pending
+    const putDeferred = createDeferred<BrainstormSettings>();
+    mockSetBrainstormSettings.mockReturnValueOnce(putDeferred.promise);
+
+    act(() => {
+      result.current.handleToggleIncludeOriginalCard(false);
+    });
+    expect(result.current.includeOriginalCcv2).toBe(false);
+
+    await act(async () => {
+      await result.current.handleSendBrainstormMessage("Turn 1 optimistic off");
+    });
+
+    expect(mockBrainstormCharacter).toHaveBeenCalledTimes(1);
+    const turn1Payload = mockBrainstormCharacter.mock.calls[0]?.[0];
+    expect(turn1Payload?.includeOriginalCard).toBe(false);
+    for (const key of ccv2Keys) {
+      expect(turn1Payload?.character).not.toHaveProperty(key);
+    }
+
+    // Step 2: PUT rejects -> rollback restores all 8 CCv2 fields
+    await act(async () => {
+      putDeferred.reject(new Error("Write failed"));
+      await putDeferred.promise.catch(() => {});
+    });
+
+    expect(result.current.includeOriginalCcv2).toBe(true);
+    expect(result.current.brainstormSettingsError).toBe("Write failed");
+
+    await act(async () => {
+      await result.current.handleSendBrainstormMessage("Turn 2 after rollback");
+    });
+
+    expect(mockBrainstormCharacter).toHaveBeenCalledTimes(2);
+    const turn2Payload = mockBrainstormCharacter.mock.calls[1]?.[0];
+    expect(turn2Payload?.includeOriginalCard).toBe(true);
+    expect(turn2Payload?.character).toMatchObject({
+      ccv2Content: "A_DESC",
+      scenario: "A_SCEN",
+      personality: "A_PERS",
+      mesExample: "A_MES",
+      firstMes: "A_FIRST",
+      alternateGreetings: ["A_ALT_1", "A_ALT_2"],
+      ccv2CreatorNotes: "A_NOTES",
+      ccv2Tags: ["a_tag_1", "a_tag_2"],
+    });
+
+    // Step 3: Character switch char_a -> char_b
+    mockGetBrainstormSession.mockResolvedValueOnce(null);
+    rerender({
+      editingId: "char_b",
+      template: charBPlain,
+      form: {
+        name: "Bram",
+        content: "[Species]: Dwarf",
+        creatorNotes: "",
+        tags: [],
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockGetBrainstormSession).toHaveBeenCalledWith("char_b");
+      expect(result.current.aiMessages).toEqual([]);
+    });
+
+    // Step 4: Send on char_b -> no CCv2 field leakage from char_a
+    await act(async () => {
+      await result.current.handleSendBrainstormMessage("Turn 3 on char B");
+    });
+
+    expect(mockBrainstormCharacter).toHaveBeenCalledTimes(3);
+    const turn3Payload = mockBrainstormCharacter.mock.calls[2]?.[0];
+    expect(turn3Payload?.includeOriginalCard).toBe(true);
+    expect(turn3Payload?.character.name).toBe("Bram");
+    for (const key of ccv2Keys) {
+      expect(turn3Payload?.character).not.toHaveProperty(key);
+    }
+  });
+
+  it("does not mark appliedChanges or invoke setForm when handleApplyBrainstormField targets a field absent from proposed", async () => {
+    mockBrainstormCharacter.mockResolvedValueOnce({
+      reply: "Renamed character.",
+      proposedChanges: { name: "Mira" },
+    });
+
+    const form: TestForm = {
+      name: "Aria",
+      content: "[Species]: Human",
+      creatorNotes: "",
+      tags: [],
+    };
+    const setForm = vi.fn<Dispatch<SetStateAction<TestForm>>>();
+    const { result } = renderHook(() =>
+      useCharacterBrainstorm({
+        editingId: "char_absent_guard",
+        template: null,
+        form,
+        setForm,
+        targetFormat: DEFAULT_CHARACTER_FORMAT,
+        taxonomyConfig: null,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSendBrainstormMessage("Rename her");
+    });
+
+    const assistantMsg = result.current.aiMessages.find(
+      (m) => m.role === "assistant",
+    );
+    expect(assistantMsg).toBeDefined();
+
+    act(() => {
+      result.current.handleApplyBrainstormField(
+        "summary",
+        { name: "Mira" },
+        assistantMsg!.id,
+      );
+    });
+
+    const updatedMsg = result.current.aiMessages.find(
+      (m) => m.id === assistantMsg!.id,
+    );
+    expect(updatedMsg?.appliedChanges?.summary).toBeUndefined();
+    expect(setForm).not.toHaveBeenCalled();
   });
 });

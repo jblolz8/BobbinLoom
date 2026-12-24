@@ -1,3 +1,4 @@
+import type { BrainstormProposal } from "../engine/brainstorm";
 import {
   buildMockAssistantTurn,
   VERBATIM_CHAPTER_LIMIT,
@@ -252,6 +253,13 @@ export interface CharacterBrainstormInput {
     creatorNotes?: string;
     tags?: string[];
     ccv2Content?: string;
+    scenario?: string;
+    personality?: string;
+    mesExample?: string;
+    firstMes?: string;
+    alternateGreetings?: string[];
+    ccv2CreatorNotes?: string;
+    ccv2Tags?: string[];
   };
   chatHistory: Array<{
     role: "user" | "assistant";
@@ -273,13 +281,10 @@ export interface CharacterBrainstormOutput {
   newSections?: string[];
   /** The connection's model, so a reply can say who wrote it. */
   model?: string;
-  proposedChanges?: {
-    sections?: ProposedSectionChange[];
-    name?: string;
-    creatorNotes?: string;
-    tags?: string[];
-    fullContent?: string;
-  };
+  proposedChanges?: Pick<
+    BrainstormProposal,
+    "sections" | "name" | "creatorNotes" | "tags" | "fullContent"
+  >;
 }
 
 export class MockProvider implements TurnProvider {

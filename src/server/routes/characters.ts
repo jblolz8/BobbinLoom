@@ -57,9 +57,9 @@ import { addCharacterFromLibraryAction } from "../midStoryActions";
 import {
   abortOnClientDisconnect,
   dataDir as defaultDataDir,
-  loadAppSettings,
   parseRouteBody,
   providerManager as defaultProviderManager,
+  resolveBrainstormProviderOverride,
   sendAiRouteError,
   settingsDir as defaultSettingsDir,
 } from "./helpers";
@@ -671,6 +671,13 @@ export const characterRoutes: FastifyPluginAsync<
       creatorNotes: z.string().optional(),
       tags: z.array(z.string()).optional(),
       ccv2Content: z.string().optional(),
+      scenario: z.string().optional(),
+      personality: z.string().optional(),
+      mesExample: z.string().optional(),
+      firstMes: z.string().optional(),
+      alternateGreetings: z.array(z.string()).optional(),
+      ccv2CreatorNotes: z.string().optional(),
+      ccv2Tags: z.array(z.string()).optional(),
     }),
     chatHistory: z
       .array(
@@ -738,27 +745,16 @@ export const characterRoutes: FastifyPluginAsync<
     const controller = abortOnClientDisconnect(reply);
     // Resolve explicit request override > unified taskProviders.brainstorm >
     // legacy user-settings fallback (only if taskProviders has no explicit brainstorm entry) > active.
-    const explicitOverride = body.providerId || undefined;
-    let provider: ReturnType<ProviderManager["getProvider"]>;
-    if (providerManager.resolveTaskProvider) {
-      const hasTaskEntry = providerManager.hasExplicitTaskProvider
-        ? providerManager.hasExplicitTaskProvider("brainstorm")
-        : providerManager.taskProviderId?.("brainstorm") != null;
-      const legacyBrainstormId =
-        !explicitOverride && !hasTaskEntry
-          ? loadAppSettings(settingsDir).brainstormTextProviderId || undefined
-          : undefined;
-      provider = providerManager.resolveTaskProvider(
-        "brainstorm",
-        explicitOverride ?? legacyBrainstormId,
-      );
-    } else {
-      const fallbackId =
-        explicitOverride ??
-        providerManager.taskProviderId?.("brainstorm") ??
-        (loadAppSettings(settingsDir).brainstormTextProviderId || undefined);
-      provider = providerManager.getProvider(fallbackId);
-    }
+    const overrideId = resolveBrainstormProviderOverride(
+      providerManager,
+      settingsDir,
+      body.providerId,
+    );
+    const provider = providerManager.resolveTaskProvider
+      ? providerManager.resolveTaskProvider("brainstorm", overrideId)
+      : providerManager.getProvider(
+          overrideId ?? providerManager.taskProviderId?.("brainstorm") ?? undefined,
+        );
     try {
       const result = await provider.brainstormCharacter(
         {

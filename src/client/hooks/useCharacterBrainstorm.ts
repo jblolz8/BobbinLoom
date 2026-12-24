@@ -390,8 +390,36 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
               content: currentForm.content,
               creatorNotes: currentForm.creatorNotes,
               tags: currentForm.tags,
-              ...(cfg.includeOriginalCcv2 && currentTemplate?.ccv2Content
-                ? { ccv2Content: currentTemplate.ccv2Content }
+              ...(cfg.includeOriginalCcv2 && currentTemplate
+                ? {
+                    ...(currentTemplate.ccv2Content
+                      ? { ccv2Content: currentTemplate.ccv2Content }
+                      : {}),
+                    ...(currentTemplate.scenario
+                      ? { scenario: currentTemplate.scenario }
+                      : {}),
+                    ...(currentTemplate.personality
+                      ? { personality: currentTemplate.personality }
+                      : {}),
+                    ...(currentTemplate.mesExample
+                      ? { mesExample: currentTemplate.mesExample }
+                      : {}),
+                    ...(currentTemplate.firstMes
+                      ? { firstMes: currentTemplate.firstMes }
+                      : {}),
+                    ...(currentTemplate.alternateGreetings?.length
+                      ? {
+                          alternateGreetings:
+                            currentTemplate.alternateGreetings,
+                        }
+                      : {}),
+                    ...(currentTemplate.ccv2CreatorNotes
+                      ? { ccv2CreatorNotes: currentTemplate.ccv2CreatorNotes }
+                      : {}),
+                    ...(currentTemplate.ccv2Tags?.length
+                      ? { ccv2Tags: currentTemplate.ccv2Tags }
+                      : {}),
+                  }
                 : {}),
             },
             chatHistory: history.map((m) => ({
@@ -570,6 +598,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
       proposed: NonNullable<CharacterBrainstormResult["proposedChanges"]>,
       messageId: string,
     ) => {
+      if (!collectAppliedProposalKeys(proposed)[field]) return;
       setForm((f) =>
         applyBrainstormField(f, proposed, field, {
           sortTags: (tags) => sortTags(tags, settingsRef.current.taxonomyConfig),

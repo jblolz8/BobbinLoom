@@ -476,4 +476,198 @@ describe("Fastify character brainstorm routes", () => {
       await app.close();
     }
   });
+
+  it("forwards all 8 original CCv2 fields through POST /api/characters/brainstorm and formats them via formatOriginalCcv2Reference when includeOriginalCard is true", async () => {
+    const charactersDir = makeTempDir("bobbinloom-route-ccv2-chars-");
+    const settingsDir = makeTempDir("bobbinloom-route-ccv2-settings-");
+
+    const capturedSystemPrompts: string[] = [];
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      capturedSystemPrompts.push(parsed.messages[0]?.content ?? "");
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: "Synced." } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const provider = new OpenAICompatibleProvider(
+      makeConfig(),
+      fetchImpl as unknown as typeof fetch,
+    );
+
+    const mockProviderManager = {
+      getProvider: vi.fn(() => provider),
+      getTagProvider: vi.fn(),
+    };
+
+    const app = Fastify();
+    await app.register(characterRoutes, {
+      charactersDir,
+      settingsDir,
+      providerManager: mockProviderManager as never,
+    });
+    await app.ready();
+
+    const fullCharacterPayload = {
+      name: "Mira",
+      content: "[Species]: Elf",
+      creatorNotes: "Current note",
+      tags: ["elf"],
+      ccv2Content: "CHAR_ORIG_DESC",
+      scenario: "CHAR_ORIG_SCENARIO",
+      personality: "CHAR_ORIG_PERSONALITY",
+      mesExample: "CHAR_ORIG_MES_EXAMPLE",
+      firstMes: "CHAR_ORIG_FIRST_MES",
+      alternateGreetings: ["CHAR_ORIG_ALT_1", "CHAR_ORIG_ALT_2"],
+      ccv2CreatorNotes: "CHAR_ORIG_CREATOR_NOTES",
+      ccv2Tags: ["orig_tag_1", "orig_tag_2"],
+    };
+
+    try {
+      const withRes = await app.inject({
+        method: "POST",
+        url: "/api/characters/brainstorm",
+        payload: {
+          character: fullCharacterPayload,
+          chatHistory: [],
+          userMessage: "Compare to source card",
+          includeOriginalCard: true,
+        },
+      });
+      expect(withRes.statusCode).toBe(200);
+
+      const withoutRes = await app.inject({
+        method: "POST",
+        url: "/api/characters/brainstorm",
+        payload: {
+          character: fullCharacterPayload,
+          chatHistory: [],
+          userMessage: "Ignore source card",
+          includeOriginalCard: false,
+        },
+      });
+      expect(withoutRes.statusCode).toBe(200);
+
+      const promptWith = capturedSystemPrompts[0]!;
+      expect(promptWith).toContain("--- ORIGINAL CCV2 CARD (REFERENCE) ---");
+      expect(promptWith).toContain("[Original Description]\nCHAR_ORIG_DESC");
+      expect(promptWith).toContain("[Original Scenario]\nCHAR_ORIG_SCENARIO");
+      expect(promptWith).toContain(
+        "[Original Personality]\nCHAR_ORIG_PERSONALITY",
+      );
+      expect(promptWith).toContain(
+        "[Original Example Dialogue]\nCHAR_ORIG_MES_EXAMPLE",
+      );
+      expect(promptWith).toContain(
+        "[Original First Message]\nCHAR_ORIG_FIRST_MES",
+      );
+      expect(promptWith).toContain("[Original Alternate Greetings]");
+      expect(promptWith).toContain("CHAR_ORIG_ALT_1");
+      expect(promptWith).toContain("CHAR_ORIG_ALT_2");
+      expect(promptWith).toContain(
+        "[Original Creator Notes]\nCHAR_ORIG_CREATOR_NOTES",
+      );
+      expect(promptWith).toContain("[Original Tags]\norig_tag_1, orig_tag_2");
+
+      const promptWithout = capturedSystemPrompts[1]!;
+      expect(promptWithout).not.toContain(
+        "--- ORIGINAL CCV2 CARD (REFERENCE) ---",
+      );
+      expect(promptWithout).not.toContain("CHAR_ORIG_DESC");
+      expect(promptWithout).not.toContain("CHAR_ORIG_SCENARIO");
+      expect(promptWithout).not.toContain("CHAR_ORIG_PERSONALITY");
+      expect(promptWithout).not.toContain("CHAR_ORIG_MES_EXAMPLE");
+      expect(promptWithout).not.toContain("CHAR_ORIG_FIRST_MES");
+      expect(promptWithout).not.toContain("CHAR_ORIG_ALT_1");
+      expect(promptWithout).not.toContain("CHAR_ORIG_CREATOR_NOTES");
+      expect(promptWithout).not.toContain("orig_tag_1");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("strips unsupported scenario-only keys (summary, firstMes, alternateGreetings) from brainstormCharacter proposedChanges", async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: [
+                    "Adjusted greeting and name.",
+                    "```json",
+                    JSON.stringify({
+                      proposedChanges: {
+                        name: "Mira Vale",
+                        summary: "Should be stripped",
+                        firstMes: "Should not overwrite hidden Interop tab",
+                        alternateGreetings: ["Should be stripped too"],
+                      },
+                    }),
+                    "```",
+                  ].join("\n"),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: [
+                    "Only greeting edits.",
+                    "```json",
+                    JSON.stringify({
+                      proposedChanges: {
+                        summary: "Only summary",
+                        firstMes: "Only greeting",
+                        alternateGreetings: [],
+                      },
+                    }),
+                    "```",
+                  ].join("\n"),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const provider = new OpenAICompatibleProvider(
+      makeConfig(),
+      fetchImpl as unknown as typeof fetch,
+    );
+
+    const mixed = await provider.brainstormCharacter({
+      character: { name: "Mira", content: "[Species]: Elf" },
+      chatHistory: [],
+      userMessage: "Tweak name and greetings",
+    });
+    expect(mixed.proposedChanges).toEqual({ name: "Mira Vale" });
+    expect(mixed.proposedChanges).not.toHaveProperty("summary");
+    expect(mixed.proposedChanges).not.toHaveProperty("firstMes");
+    expect(mixed.proposedChanges).not.toHaveProperty("alternateGreetings");
+
+    const onlyUnsupported = await provider.brainstormCharacter({
+      character: { name: "Mira", content: "[Species]: Elf" },
+      chatHistory: [],
+      userMessage: "Tweak greetings only",
+    });
+    expect(onlyUnsupported.proposedChanges).toBeUndefined();
+  });
 });

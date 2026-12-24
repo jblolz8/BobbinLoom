@@ -16,22 +16,23 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWriteJson } from "./persistence";
-import { CHARACTERS_DIR, characterFolderForId } from "./store";
+import { CHARACTERS_DIR } from "./store";
+import { findFolderContainingId } from "./stores/shared";
 import {
   parseBrainstormSession,
   type BrainstormSession,
 } from "../engine/brainstorm";
 
-/** The session file inside a character's folder (see the note above on why it is a subfolder). */
+/** The session file inside an entity's folder (see the note above on why it is a subfolder). */
 export function brainstormSessionPath(folder: string): string {
   return join(folder, "brainstorm", "session.json");
 }
 
 export function readBrainstormSession(
-  characterId: string,
+  id: string,
   dir: string = CHARACTERS_DIR,
 ): BrainstormSession | null {
-  const folder = characterFolderForId(characterId, dir);
+  const folder = findFolderContainingId(dir, id);
   if (!folder) return null;
   const file = brainstormSessionPath(folder);
   if (!existsSync(file)) return null;
@@ -40,19 +41,19 @@ export function readBrainstormSession(
       JSON.parse(readFileSync(file, "utf8")) as unknown,
     );
   } catch {
-    // An unreadable session is not a reason to lose the character, or the editor around it.
+    // An unreadable session is not a reason to lose the record, or the editor around it.
     return null;
   }
 }
 
 /** Writes the session, or returns null when no record holds that id (a 404 for the caller rather than a
- *  file for a character that does not exist). */
+ *  file for a record that does not exist). */
 export function writeBrainstormSession(
-  characterId: string,
+  id: string,
   session: BrainstormSession,
   dir: string = CHARACTERS_DIR,
 ): BrainstormSession | null {
-  const folder = characterFolderForId(characterId, dir);
+  const folder = findFolderContainingId(dir, id);
   if (!folder) return null;
   const file = brainstormSessionPath(folder);
   mkdirSync(dirname(file), { recursive: true });
@@ -62,10 +63,10 @@ export function writeBrainstormSession(
 
 /** True when a file was removed, false when there was nothing to remove. */
 export function deleteBrainstormSession(
-  characterId: string,
+  id: string,
   dir: string = CHARACTERS_DIR,
 ): boolean {
-  const folder = characterFolderForId(characterId, dir);
+  const folder = findFolderContainingId(dir, id);
   if (!folder) return false;
   const file = brainstormSessionPath(folder);
   if (!existsSync(file)) return false;

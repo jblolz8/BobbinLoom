@@ -1516,6 +1516,78 @@ export function listPlaythroughSummaries(
   return { playthroughs: summaries, failures, total, tagCounts };
 }
 
+/**
+ * Strictly read-only tag collector across playthrough JSON files in `dir`.
+ * Never creates directories, migrates legacy flat files, quarantines corrupt JSON,
+ * syncs images, or probes cover art. Uses the warm record cache when available.
+ */
+export function listPlaythroughTags(dir: string): string[] {
+  const normDir = resolve(dir);
+  const tagSet = new Set<string>();
+  const collectTags = (rawTags: unknown) => {
+    if (!Array.isArray(rawTags)) return;
+    for (const raw of rawTags) {
+      if (typeof raw !== "string") continue;
+      const norm = canonicalizePlaythroughTag(raw);
+      if (norm) tagSet.add(norm);
+    }
+  };
+
+  if (playthroughRecordsCache && playthroughRecordsCacheDir === normDir) {
+    for (const p of playthroughRecordsCache.playthroughs) {
+      collectTags(p.tags);
+    }
+    return Array.from(tagSet);
+  }
+
+  if (!existsSync(dir)) return [];
+
+  let entries: Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const readFileTags = (filePath: string) => {
+    const res = readJsonFile(filePath);
+    if (res.ok && res.data && typeof res.data === "object") {
+      collectTags((res.data as { tags?: unknown }).tags);
+    }
+  };
+
+  for (const entry of entries) {
+    if (isBackupEntryName(entry.name) || isTempEntryName(entry.name)) continue;
+    if (entry.isFile() && entry.name.endsWith(".json")) {
+      readFileTags(join(dir, entry.name));
+      continue;
+    }
+    if (!entry.isDirectory()) continue;
+    const folderDir = join(dir, entry.name);
+    const primaryFile = join(folderDir, `${entry.name}.json`);
+    if (existsSync(primaryFile)) {
+      readFileTags(primaryFile);
+      continue;
+    }
+    try {
+      const files = readdirSync(folderDir).filter(
+        (f) =>
+          f.endsWith(".json") &&
+          f !== PLAYTHROUGH_DRAFT_FILENAME &&
+          !isBackupEntryName(f) &&
+          !isTempEntryName(f),
+      );
+      for (const file of files) {
+        readFileTags(join(folderDir, file));
+      }
+    } catch {
+      /* ignore unreadable subfolder */
+    }
+  }
+
+  return Array.from(tagSet);
+}
+
 /** FULL documents — for readers that genuinely walk the state: the image-orphan sweep (which needs
  *  every message's image references) and the timeline listing. A route handler that only renders
  *  cards must use `listPlaythroughSummaries` instead. */

@@ -8,6 +8,7 @@ import {
   brainstormHistoryContent,
   brainstormStorageKey,
   buildBrainstormSession,
+  collectAppliedProposalKeys,
   decodeLegacyBrainstormSession,
   findJsonBlocks,
   isBrainstormMessage,
@@ -617,5 +618,571 @@ describe("parser resilience, unicode headers, and pure apply/persistence helpers
     const projected = stripUncommittedAppliedChanges(live, saved);
     expect(projected[0]?.appliedChanges).toEqual({ "section:likes": true });
     expect(projected[1]?.appliedChanges).toBeUndefined();
+  });
+
+  it("parses and applies scenario fields (summary, content/fullContent, firstMes, alternateGreetings) while keeping character forms compatible", () => {
+    const text = [
+      "Refined the scenario pitch and greetings.",
+      "",
+      "```json",
+      JSON.stringify({
+        proposedChanges: {
+          name: "Clockwork Harbor",
+          summary: "Steam-driven port city at twilight.",
+          content: "Brass cranes loom over the fog-choked piers.",
+          creatorNotes: "Focus on guild rivalries.",
+          tags: ["theme:steampunk", "setting:harbor"],
+          firstMes: "The foghorn echoes as {{user}} steps onto Pier 4.",
+          alternateGreetings: [
+            "Rain hammers the iron skylights.",
+            "  ",
+            42,
+            "A messenger drops a sealed brass tube.",
+          ],
+        },
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseBrainstormReply(text);
+    expect(parsed.reply).toBe("Refined the scenario pitch and greetings.");
+    expect(parsed.proposedChanges).toEqual({
+      name: "Clockwork Harbor",
+      summary: "Steam-driven port city at twilight.",
+      fullContent: "Brass cranes loom over the fog-choked piers.",
+      creatorNotes: "Focus on guild rivalries.",
+      tags: ["theme:steampunk", "setting:harbor"],
+      firstMes: "The foghorn echoes as {{user}} steps onto Pier 4.",
+      alternateGreetings: [
+        "Rain hammers the iron skylights.",
+        "A messenger drops a sealed brass tube.",
+      ],
+    });
+
+    const keys = collectAppliedProposalKeys(parsed.proposedChanges!);
+    expect(keys).toEqual({
+      fullContent: true,
+      name: true,
+      summary: true,
+      creatorNotes: true,
+      tags: true,
+      firstMes: true,
+      alternateGreetings: true,
+    });
+
+    const baseScenario = {
+      name: "Old Harbor",
+      summary: "Old blurb",
+      content: "Old content",
+      creatorNotes: "",
+      tags: ["old"],
+      firstMes: "Old opening",
+      alternateGreetings: ["Old alt"],
+    };
+
+    expect(
+      applyBrainstormField(baseScenario, parsed.proposedChanges!, "summary")
+        .summary,
+    ).toBe("Steam-driven port city at twilight.");
+    expect(
+      applyBrainstormField(baseScenario, parsed.proposedChanges!, "firstMes")
+        .firstMes,
+    ).toBe("The foghorn echoes as {{user}} steps onto Pier 4.");
+    expect(
+      applyBrainstormField(
+        baseScenario,
+        parsed.proposedChanges!,
+        "alternateGreetings",
+      ).alternateGreetings,
+    ).toEqual([
+      "Rain hammers the iron skylights.",
+      "A messenger drops a sealed brass tube.",
+    ]);
+
+    const clearedProposal = toProposal({ alternateGreetings: [] }).proposal!;
+    expect(clearedProposal.alternateGreetings).toEqual([]);
+    expect(
+      applyBrainstormField(baseScenario, clearedProposal, "alternateGreetings")
+        .alternateGreetings,
+    ).toEqual([]);
+
+    const appliedAll = applyAllBrainstormChanges(
+      baseScenario,
+      parsed.proposedChanges!,
+    );
+    expect(appliedAll.form).toEqual({
+      name: "Clockwork Harbor",
+      summary: "Steam-driven port city at twilight.",
+      content: "Brass cranes loom over the fog-choked piers.",
+      creatorNotes: "Focus on guild rivalries.",
+      tags: ["theme:steampunk", "setting:harbor"],
+      firstMes: "The foghorn echoes as {{user}} steps onto Pier 4.",
+      alternateGreetings: [
+        "Rain hammers the iron skylights.",
+        "A messenger drops a sealed brass tube.",
+      ],
+    });
+    expect(appliedAll.appliedKeys).toEqual(keys);
+
+    // Bare fenced proposal block with scenario-only fields is also recovered.
+    const bareScenario = parseBrainstormReply(
+      [
+        "Shortened the blurb.",
+        "```",
+        '{"proposedChanges":{"summary":"Compact blurb.","firstMes":"New greeting."}}',
+        "```",
+      ].join("\n"),
+    );
+    expect(bareScenario.reply).toBe("Shortened the blurb.");
+    expect(bareScenario.proposedChanges).toEqual({
+      summary: "Compact blurb.",
+      firstMes: "New greeting.",
+    });
+  });
+});
+
+describe("scenario brainstorm engine contracts, boundaries & micro-soak", () => {
+  it("supports snake_case aliases in bare fences, camelCase precedence on empty clear, absent-field no-op, and idempotent non-aliasing apply", () => {
+    const bareText = [
+      "Updated greetings.",
+      "```",
+      '{ "first_mes": "  Bell chimes. ", "alternate_greetings": [" Door creaks. ", ""] }',
+      "```",
+    ].join("\n");
+    const parsedBare = parseBrainstormReply(bareText);
+    expect(parsedBare.hadBlock).toBe(true);
+    expect(parsedBare.reply).toBe("Updated greetings.");
+    expect(parsedBare.reply).not.toContain("```");
+    expect(parsedBare.proposedChanges).toEqual({
+      firstMes: "Bell chimes.",
+      alternateGreetings: ["Door creaks."],
+    });
+
+    const precedence = toProposal({
+      firstMes: "Camel opening",
+      first_mes: "Snake opening",
+      alternateGreetings: [],
+      alternate_greetings: ["Snake alt"],
+    });
+    expect(precedence.proposal).toEqual({
+      firstMes: "Camel opening",
+      alternateGreetings: [],
+    });
+
+    const form = {
+      name: "Old Harbor",
+      summary: "Old summary.",
+      content: "Old prose.",
+      creatorNotes: "Old notes.",
+      tags: ["old-tag"],
+      firstMes: "Old opening.",
+      alternateGreetings: ["Old alt."],
+    };
+
+    expect(applyBrainstormField(form, {}, "summary")).toBe(form);
+    expect(applyBrainstormField(form, {}, "firstMes")).toBe(form);
+    expect(applyBrainstormField(form, {}, "alternateGreetings")).toBe(form);
+    expect(applyAllBrainstormChanges(form, {})).toEqual({
+      form,
+      appliedKeys: {},
+    });
+
+    const partial = applyAllBrainstormChanges(form, { name: "New Title" });
+    expect(partial.form.name).toBe("New Title");
+    expect(partial.form.summary).toBe("Old summary.");
+    expect(partial.form.firstMes).toBe("Old opening.");
+    expect(partial.form.alternateGreetings).toEqual(["Old alt."]);
+
+    const fullProposal = {
+      summary: "New summary.",
+      firstMes: "New opening.",
+      alternateGreetings: ["Alt 1", "Alt 2"],
+      tags: ["theme:noir"],
+    };
+    const pass1 = applyAllBrainstormChanges(form, fullProposal);
+    const pass2 = applyAllBrainstormChanges(pass1.form, fullProposal);
+    expect(pass2.form).toEqual(pass1.form);
+    expect(pass2.appliedKeys).toEqual(pass1.appliedKeys);
+
+    pass1.form.alternateGreetings.push("mutated");
+    pass1.form.tags.push("mutated");
+    expect(fullProposal.alternateGreetings).toEqual(["Alt 1", "Alt 2"]);
+    expect(fullProposal.tags).toEqual(["theme:noir"]);
+    expect(form.alternateGreetings).toEqual(["Old alt."]);
+    expect(form.tags).toEqual(["old-tag"]);
+  });
+
+  it("BUG-205: toProposal lets null/whitespace/invalid camelCase firstMes/alternateGreetings shadow valid snake_case fallbacks — see docs/BUGS.md", () => {
+    expect(
+      toProposal({ firstMes: null, first_mes: "  Opening line  " }).proposal,
+    ).toEqual({ firstMes: "Opening line" });
+    expect(
+      toProposal({ firstMes: "   \n\t", first_mes: "Opening line" }).proposal,
+    ).toEqual({ firstMes: "Opening line" });
+    expect(
+      toProposal({
+        alternateGreetings: null,
+        alternate_greetings: ["  Alt A  ", "", "   ", 99, "Alt B"],
+      }).proposal,
+    ).toEqual({ alternateGreetings: ["Alt A", "Alt B"] });
+    expect(
+      toProposal({
+        alternateGreetings: "not-an-array",
+        alternate_greetings: ["Alt A"],
+      }).proposal,
+    ).toEqual({ alternateGreetings: ["Alt A"] });
+    expect(
+      toProposal({ fullContent: "   ", content: "  Fallback prose  " })
+        .proposal,
+    ).toEqual({ fullContent: "Fallback prose" });
+    expect(
+      toProposal({
+        name: "   ",
+        summary: "\t",
+        creatorNotes: "",
+        firstMes: "   ",
+      }).proposal,
+    ).toBeUndefined();
+  });
+
+  it("preserves scenario field parity and explicit clears across multi-turn history, session JSON round-trip, and staged apply projection", () => {
+    const baseScenario = {
+      name: "Initial Harbor",
+      summary: "Initial blurb.",
+      content: "Initial prose.",
+      creatorNotes: "Initial notes.",
+      tags: ["draft"],
+      firstMes: "Initial opening.",
+      alternateGreetings: ["Initial alt."],
+    };
+
+    const turn1 = parseBrainstormReply(
+      [
+        "Set up the harbor scenario.",
+        "",
+        block({
+          proposedChanges: {
+            name: "Clockwork Harbor",
+            summary: "Fog-choked piers at twilight.",
+            content: "Brass cranes loom over the harbor piers.",
+            creatorNotes: "Keep guild tensions high.",
+            tags: ["theme:noir", "setting:harbor"],
+            first_mes: "The foghorn sounds across Pier 4.",
+            alternate_greetings: ["Alt 1", "  ", "Alt 2"],
+          },
+        }),
+      ].join("\n"),
+    );
+
+    const turn1HistoryRoundTrip = parseBrainstormReply(
+      brainstormHistoryContent({
+        content: turn1.reply,
+        proposedChanges: turn1.proposedChanges,
+      }),
+    );
+    expect(turn1HistoryRoundTrip.proposedChanges).toEqual(
+      turn1.proposedChanges,
+    );
+
+    const msg1 = {
+      id: "m1",
+      role: "assistant" as const,
+      content: turn1.reply,
+      proposedChanges: turn1.proposedChanges,
+    };
+    const sessionRoundTrip = parseBrainstormSession(
+      JSON.parse(JSON.stringify(buildBrainstormSession([msg1]))),
+    );
+    expect(sessionRoundTrip?.messages[0]?.proposedChanges).toEqual(
+      turn1.proposedChanges,
+    );
+
+    const { form: form1, appliedKeys: keys1 } = applyAllBrainstormChanges(
+      baseScenario,
+      turn1.proposedChanges!,
+    );
+    const beforeCommit = stripUncommittedAppliedChanges(
+      [{ ...msg1, appliedChanges: { ...keys1 } }],
+      new Map<string, Record<string, boolean>>(),
+    );
+    expect(beforeCommit[0]?.appliedChanges).toBeUndefined();
+
+    const savedApplied = new Map<string, Record<string, boolean>>([
+      ["m1", { ...keys1 }],
+    ]);
+
+    const turn2 = parseBrainstormReply(
+      [
+        "Added factions and cleared lists.",
+        "",
+        block({
+          proposedChanges: {
+            sections: [{ header: "Factions", body: "Two rival guilds." }],
+            summary: "",
+            tags: [],
+            alternateGreetings: [],
+          },
+        }),
+      ].join("\n"),
+    );
+
+    const turn2HistoryRoundTrip = parseBrainstormReply(
+      brainstormHistoryContent({
+        content: turn2.reply,
+        proposedChanges: turn2.proposedChanges,
+      }),
+    );
+    expect(turn2HistoryRoundTrip.proposedChanges).toEqual({
+      sections: [{ header: "Factions", body: "Two rival guilds." }],
+      tags: [],
+      alternateGreetings: [],
+    });
+    expect(turn2HistoryRoundTrip.proposedChanges?.summary).toBeUndefined();
+
+    const { form: form2, appliedKeys: keys2 } = applyAllBrainstormChanges(
+      form1,
+      turn2.proposedChanges!,
+    );
+    expect(form2.summary).toBe(form1.summary);
+    expect(form2.firstMes).toBe(form1.firstMes);
+    expect(form2.tags).toEqual([]);
+    expect(form2.alternateGreetings).toEqual([]);
+    expect(form2.content).toContain(form1.content);
+    expect(form2.content).toContain("[Factions]\nTwo rival guilds.");
+    expect(keys2).toEqual({
+      "section:factions": true,
+      tags: true,
+      alternateGreetings: true,
+    });
+
+    const msg1WithExtraDraftFlag: {
+      id: string;
+      role: "assistant";
+      content: string;
+      proposedChanges?: typeof turn1.proposedChanges;
+      appliedChanges?: Record<string, boolean>;
+    } = {
+      ...msg1,
+      appliedChanges: { ...keys1, draftExtra: true },
+    };
+    const msg2WithKeys2: {
+      id: string;
+      role: "assistant";
+      content: string;
+      proposedChanges?: typeof turn2.proposedChanges;
+      appliedChanges?: Record<string, boolean>;
+    } = {
+      id: "m2",
+      role: "assistant",
+      content: turn2.reply,
+      proposedChanges: turn2.proposedChanges,
+      appliedChanges: { ...keys2 },
+    };
+    const afterCommit = stripUncommittedAppliedChanges(
+      [msg1WithExtraDraftFlag, msg2WithKeys2],
+      savedApplied,
+    );
+    expect(afterCommit[0]?.appliedChanges).toEqual(keys1);
+    expect(afterCommit[1]?.appliedChanges).toBeUndefined();
+  });
+
+  it("enforces trimBrainstormMessages odd-offset shift at 59/60/61 and all-assistant floor of 1", () => {
+    const makeAlternating = (length: number) =>
+      Array.from({ length }, (_, i) => ({
+        id: `m${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        content: `msg ${i}`,
+      }));
+
+    expect(BRAINSTORM_MESSAGE_LIMIT).toBe(60);
+    expect(trimBrainstormMessages(makeAlternating(59))).toHaveLength(59);
+    expect(trimBrainstormMessages(makeAlternating(60))).toHaveLength(60);
+
+    const trimmed61 = trimBrainstormMessages(makeAlternating(61));
+    expect(trimmed61).toHaveLength(59);
+    expect(trimmed61[0]?.id).toBe("m2");
+    expect(trimmed61[0]?.role).toBe("user");
+    expect(trimmed61[58]?.id).toBe("m60");
+
+    const allAssistant61 = Array.from(
+      { length: BRAINSTORM_MESSAGE_LIMIT + 1 },
+      (_, i) => ({
+        id: `a${i}`,
+        role: "assistant",
+        content: `assistant ${i}`,
+      }),
+    );
+    expect(trimBrainstormMessages(allAssistant61)).toHaveLength(1);
+  });
+
+  it("converges with zero drift over 500 round-trip cycles and handles 150-block json and bare-fence storms cleanly", () => {
+    const soakSectionNames = ["Description", "Rules", "世界観"];
+    const baseContent = [
+      "[Description]",
+      "Line one of description.",
+      "",
+      "Line two after blank line.",
+      "",
+      "[Rules]",
+      "- Keep the harbor fog thick.",
+      "",
+      "[世界観]",
+      "蒸気と潮風の港町。",
+    ].join("\n");
+
+    let currentForm = {
+      name: "Clockwork Harbor",
+      summary: "Fog-choked piers and rival guilds.",
+      content: baseContent,
+      creatorNotes: "Initial notes.",
+      tags: ["theme:noir"],
+      firstMes: "The harbor bell tolls thrice.",
+      alternateGreetings: ["Rain patters on Pier 4."],
+    };
+
+    let cycleInput = [
+      "Polished the harbor scenario.",
+      "",
+      block({
+        proposedChanges: {
+          sections: [
+            { header: "Description", body: "First draft." },
+            { header: "[description]", body: "Second draft." },
+            { header: "Description & Mood", body: "Third draft." },
+            {
+              header: "Description: Core",
+              body: "Line one of description.\n\nLine two after blank line.",
+            },
+            { header: "世界観", body: "蒸気と潮風の港町。" },
+            { header: "Hooks", body: "- Missing clockwork ledger." },
+          ],
+          name: "Clockwork Harbor",
+          summary: "Fog-choked piers and rival guilds.",
+          creatorNotes: "Lean into mystery pacing.",
+          tags: ["theme:noir", "setting:harbor"],
+          firstMes: "The harbor bell tolls thrice.",
+          alternateGreetings: [
+            "Rain patters on Pier 4.",
+            "A brass tube skids past your boots.",
+          ],
+        },
+      }),
+    ].join("\n");
+
+    // Iteration 1 settles canonical sections and applied state.
+    const firstParsed = parseBrainstormReply(cycleInput, soakSectionNames);
+    expect(firstParsed.proposedChanges?.sections?.map((s) => s.header)).toEqual(
+      ["Description", "世界観", "Hooks"],
+    );
+    expect(firstParsed.newSections).toEqual(["Hooks"]);
+    expect(new Set(firstParsed.newSections).size).toBe(
+      firstParsed.newSections.length,
+    );
+
+    const firstApplied = applyAllBrainstormChanges(
+      currentForm,
+      firstParsed.proposedChanges!,
+    );
+    expect(firstApplied.form.content.match(/^\[Description\]$/gm)).toHaveLength(
+      1,
+    );
+    expect(firstApplied.form.content).toContain(
+      "Line one of description.\n\nLine two after blank line.",
+    );
+    expect(firstApplied.form.content).toContain(
+      "[Rules]\n- Keep the harbor fog thick.",
+    );
+    expect(firstApplied.form.content).toContain("[世界観]\n蒸気と潮風の港町。");
+
+    const baselineFormJson = JSON.stringify(firstApplied.form);
+    const baselineReply = firstParsed.reply;
+    const baselineKeysJson = JSON.stringify(firstApplied.appliedKeys);
+    currentForm = firstApplied.form;
+    cycleInput = brainstormHistoryContent({
+      content: firstParsed.reply,
+      proposedChanges: firstParsed.proposedChanges,
+    });
+
+    for (let cycle = 2; cycle <= 500; cycle++) {
+      const parsed = parseBrainstormReply(cycleInput, soakSectionNames);
+      const applied = applyAllBrainstormChanges(
+        currentForm,
+        parsed.proposedChanges!,
+      );
+      expect(parsed.reply).toBe(baselineReply);
+      expect(JSON.stringify(applied.form)).toBe(baselineFormJson);
+      expect(JSON.stringify(applied.appliedKeys)).toBe(baselineKeysJson);
+      expect(applied.form.content.match(/^\[Description\]$/gm)).toHaveLength(1);
+      expect(new Set(parsed.newSections).size).toBe(parsed.newSections.length);
+      currentForm = applied.form;
+      cycleInput = brainstormHistoryContent({
+        content: parsed.reply,
+        proposedChanges: parsed.proposedChanges,
+      });
+    }
+
+    // 150-block ```json storm + final valid proposal block #151.
+    const stormParts: string[] = ["Prose before storm."];
+    for (let i = 0; i < 150; i++) {
+      if (i % 2 === 0) {
+        stormParts.push(`\`\`\`json\n{ malformed ${i}\n\`\`\``);
+      } else {
+        stormParts.push(
+          block({ proposedChanges: { summary: `Wrong ${i}` } }),
+        );
+      }
+      if (i === 74) {
+        stormParts.push("Middle prose marker.");
+      }
+    }
+    stormParts.push(block({ proposedChanges: { summary: "Winner 151." } }));
+    stormParts.push("Prose after storm.");
+    const parsedStorm = parseBrainstormReply(stormParts.join("\n"));
+    expect(parsedStorm.hadBlock).toBe(true);
+    expect(parsedStorm.reply).not.toContain("```");
+    expect(parsedStorm.reply).toContain("Prose before storm.");
+    expect(parsedStorm.reply).toContain("Middle prose marker.");
+    expect(parsedStorm.reply).toContain("Prose after storm.");
+    expect(parsedStorm.proposedChanges).toEqual({ summary: "Winner 151." });
+
+    // 150 bare non-proposal JSON blocks + final bare proposal block #151.
+    const bareBlocks = Array.from({ length: 150 }, (_, i) =>
+      ["```", JSON.stringify({ foo: 1, idx: i }), "```"].join("\n"),
+    );
+    const finalBareBlock = [
+      "```",
+      JSON.stringify({ proposedChanges: { summary: "Final summary." } }),
+      "```",
+    ].join("\n");
+    const parsedBareStorm = parseBrainstormReply(
+      ["Intro prose.", ...bareBlocks, finalBareBlock, "Outro prose."].join(
+        "\n\n",
+      ),
+    );
+    expect(parsedBareStorm.hadBlock).toBe(true);
+    expect(parsedBareStorm.proposedChanges).toEqual({
+      summary: "Final summary.",
+    });
+    expect(parsedBareStorm.reply).toContain("Intro prose.");
+    expect(parsedBareStorm.reply).toContain("Outro prose.");
+    expect(parsedBareStorm.reply).not.toContain("Final summary.");
+    for (const nonProposalBlock of bareBlocks) {
+      expect(parsedBareStorm.reply).toContain(nonProposalBlock);
+    }
+  });
+
+  it("leaves bare non-json fenced code blocks with generic name/summary/content keys untouched in prose", () => {
+    const snippet = [
+      "```",
+      JSON.stringify({ name: "The Iron Guild", summary: "Smugglers" }),
+      "```",
+    ].join("\n");
+    const replyText = ["Here is an example faction object:", snippet].join(
+      "\n\n",
+    );
+    const parsed = parseBrainstormReply(replyText);
+    expect(parsed.hadBlock).toBe(false);
+    expect(parsed.proposedChanges).toBeUndefined();
+    expect(parsed.reply).toBe(replyText);
   });
 });

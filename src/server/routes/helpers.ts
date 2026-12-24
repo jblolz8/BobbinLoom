@@ -96,6 +96,35 @@ export function parseRouteBody<S extends z.ZodType>(
   return parsed.data;
 }
 
+export type BrainstormProviderLookup = Partial<
+  Pick<ProviderManager, "hasExplicitTaskProvider" | "taskProviderId">
+>;
+
+/**
+ * Shared brainstorm text-provider override resolver for both Character and Scenario
+ * brainstorm routes: explicit request `providerId` > `taskProviders.brainstorm`
+ * (including explicit `null` = follow active) > legacy `brainstormTextProviderId`
+ * in `user-settings.json` > active text provider.
+ */
+export function resolveBrainstormProviderOverride(
+  manager: BrainstormProviderLookup,
+  settingsDirPath: string,
+  requestProviderId?: string | null,
+): string | undefined {
+  const explicitOverride = requestProviderId?.trim() || undefined;
+  if (explicitOverride) return explicitOverride;
+
+  const hasTaskEntry = manager.hasExplicitTaskProvider
+    ? manager.hasExplicitTaskProvider("brainstorm")
+    : manager.taskProviderId?.("brainstorm") != null;
+  if (hasTaskEntry) return undefined;
+
+  return (
+    loadAppSettings(settingsDirPath).brainstormTextProviderId?.trim() ||
+    undefined
+  );
+}
+
 export type StoryMeteringConfig = {
   contextWindow: number;
   reserveOutputTokens: number;

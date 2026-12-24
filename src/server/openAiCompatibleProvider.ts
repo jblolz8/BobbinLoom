@@ -1,4 +1,5 @@
-import { parseBrainstormReply } from "../engine/brainstorm";
+import type { BrainstormProposal } from "../engine/brainstorm";
+import { formatOriginalCcv2Reference } from "../engine/ccv2Interop";
 import {
   buildFormatExample,
   buildFormatRules,
@@ -60,11 +61,13 @@ import {
   resolveEffectiveCalibration,
   selectMessagesForBudget,
 } from "./provider/promptBuilder";
+import { runBrainstormTurn } from "./provider/brainstormRunner";
 import {
   formatLengthTruncationHint,
   runChatCompletion,
   runStructuredCompletion,
 } from "./provider/structuredCompletion";
+import { parseTagsFromModelOutput } from "./provider/tagParser";
 import {
   buildTextSamplingParams,
   type ResolvedProviderConfig,
@@ -80,6 +83,7 @@ export {
   renderModules,
   summarizePlaythrough,
 } from "./provider/promptBuilder";
+export { parseTagsFromModelOutput } from "./provider/tagParser";
 
 type ChatMessage = {
   role: "system" | "user" | "assistant";
@@ -1726,10 +1730,13 @@ export class OpenAICompatibleProvider {
       `\n--- CURRENT CHARACTER SHEET CONTENT ---\n${c.content || "(empty sheet)"}`,
     );
 
-    if (input.includeOriginalCard && c.ccv2Content) {
-      contextParts.push(
-        `\n--- ORIGINAL CCV2 CARD (REFERENCE) ---\n${c.ccv2Content}`,
-      );
+    if (input.includeOriginalCard) {
+      const originalRef = formatOriginalCcv2Reference(c);
+      if (originalRef) {
+        contextParts.push(
+          `\n--- ORIGINAL CCV2 CARD (REFERENCE) ---\n${originalRef}`,
+        );
+      }
     }
 
     const systemPrompt = [
@@ -1761,64 +1768,20 @@ export class OpenAICompatibleProvider {
       ...contextParts,
     ].join("\n");
 
-    const maxTokens = this.config.maxTokens || 2048;
-    const contextWindow = this.config.contextWindow ?? 65536;
-    const fixedTokens =
-      estimateTokens(systemPrompt.length) +
-      estimateTokens(input.userMessage.length) +
-      maxTokens +
-      CONTEXT_SAFETY_RESERVE;
-    const historyBudget = Math.max(0, contextWindow - fixedTokens);
-    const { history } = selectMessagesForBudget(
-      input.chatHistory.filter((m) => Boolean(m.content)),
-      historyBudget,
-      1,
-      2,
-    );
-    // Strict OpenAI/Anthropic/Jinja templates reject conversations starting with `assistant` after `system`.
-    const trimmedHistory = [...history];
-    while (
-      trimmedHistory.length > 0 &&
-      trimmedHistory[0]?.role === "assistant"
-    ) {
-      trimmedHistory.shift();
-    }
-
-    const messages: ChatMessage[] = [
-      { role: "system", content: systemPrompt },
-      ...trimmedHistory,
-      { role: "user", content: input.userMessage },
-    ];
-
-    const { content: rawContent, finishReason } = await runChatCompletion(
+    return runBrainstormTurn(
       this.config,
       this.fetchImpl,
       {
-        messages,
-        temperature: this.config.temperature ?? 0.7,
-        maxTokens,
-        signal,
+        systemPrompt,
+        chatHistory: input.chatHistory,
+        userMessage: input.userMessage,
+        sectionNames: fmt.sections.map((section) => section.name),
+        allowNewSections: input.allowNewSections,
+        filterProposal: pickCharacterBrainstormProposal,
+        truncationUnit: "sections",
       },
+      signal,
     );
-    const parsed = parseBrainstormReply(
-      rawContent,
-      fmt.sections.map((section) => section.name),
-      { allowNewSections: input.allowNewSections },
-    );
-
-    let reply = parsed.reply || "No response received from the model.";
-    if (finishReason === "length" && !parsed.proposedChanges) {
-      reply +=
-        "\n\n*(Response reached the model's max token limit and may have been truncated. Increase Max Tokens in Provider Settings or ask for fewer sections at once.)*";
-    }
-
-    return {
-      reply,
-      proposedChanges: parsed.proposedChanges,
-      unmappedHeaders: parsed.unmappedHeaders,
-      newSections: parsed.newSections,
-      model: this.config.model,
-    };
   }
 
   async summarizeChapter(
@@ -2003,146 +1966,20 @@ export class OpenAICompatibleProvider {
   }
 }
 
-function sanitizeTags(rawList: unknown[]): string[] {
-  return rawList
-    .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
-    .map((t) =>
-      t
-        .trim()
-        .toLowerCase()
-        .replace(/^[#\s]+/, ""),
-    )
-    .filter((t) => t.length > 0 && t.length < 50)
-    .filter((t, idx, arr) => arr.indexOf(t) === idx);
-}
-
-function parseTagsFromCleanString(rawContent: string): string[] {
-  if (!rawContent || !rawContent.trim()) return [];
-
-  // Strategy 1: Standard JSON extraction
-  const extracted = extractJsonPayload(rawContent);
-  if (extracted) {
-    if (Array.isArray(extracted)) {
-      const sanitized = sanitizeTags(extracted);
-      if (sanitized.length > 0) return sanitized;
-    }
-    if (typeof extracted === "object" && extracted !== null) {
-      for (const key of [
-        "tags",
-        "suggestedTags",
-        "recommendedTags",
-        "characterTags",
-        "results",
-        "output",
-      ]) {
-        if (
-          key in extracted &&
-          Array.isArray((extracted as Record<string, unknown>)[key])
-        ) {
-          const sanitized = sanitizeTags(
-            (extracted as Record<string, unknown>)[key] as unknown[],
-          );
-          if (sanitized.length > 0) return sanitized;
-        }
-      }
-      const values = Object.values(extracted);
-      for (const v of values) {
-        if (Array.isArray(v)) {
-          const sanitized = sanitizeTags(v);
-          if (sanitized.length > 0) return sanitized;
-        }
-      }
-    }
-  }
-
-  // Strategy 2: Look for JSON array in text [ "tag1", "tag2", ... ]
-  const arrayMatch = rawContent.match(
-    /\[\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+)(?:\s*,\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+))*\s*\]/,
-  );
-  if (arrayMatch) {
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(arrayMatch[0]);
-    } catch {
-      parsed = parseStrictOrRepaired(arrayMatch[0]);
-      if (parsed === null) {
-        try {
-          parsed = JSON.parse(arrayMatch[0].replace(/'/g, '"'));
-        } catch {
-          parsed = null;
-        }
-      }
-    }
-    if (Array.isArray(parsed)) {
-      const sanitized = sanitizeTags(parsed);
-      if (sanitized.length > 0) return sanitized;
-    }
-  }
-
-  // Strategy 3: Line-based bullet extraction (e.g. "- female", "1. elf", "* mage")
-  const lines = rawContent.split(/\r?\n/);
-  const lineTags: string[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const bulletMatch = trimmed.match(
-      /^(?:[-*•+]|\d+\.)\s*["']?([^"',\n]+)["']?/,
-    );
-    if (bulletMatch?.[1]) {
-      const tag = bulletMatch[1].trim();
-      if (tag && tag.length < 40 && !tag.toLowerCase().includes("tags:")) {
-        lineTags.push(tag);
-      }
-    }
-  }
-  if (lineTags.length >= 2) {
-    const sanitized = sanitizeTags(lineTags);
-    if (sanitized.length > 0) return sanitized;
-  }
-
-  // Strategy 4: Comma-separated list
-  const commaSeparated = rawContent
-    .replace(/^.*tags:?\s*/i, "")
-    .split(/[,;\n]/)
-    .map((t) => t.trim().replace(/^["'\s]+|["'\s]+$/g, ""))
-    .filter(
-      (t) =>
-        t &&
-        t.length > 1 &&
-        t.length < 35 &&
-        !t.includes("{") &&
-        !t.includes("}"),
-    );
-  if (commaSeparated.length >= 2) {
-    const sanitized = sanitizeTags(commaSeparated);
-    if (sanitized.length > 0) return sanitized;
-  }
-
-  return [];
-}
-
-export function parseTagsFromModelOutput(rawContent: string): string[] {
-  if (!rawContent || !rawContent.trim()) return [];
-
-  // If content contains reasoning tags (<think>...</think>), test content after </think> first
-  if (rawContent.includes("</think>")) {
-    const afterThink = rawContent.split("</think>")[1]?.trim();
-    if (afterThink) {
-      const parsedAfter = parseTagsFromCleanString(afterThink);
-      if (parsedAfter.length > 0) return parsedAfter;
-    }
-  }
-
-  const trimmedRaw = rawContent.trim();
-  const cleanContent = stripThinkBlocks(rawContent);
-  if (cleanContent) {
-    const parsed = parseTagsFromCleanString(cleanContent);
-    if (parsed.length > 0) return parsed;
-  }
-
-  if (cleanContent === trimmedRaw) {
-    return [];
-  }
-
-  // Fallback to original raw content
-  return parseTagsFromCleanString(rawContent);
+function pickCharacterBrainstormProposal(
+  proposal?: BrainstormProposal,
+): CharacterBrainstormOutput["proposedChanges"] {
+  if (!proposal) return undefined;
+  const scoped: NonNullable<CharacterBrainstormOutput["proposedChanges"]> = {
+    ...(proposal.sections && proposal.sections.length > 0
+      ? { sections: proposal.sections }
+      : {}),
+    ...(proposal.name ? { name: proposal.name } : {}),
+    ...(proposal.creatorNotes !== undefined
+      ? { creatorNotes: proposal.creatorNotes }
+      : {}),
+    ...(Array.isArray(proposal.tags) ? { tags: proposal.tags } : {}),
+    ...(proposal.fullContent ? { fullContent: proposal.fullContent } : {}),
+  };
+  return Object.keys(scoped).length > 0 ? scoped : undefined;
 }
