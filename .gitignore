@@ -15,6 +15,7 @@ data/user-settings.json
 data/user-prompt-presets.json
 data/*.bak
 data/playthroughs/
+data/scenarios/
 data/lorebooks/
 data/.providers-key
 

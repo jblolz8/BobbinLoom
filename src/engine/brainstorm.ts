@@ -465,11 +465,37 @@ export type BrainstormSessionMessage = {
   proposedChanges?: unknown;
 };
 
+export type BrainstormDraft = {
+  draft: string;
+  draftUpdatedAt: string;
+};
+
 export type BrainstormSession = {
   v: number;
   updatedAt: string;
   messages: BrainstormSessionMessage[];
 };
+
+/** Wire response returned by `GET /api/{characters,scenarios}/:id/brainstorm`, transparently merging `draft.json`. */
+export type BrainstormSessionResponse = BrainstormSession &
+  Partial<BrainstormDraft>;
+
+export function parseBrainstormDraft(raw: unknown): BrainstormDraft | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as { draft?: unknown; draftUpdatedAt?: unknown };
+  if (
+    typeof candidate.draft !== "string" ||
+    typeof candidate.draftUpdatedAt !== "string" ||
+    !candidate.draftUpdatedAt ||
+    !Number.isFinite(Date.parse(candidate.draftUpdatedAt))
+  ) {
+    return null;
+  }
+  return {
+    draft: candidate.draft,
+    draftUpdatedAt: candidate.draftUpdatedAt,
+  };
+}
 
 /** The tail of a long session, always starting on a question so the trimmed thread still reads. */
 export function trimBrainstormMessages<T extends { role: string }>(

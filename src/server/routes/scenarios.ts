@@ -8,7 +8,8 @@ import {
 import { canonicalizePlaythroughTag } from "../../engine/playthroughTagTaxonomy";
 import {
   deleteBrainstormSession,
-  readBrainstormSession,
+  readBrainstormSessionWithDraft,
+  writeBrainstormDraftAsync,
   writeBrainstormSession,
 } from "../brainstormSessions";
 import { brainstormScenario } from "../provider/scenarioBrainstorm";
@@ -423,17 +424,62 @@ export const scenarioRoutes: FastifyPluginAsync<ScenarioRoutesOptions> = async (
     }
   });
 
-  // ── Persisted Scenario Brainstorm Sessions (`data/scenarios/<slug>/brainstorm/session.json`) ──
+  // ── Persisted Scenario Brainstorm Sessions (`data/scenarios/<slug>/brainstorm/session.json` + `draft.json`) ──
   app.get("/api/scenarios/:id/brainstorm", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    if (!getScenario(params.id, effectiveScenariosDir)) {
-      return reply.code(404).send({ error: "Scenario not found" });
-    }
-    const session = readBrainstormSession(params.id, effectiveScenariosDir);
+    const session = readBrainstormSessionWithDraft(
+      params.id,
+      effectiveScenariosDir,
+    );
     if (!session) {
       return reply.code(404).send({ error: "No brainstorm session" });
     }
     return session;
+  });
+
+  app.put("/api/scenarios/:id/brainstorm/draft", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      z.object({
+        content: z.string(),
+        clientId: z.string().min(1).max(128).optional(),
+        clientSeq: z.number().int().positive().optional(),
+      }),
+      request.body ?? {},
+      reply,
+      "scenario brainstorm draft payload",
+    );
+    if (!body) return;
+    const headerClientId = request.headers["x-brainstorm-client-id"];
+    const headerClientSeq = request.headers["x-brainstorm-client-seq"];
+    const parsedHeaderSeq =
+      typeof headerClientSeq === "string" && /^\d+$/.test(headerClientSeq)
+        ? Number.parseInt(headerClientSeq, 10)
+        : undefined;
+    const clientId =
+      body.clientId ??
+      (typeof headerClientId === "string" &&
+      headerClientId.length > 0 &&
+      headerClientId.length <= 128
+        ? headerClientId
+        : undefined);
+    const clientSeq =
+      body.clientSeq ??
+      (parsedHeaderSeq !== undefined &&
+      Number.isSafeInteger(parsedHeaderSeq) &&
+      parsedHeaderSeq > 0
+        ? parsedHeaderSeq
+        : undefined);
+    const saved = await writeBrainstormDraftAsync(
+      params.id,
+      body.content,
+      effectiveScenariosDir,
+      clientId && clientSeq !== undefined ? { clientId, clientSeq } : undefined,
+    );
+    if (!saved) {
+      return reply.code(404).send({ error: "Scenario not found" });
+    }
+    return { ok: true, draftUpdatedAt: saved.draftUpdatedAt };
   });
 
   app.put("/api/scenarios/:id/brainstorm", async (request, reply) => {

@@ -205,8 +205,15 @@ messages), **Regenerate** (latest reply), and **Revert & Retry** (earlier replie
 message truncates what follows and re-asks only when that message was the last one; Revert & Retry
 confirms when later messages would be dropped. Sessions persist beside each saved character on disk
 at `data/characters/<slug>/brainstorm/session.json` — an unsaved new character keeps its discard
-warning. Applying proposals writes into the editor's draft, so neither sheet edits nor uncommitted
-applied flags reach disk until the character is saved.
+warning, and the editor attaches a browser `beforeunload` guard whenever card edits are unsaved or
+an AI Brainstorm turn is in flight. Unsent composer prompts persist independently via an instant
+`localStorage` mirror paired with a debounced `PUT /api/characters/:id/brainstorm/draft` sidecar at
+`data/characters/<slug>/brainstorm/draft.json` (transparently merged on
+`GET /api/characters/:id/brainstorm` with newest-timestamp-wins cross-device sync). New unsaved
+cards hold drafts under a `:new` key that migrates to the saved card on Save and clears on explicit
+Discard; Reset / Clear Chat (`DELETE /api/characters/:id/brainstorm`) clears `session.json` only
+and keeps the current composer draft intact. Applying proposals writes into the editor's draft, so
+neither sheet edits nor uncommitted applied flags reach disk until the character is saved.
 
 ---
 
@@ -225,6 +232,8 @@ applied flags reach disk until the character is saved.
 | `POST /api/characters/:id/reformat` | BL sheet → target format `generate` / `apply` |
 | `POST /api/characters/suggest-tags` | AI tag suggestion |
 | `POST /api/characters/brainstorm` | AI brainstorming assistant |
+| `GET/PUT/DELETE /api/characters/:id/brainstorm` | Read (including merged draft), save, or clear persisted brainstorm session (`DELETE` keeps composer draft intact) |
+| `PUT /api/characters/:id/brainstorm/draft` | Atomically persist or clear unsent brainstorm composer draft (`brainstorm/draft.json`) |
 | `PUT /api/playthroughs/:id/characters/:characterId` | edit runtime/template fields (guards read-only CCv2 sheets) |
 | `POST /api/playthroughs/:id/characters/:characterId/save-to-library` | Save to Library (`update`/`newVersion`) |
 

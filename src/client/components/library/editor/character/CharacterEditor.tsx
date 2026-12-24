@@ -295,6 +295,8 @@ export function CharacterEditor({
     loadingStartedAt,
     aiError,
     restoredDraft,
+    draftController,
+    discardUnsavedDraft,
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
@@ -402,6 +404,19 @@ export function CharacterEditor({
     [form, initialForm],
   );
   const hasUnsavedWork = isFormDirty || (!editingId && aiMessages.length > 0);
+  const shouldWarnBeforeUnload = hasUnsavedWork || aiLoading;
+
+  useEffect(() => {
+    if (!shouldWarnBeforeUnload) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [shouldWarnBeforeUnload]);
 
   const formatAligned = useMemo(
     () =>
@@ -918,6 +933,8 @@ export function CharacterEditor({
             >
               <CharacterBrainstormPanel
                 characterName={form.name}
+                entityType="character"
+                editingId={editingId}
                 hasOriginalCcv2={Boolean(template?.ccv2Content)}
                 includeOriginalCcv2={includeOriginalCcv2}
                 taxonomyConfig={taxonomyConfig}
@@ -935,6 +952,7 @@ export function CharacterEditor({
                 loading={aiLoading}
                 loadingStartedAt={loadingStartedAt}
                 restoredDraft={restoredDraft}
+                draftController={draftController}
                 error={aiError}
                 onCancel={handleCancelBrainstorm}
               />
@@ -1050,6 +1068,7 @@ export function CharacterEditor({
             setDiscardConfirm(false);
             setEditTagsModalOpen(false);
             handleCancelBrainstorm();
+            discardUnsavedDraft();
             onClose();
           }}
           onCancel={() => setDiscardConfirm(false)}

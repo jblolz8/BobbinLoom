@@ -25,6 +25,7 @@ See [ADR-0004](adr/0004-scenario-cards-live-links-folding-and-macros.md) for the
     <slug>.json                 # canonical ScenarioCard record
     <slug>.webp / <slug>.png    # optional cover art (WebP transcoding with PNG fallback)
     brainstorm/session.json     # persisted AI Scenario Brainstorm chat session
+    brainstorm/draft.json       # persisted unsent Brainstorm composer draft + draftUpdatedAt
   ```
   - Corrupt files and deletions quarantine to `.bak` (matching Character Library safety), and `Settings → Files & Storage` accounts for `data/scenarios/` in storage breakdown and `.bak` cleanup.
   - Reuses the shared **Tag Taxonomy** (`Settings → Tags & Taxonomy`, `"playthrough"` scope so Scenario tags match colors/categories when pre-seeding Playthrough tags in Setup), `TagSidebar`, Booru-style gallery filtering, pagination, and cover upload/crop (`ImageCropModal`) pipeline.
@@ -49,7 +50,7 @@ The Scenario Editor mirrors the Character Editor's 4-tab studio layout:
 3. **Meta & Art** — Cover art preview, Upload Cover (cropped via `ImageCropModal`), Delete Cover, and card version / spec metadata.
 4. **Original Diff** _(conditional — shown when the Scenario Card carries preserved CCv2 backup fields)_ — Side-by-side comparison against the preserved original CCv2 fields (`ccv2Content`, `ccv2Scenario`, `ccv2Personality`, `ccv2MesExample`, `ccv2CreatorNotes`, `ccv2Tags`).
 
-The sticky editor header displays an estimated token indicator (`~N tok`), a unified **Export** dropdown (`.webp` default `bobbinloom_scenario`, `.png`, `.json`, plus `chara_card_v2` `.png` / `.json`), Brainstorm toggle, and Save controls.
+The sticky editor header displays an estimated token indicator (`~N tok`), a unified **Export** dropdown (`.webp` default `bobbinloom_scenario`, `.png`, `.json`, plus `chara_card_v2` `.png` / `.json`), Brainstorm toggle, and Save controls. A browser `beforeunload` guard warns against accidental refreshes or tab closes whenever the card has unsaved form edits or an active AI Brainstorm turn is in flight (persisted Brainstorm composer drafts survive reload automatically and do not trigger leave warnings on their own).
 
 ---
 
@@ -125,6 +126,7 @@ Per [ADR-0003](adr/0003-server-owned-settings-task-providers-and-frozen-turn-pro
 - **AI Scenario Tag Suggestion (`POST /api/scenarios/suggest-tags`):** Routes through `taskProviders.tag` (with optional per-request `providerId`), grounding proposals in canonicalized library taxonomy tags.
 - **AI Scenario Brainstorming Assistant (`POST /api/scenarios/brainstorm`):**
   - Routes through `taskProviders.brainstorm` (with optional per-request `providerId`), persisted per saved card at `data/scenarios/<slug>/brainstorm/session.json` (`GET`/`PUT`/`DELETE /api/scenarios/:id/brainstorm`), sharing brainstorm settings (`includeOriginalCard`, `textProviderId`, `confirmReset`).
+  - **Persistent composer drafts (`brainstorm/draft.json`):** Unsent prompts mirror instantaneously to `localStorage` and debounce-sync to `PUT /api/scenarios/:id/brainstorm/draft` (`brainstorm/draft.json`, merged transparently on `GET /api/scenarios/:id/brainstorm`) using newest-timestamp-wins resolution across tabs and devices (with sequenced clears and `keepalive` flushes on unload). Brand-new unsaved cards persist under a `:new` browser key that promotes to the saved card on Save and clears on explicit Discard. Resetting/clearing the chat (`DELETE /api/scenarios/:id/brainstorm`) clears `session.json` only and keeps your current composer draft intact.
   - Freeform-friendly editing: supports Markdown prose and optional `[Section]` headers, proposing structured updates to `name`, `summary`, `content` (section edits or full replacement), `creatorNotes`, `tags`, and greetings (`firstMes`, `alternateGreetings`).
   - When `includeOriginalCard` is enabled, sends all 8 preserved original CCv2 fields (`ccv2Content`, `ccv2Scenario`, `ccv2Personality`, `ccv2MesExample`, `firstMes`, `alternateGreetings`, `ccv2CreatorNotes`, `ccv2Tags`) via the shared `formatOriginalCcv2Reference` formatter (matching Character Brainstorm's full parity).
 
@@ -142,5 +144,6 @@ Per [ADR-0003](adr/0003-server-owned-settings-task-providers-and-frozen-turn-pro
 | `GET /api/scenarios/:id/export` | Export `.webp` (default), `.png`, `.json`, `ccv2-png`, or `ccv2-json` |
 | `POST /api/scenarios/suggest-tags` | Standalone AI tag suggestion (`taskProviders.tag`) |
 | `POST /api/scenarios/brainstorm` | Standalone AI brainstorming assistant (`taskProviders.brainstorm`) |
-| `GET/PUT/DELETE /api/scenarios/:id/brainstorm` | Read, save, or clear persisted brainstorm session |
+| `GET/PUT/DELETE /api/scenarios/:id/brainstorm` | Read (including merged draft), save, or clear persisted brainstorm session (`DELETE` keeps composer draft intact) |
+| `PUT /api/scenarios/:id/brainstorm/draft` | Atomically persist or clear unsent brainstorm composer draft (`brainstorm/draft.json`) |
 | `POST /api/characters/:id/copy-to-scenario` | Non-destructively copy a Character Card into the Scenario Library |

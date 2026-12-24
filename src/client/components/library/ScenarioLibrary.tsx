@@ -22,6 +22,7 @@ import {
   type ScenarioExportFormat,
 } from "../../api";
 import { usePagination } from "../../hooks/usePagination";
+import { markBrainstormDraftDeleted } from "../../engine/brainstormDrafts";
 import { useTagTaxonomy } from "../../hooks/useTagTaxonomy";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
@@ -271,6 +272,7 @@ function ScenarioLibraryInner({
     setImportSuccess(null);
     try {
       await deleteScenario(id);
+      markBrainstormDraftDeleted("scenario", id);
       if (editingId === id) {
         closeEditor();
       }

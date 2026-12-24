@@ -13,10 +13,25 @@ import {
   clearBrainstormSession,
   getBrainstormSession,
   getBrainstormSettings,
+  saveBrainstormDraft,
   saveBrainstormSession,
   setBrainstormSettings,
   type ProposedSectionChange,
 } from "../api";
+import {
+  clearBrainstormDraftDeleted,
+  clearLocalBrainstormDraft,
+  createBrainstormDraftSyncQueue,
+  promoteNewBrainstormDraft,
+  readLocalBrainstormDraft,
+  writeLocalBrainstormDraft,
+  type BrainstormDraftController,
+  type BrainstormDraftSyncQueue,
+  type BrainstormEntityType,
+  type BrainstormRestoredDraft,
+  type BrainstormServerDraftSnapshot,
+  type SaveBrainstormDraftFn,
+} from "../engine/brainstormDrafts";
 import {
   applyAllBrainstormChanges,
   applyBrainstormField,
@@ -34,15 +49,17 @@ import {
   type BrainstormFormSlice,
   type BrainstormProposal,
   type BrainstormSession,
+  type BrainstormSessionResponse,
 } from "../../engine/brainstorm";
 import {
   sortTags,
   type TagTaxonomyConfig,
 } from "../../engine/tagTaxonomy";
 
-export type BrainstormRestoredDraft = {
-  token: number;
-  text: string;
+export type {
+  BrainstormDraftController,
+  BrainstormRestoredDraft,
+  BrainstormServerDraftSnapshot,
 };
 
 export type CardBrainstormTurnRequest<TForm extends BrainstormFormSlice> = {
@@ -66,12 +83,13 @@ export type CardBrainstormAdapter<TForm extends BrainstormFormSlice> = {
   sendTurn: (
     req: CardBrainstormTurnRequest<TForm>,
   ) => Promise<CardBrainstormTurnResponse>;
-  loadSession: (id: string) => Promise<BrainstormSession | null>;
+  loadSession: (id: string) => Promise<BrainstormSessionResponse | null>;
   saveSession: (
     id: string,
     messages: unknown[],
   ) => Promise<BrainstormSession>;
   clearSession: (id: string) => Promise<{ ok: boolean }>;
+  saveDraft?: SaveBrainstormDraftFn;
   legacyStorageKey?: (id: string) => string;
 };
 
@@ -92,6 +110,7 @@ function mergeAppliedOnto(
 
 export interface UseCardBrainstormOptions<TForm extends BrainstormFormSlice> {
   editingId: string | null;
+  entityType?: BrainstormEntityType;
   form: TForm;
   setForm: Dispatch<SetStateAction<TForm>>;
   adapter: CardBrainstormAdapter<TForm>;
@@ -128,6 +147,7 @@ export function filterCharacterBrainstormProposal(
 
 export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
   editingId,
+  entityType,
   form,
   setForm,
   adapter,
@@ -142,6 +162,8 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
   const [aiError, setAiError] = useState<string | null>(null);
   const [restoredDraft, setRestoredDraft] =
     useState<BrainstormRestoredDraft | null>(null);
+  const [serverDraft, setServerDraft] =
+    useState<BrainstormServerDraftSnapshot | null>(null);
 
   const [includeOriginalCcv2, setIncludeOriginalCcv2] = useState(false);
   const [brainstormProviderId, setBrainstormProviderId] = useState<
@@ -177,6 +199,84 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
   const aiAbortControllerRef = useRef<AbortController | null>(null);
   const turnTokenRef = useRef<number>(0);
   const draftTokenRef = useRef<number>(0);
+  const serverDraftLoadTokenRef = useRef<number>(0);
+  const consumedServerDraftTokenRef = useRef<number>(0);
+  const consumedRestoredDraftTokenRef = useRef<number>(0);
+  const memoryDraftByKeyRef = useRef<Map<string, string>>(new Map());
+  const entityTypeRef = useRef<BrainstormEntityType | undefined>(entityType);
+  entityTypeRef.current = entityType;
+
+  const clientIdRef = useRef<string>(
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+  );
+
+  const draftSyncQueue = useMemo<BrainstormDraftSyncQueue>(
+    () =>
+      createBrainstormDraftSyncQueue(
+        (id, content, options) => {
+          const save = adapterRef.current.saveDraft;
+          return save ? save(id, content, options) : Promise.resolve();
+        },
+        { clientId: clientIdRef.current },
+      ),
+    [],
+  );
+
+  const tryConsumeServerDraftToken = useCallback((token: number) => {
+    if (consumedServerDraftTokenRef.current === token) return false;
+    consumedServerDraftTokenRef.current = token;
+    return true;
+  }, []);
+
+  const tryConsumeRestoredDraftToken = useCallback((token: number) => {
+    if (consumedRestoredDraftTokenRef.current === token) return false;
+    consumedRestoredDraftTokenRef.current = token;
+    return true;
+  }, []);
+
+  const getMemoryDraft = useCallback((id: string | null) => {
+    return memoryDraftByKeyRef.current.get(id ?? "__new__");
+  }, []);
+
+  const setMemoryDraft = useCallback((id: string | null, text: string) => {
+    memoryDraftByKeyRef.current.set(id ?? "__new__", text);
+  }, []);
+
+  const discardUnsavedDraft = useCallback(() => {
+    const kind = entityTypeRef.current;
+    if (editingIdRef.current === null && kind) {
+      clearLocalBrainstormDraft(kind, null);
+      memoryDraftByKeyRef.current.delete("__new__");
+    }
+  }, []);
+
+  const draftController = useMemo<BrainstormDraftController | undefined>(
+    () =>
+      entityType
+        ? {
+            entityType,
+            editingId,
+            serverDraft,
+            syncQueue: draftSyncQueue,
+            tryConsumeServerDraftToken,
+            tryConsumeRestoredDraftToken,
+            getMemoryDraft,
+            setMemoryDraft,
+          }
+        : undefined,
+    [
+      entityType,
+      editingId,
+      serverDraft,
+      draftSyncQueue,
+      tryConsumeServerDraftToken,
+      tryConsumeRestoredDraftToken,
+      getMemoryDraft,
+      setMemoryDraft,
+    ],
+  );
   const settingsSeqRef = useRef({
     include: 0,
     allow: 0,
@@ -304,6 +404,26 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
   /** Commit live `appliedChanges` + thread to disk on Save (awaited BEFORE `onSaved(savedId)`). */
   const commitSession = useCallback(
     async (targetId: string) => {
+      // Promote any `:new` composer draft to `:<targetId>` when saving a brand-new card.
+      // Runs independently of `sessionLoadFailedRef` and never blocks card save on error.
+      const kind = entityTypeRef.current;
+      if (kind) {
+        clearBrainstormDraftDeleted(kind, targetId);
+      }
+      if (editingIdRef.current === null && kind) {
+        const promotedLocal = promoteNewBrainstormDraft(kind, targetId);
+        const memNew = memoryDraftByKeyRef.current.get("__new__");
+        memoryDraftByKeyRef.current.delete("__new__");
+        const promoted = promotedLocal ?? (memNew ? memNew : null);
+        if (promoted !== null) {
+          memoryDraftByKeyRef.current.set(targetId, promoted);
+          if (adapterRef.current.saveDraft) {
+            draftSyncQueue.enqueue(targetId, promoted);
+            await draftSyncQueue.whenIdle(targetId);
+          }
+        }
+      }
+
       if (sessionLoadFailedRef.current) return;
       const trimmed = trimBrainstormMessages(aiMessagesRef.current);
       recordCommittedApplied(trimmed);
@@ -314,7 +434,7 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
         /* Don't block card save if auxiliary session persist fails. */
       }
     },
-    [recordCommittedApplied],
+    [draftSyncQueue, recordCommittedApplied],
   );
 
   // Load brainstorm session for an existing card; skip clobber on new -> saved promotion.
@@ -322,8 +442,35 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
     const prevId = prevEditingIdRef.current;
     prevEditingIdRef.current = editingId;
 
-    // Promoting an unsaved card (`null` -> `<created.id>`) keeps in-memory chat intact.
+    // Promoting an unsaved card (`null` -> `<created.id>`): keep in-memory chat intact and
+    // reconcile any composer edits, clears, or sends performed during the async `onSaved` window
+    // (even if the user closed the AI Brainstorm panel before `editingId` updated).
     if (prevId === null && editingId !== null) {
+      const kind = entityTypeRef.current;
+      if (kind) {
+        clearBrainstormDraftDeleted(kind, editingId);
+        const newMem = memoryDraftByKeyRef.current.get("__new__");
+        const newLocal = readLocalBrainstormDraft(kind, null)?.text;
+        if (newMem !== undefined || newLocal !== undefined) {
+          const latestText = newMem !== undefined ? newMem : (newLocal ?? "");
+          clearLocalBrainstormDraft(kind, null);
+          memoryDraftByKeyRef.current.delete("__new__");
+          const existingSaved =
+            readLocalBrainstormDraft(kind, editingId)?.text ??
+            memoryDraftByKeyRef.current.get(editingId) ??
+            "";
+          memoryDraftByKeyRef.current.set(editingId, latestText);
+          if (latestText) {
+            if (latestText !== existingSaved) {
+              writeLocalBrainstormDraft(kind, editingId, latestText);
+              draftSyncQueue.enqueue(editingId, latestText);
+            }
+          } else if (existingSaved) {
+            clearLocalBrainstormDraft(kind, editingId);
+            draftSyncQueue.enqueue(editingId, "");
+          }
+        }
+      }
       return;
     }
 
@@ -338,6 +485,7 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
     setLoadingStartedAt(null);
     setAiError(null);
     setRestoredDraft(null);
+    setServerDraft(null);
     setRevertRetryTarget(null);
     setResetConfirmOpen(false);
     savedAppliedByMsgRef.current = new Map();
@@ -346,6 +494,11 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
     if (!editingId) {
       return;
     }
+
+    if (entityTypeRef.current) {
+      clearBrainstormDraftDeleted(entityTypeRef.current, editingId);
+    }
+    memoryDraftByKeyRef.current.delete(editingId);
 
     let cancelled = false;
     const legacyKey = adapterRef.current.legacyStorageKey?.(editingId) ?? null;
@@ -361,6 +514,12 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
         const fromServer = await adapterRef.current.loadSession(editingId);
         if (cancelled) return;
         sessionLoadFailedRef.current = false;
+        setServerDraft({
+          entityId: editingId,
+          loadToken: ++serverDraftLoadTokenRef.current,
+          draft: fromServer?.draft ?? "",
+          draftUpdatedAt: fromServer?.draftUpdatedAt ?? "",
+        });
         if (fromServer && fromServer.messages.length > 0) {
           const loaded = trimBrainstormMessages(
             fromServer.messages as BrainstormChatMessage[],
@@ -403,7 +562,7 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
     return () => {
       cancelled = true;
     };
-  }, [editingId, recordCommittedApplied]);
+  }, [editingId, recordCommittedApplied, draftSyncQueue]);
 
   // Abort and fence any in-flight brainstorm call on unmount.
   useEffect(() => {
@@ -447,6 +606,7 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
       setAiLoading(true);
       setLoadingStartedAt(performance.now());
       setAiError(null);
+      setRestoredDraft(null);
 
       try {
         const currentForm = formRef.current;
@@ -896,6 +1056,12 @@ export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
     loadingStartedAt,
     aiError,
     restoredDraft,
+    serverDraft,
+    draftSyncQueue,
+    draftController,
+    tryConsumeServerDraftToken,
+    tryConsumeRestoredDraftToken,
+    discardUnsavedDraft,
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
@@ -1023,6 +1189,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
       loadSession: getBrainstormSession,
       saveSession: saveBrainstormSession,
       clearSession: clearBrainstormSession,
+      saveDraft: saveBrainstormDraft,
       legacyStorageKey: brainstormStorageKey,
     }),
     [],
@@ -1035,6 +1202,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
 
   return useCardBrainstorm({
     editingId,
+    entityType: "character",
     form,
     setForm,
     adapter,

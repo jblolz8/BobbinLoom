@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,11 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  brainstormDraftPath,
   brainstormSessionPath,
   deleteBrainstormSession,
+  readBrainstormDraft,
   readBrainstormSession,
+  writeBrainstormDraft,
+  writeBrainstormDraftAsync,
   writeBrainstormSession,
 } from "../src/server/brainstormSessions";
 import { buildBrainstormSession } from "../src/engine/brainstorm";
@@ -23,10 +28,12 @@ import {
   createScenario,
   deleteCharacterTemplateRecord,
   deleteScenario,
+  duplicateCharacterTemplateRecord,
   duplicateScenario,
   listCharacterTemplates,
   listScenarios,
   scenarioFolderForId,
+  updateCharacterTemplateRecord,
   updateScenario,
 } from "../src/server/store";
 
@@ -298,5 +305,323 @@ describe("the on-disk brainstorm session", () => {
     expect(readBrainstormSession(scenC.id, scenariosDir)?.messages).toEqual(
       msgsC,
     );
+  });
+});
+
+describe("the isolated brainstorm/draft.json sidecar", () => {
+  it("stores draft.json beside session.json without touching session.json or corrupting card listings", () => {
+    const dir = tempDir();
+    const created = createCharacterTemplateRecord("Draft Sidecar", dir);
+    const folder = characterFolderForId(created.id, dir)!;
+
+    const draftFile = brainstormDraftPath(folder);
+    expect(dirname(draftFile)).toBe(join(folder, "brainstorm"));
+    expect(basename(draftFile)).toBe("draft.json");
+
+    expect(readBrainstormDraft(created.id, dir)).toBeNull();
+    expect(readBrainstormDraft("char_nonexistent", dir)).toBeNull();
+
+    const written = writeBrainstormDraft(created.id, "Unsent prompt", dir);
+    expect(written).not.toBeNull();
+    expect(written!.draft).toBe("Unsent prompt");
+    expect(Number.isFinite(Date.parse(written!.draftUpdatedAt))).toBe(true);
+    expect(existsSync(draftFile)).toBe(true);
+    // Writing a draft must NEVER create or require session.json
+    expect(existsSync(brainstormSessionPath(folder))).toBe(false);
+    expect(readBrainstormSession(created.id, dir)).toBeNull();
+    expect(readBrainstormDraft(created.id, dir)).toEqual(written);
+
+    // Listings stay completely clean
+    expect(listCharacterTemplates(dir).map((t) => t.id)).toEqual([created.id]);
+    expect(readdirSync(folder).filter((f) => f.endsWith(".bak"))).toEqual([]);
+  });
+
+  it("persists empty string drafts (not unlinking draft.json) with strictly monotonic timestamps and tolerates corrupt JSON", async () => {
+    const dir = tempDir();
+    const created = createCharacterTemplateRecord("Empty Draft Semantics", dir);
+    const folder = characterFolderForId(created.id, dir)!;
+
+    const first = await writeBrainstormDraftAsync(created.id, "First text", dir);
+    const cleared = await writeBrainstormDraftAsync(created.id, "", dir);
+
+    expect(first).not.toBeNull();
+    expect(cleared).not.toBeNull();
+    expect(cleared!.draft).toBe("");
+    expect(existsSync(brainstormDraftPath(folder))).toBe(true);
+    expect(Date.parse(cleared!.draftUpdatedAt)).toBeGreaterThan(
+      Date.parse(first!.draftUpdatedAt),
+    );
+    expect(readBrainstormDraft(created.id, dir)).toEqual(cleared);
+
+    // Corrupt JSON on disk returns null without throwing
+    writeFileSync(brainstormDraftPath(folder), "{bad json", "utf8");
+    expect(readBrainstormDraft(created.id, dir)).toBeNull();
+  });
+
+  it("leaves draft.json untouched when deleteBrainstormSession clears session.json", () => {
+    const dir = tempDir();
+    const created = createCharacterTemplateRecord("Keep Draft On Reset", dir);
+    writeBrainstormSession(created.id, buildBrainstormSession(MESSAGES), dir);
+    const draft = writeBrainstormDraft(created.id, "Still typing...", dir);
+
+    expect(deleteBrainstormSession(created.id, dir)).toBe(true);
+    expect(readBrainstormSession(created.id, dir)).toBeNull();
+    expect(readBrainstormDraft(created.id, dir)).toEqual(draft);
+  });
+
+  it("carries draft.json across folder rename, quarantines on delete, and never copies draft.json on duplicate (Characters & Scenarios)", () => {
+    // Characters
+    const charsDir = tempDir();
+    const charA = createCharacterTemplateRecord("Draft Char Alpha", charsDir);
+    const charDraft = writeBrainstormDraft(charA.id, "Char draft text", charsDir);
+    expect(charDraft).not.toBeNull();
+
+    // Rename character folder
+    expect(
+      updateCharacterTemplateRecord(charA.id, { name: "Draft Char Renamed" }, charsDir),
+    ).not.toBeNull();
+    expect(readBrainstormDraft(charA.id, charsDir)).toEqual(charDraft);
+
+    // Duplicate character must start with empty/no draft
+    const charDup = duplicateCharacterTemplateRecord(charA.id, charsDir)!;
+    expect(charDup).not.toBeNull();
+    expect(readBrainstormDraft(charDup.id, charsDir)).toBeNull();
+
+    // Delete character quarantines folder -> read/write return null
+    expect(deleteCharacterTemplateRecord(charA.id, charsDir)).toBe(true);
+    expect(readBrainstormDraft(charA.id, charsDir)).toBeNull();
+    expect(writeBrainstormDraft(charA.id, "Should fail", charsDir)).toBeNull();
+
+    // Scenarios
+    const scensDir = tempDir();
+    const scenA = createScenario({ name: "Draft Scen Alpha", content: "World" }, scensDir);
+    const scenDraft = writeBrainstormDraft(scenA.id, "Scen draft text", scensDir);
+    expect(scenDraft).not.toBeNull();
+
+    expect(updateScenario(scenA.id, { name: "Draft Scen Renamed" }, scensDir)).not.toBeNull();
+    expect(readBrainstormDraft(scenA.id, scensDir)).toEqual(scenDraft);
+
+    const scenDup = duplicateScenario(scenA.id, scensDir)!;
+    expect(scenDup).not.toBeNull();
+    expect(readBrainstormDraft(scenDup.id, scensDir)).toBeNull();
+
+    expect(deleteScenario(scenA.id, scensDir)).toBe(true);
+    expect(readBrainstormDraft(scenA.id, scensDir)).toBeNull();
+    expect(writeBrainstormDraft(scenA.id, "Should fail", scensDir)).toBeNull();
+  });
+
+  it("serializes concurrent writeBrainstormDraftAsync calls per entity in invocation order", async () => {
+    const dir = tempDir();
+    const created = createCharacterTemplateRecord("Concurrent Draft", dir);
+
+    const writes = [
+      writeBrainstormDraftAsync(created.id, "one", dir),
+      writeBrainstormDraftAsync(created.id, "two", dir),
+      writeBrainstormDraftAsync(created.id, "", dir),
+    ];
+    const results = await Promise.all(writes);
+    expect(results.every((r) => r !== null)).toBe(true);
+    expect(Date.parse(results[1]!.draftUpdatedAt)).toBeGreaterThan(
+      Date.parse(results[0]!.draftUpdatedAt),
+    );
+    expect(Date.parse(results[2]!.draftUpdatedAt)).toBeGreaterThan(
+      Date.parse(results[1]!.draftUpdatedAt),
+    );
+    expect(readBrainstormDraft(created.id, dir)).toEqual(results[2]);
+  });
+
+  const runDraftRecoveryBoundaryCase = async ({
+    rawJson,
+    expectReadNull,
+    expectGreaterThanEpoch0,
+  }: {
+    rawJson: string;
+    expectReadNull: boolean;
+    expectGreaterThanEpoch0: boolean;
+  }) => {
+    // Arrange
+    const dir = tempDir();
+    const created = createCharacterTemplateRecord("Draft Recovery", dir);
+    const folder = characterFolderForId(created.id, dir)!;
+    const draftFile = brainstormDraftPath(folder);
+    mkdirSync(dirname(draftFile), { recursive: true });
+    writeFileSync(draftFile, rawJson, "utf8");
+
+    // Act & Assert
+    if (expectReadNull) {
+      expect(readBrainstormDraft(created.id, dir)).toBeNull();
+    }
+
+    const saved = await writeBrainstormDraftAsync(
+      created.id,
+      "recovered",
+      dir,
+    );
+    expect(saved).not.toBeNull();
+    expect(saved!.draft).toBe("recovered");
+    expect(Number.isFinite(Date.parse(saved!.draftUpdatedAt))).toBe(true);
+    if (expectGreaterThanEpoch0) {
+      expect(Date.parse(saved!.draftUpdatedAt)).toBeGreaterThan(0);
+    }
+    expect(readBrainstormDraft(created.id, dir)).toEqual(saved);
+  };
+
+  it.each([
+    {
+      label: "empty-timestamp",
+      rawJson: JSON.stringify({
+        draft: "old",
+        draftUpdatedAt: "",
+      }),
+      expectReadNull: true,
+      expectGreaterThanEpoch0: false,
+    },
+    {
+      label: "non-string-draft",
+      rawJson: JSON.stringify({
+        draft: 123,
+        draftUpdatedAt: "2026-12-25T10:00:00.000Z",
+      }),
+      expectReadNull: true,
+      expectGreaterThanEpoch0: false,
+    },
+    {
+      label: "json-null-root",
+      rawJson: "null",
+      expectReadNull: true,
+      expectGreaterThanEpoch0: false,
+    },
+    {
+      label: "json-array-root",
+      rawJson: "[]",
+      expectReadNull: true,
+      expectGreaterThanEpoch0: false,
+    },
+    {
+      label: "unix-epoch-zero",
+      rawJson: JSON.stringify({
+        draft: "old",
+        draftUpdatedAt: "1970-01-01T00:00:00.000Z",
+      }),
+      expectReadNull: false,
+      expectGreaterThanEpoch0: true,
+    },
+  ])(
+    "writeBrainstormDraft_MaxDateAndCorruptTimestampShapes_RecoversWithoutRangeError ($label)",
+    runDraftRecoveryBoundaryCase,
+  );
+
+  it("BUG-214: writeBrainstormDraft_MaxDateAndCorruptTimestampShapes_RecoversWithoutRangeError (max-date)", async () => {
+    await runDraftRecoveryBoundaryCase({
+      rawJson: JSON.stringify({
+        draft: "old",
+        draftUpdatedAt: "+275760-09-13T00:00:00.000Z",
+      }),
+      expectReadNull: false,
+      expectGreaterThanEpoch0: false,
+    });
+  });
+
+  it("BUG-215: writeBrainstormDraft_MaxDateAndCorruptTimestampShapes_RecoversWithoutRangeError (unparseable-timestamp)", async () => {
+    await runDraftRecoveryBoundaryCase({
+      rawJson: JSON.stringify({
+        draft: "old",
+        draftUpdatedAt: "not-a-timestamp",
+      }),
+      expectReadNull: true,
+      expectGreaterThanEpoch0: false,
+    });
+  });
+
+  it("writeBrainstormDraftAsync_FrozenClockFutureSkewBurstAndCollidingDirIds_PreservesStrictMonotonicityAndZeroTmpLeaks", async () => {
+    // Arrange
+    const primaryDir = tempDir();
+    const dirA = tempDir();
+    const dirB = tempDir();
+
+    const primary = createCharacterTemplateRecord("Primary Burst", primaryDir);
+    const primaryFolder = characterFolderForId(primary.id, primaryDir)!;
+
+    const colliding = createCharacterTemplateRecord("Colliding Draft", dirA);
+    const folderA = characterFolderForId(colliding.id, dirA)!;
+    const folderB = join(dirB, basename(folderA));
+    cpSync(folderA, folderB, { recursive: true });
+    expect(characterFolderForId(colliding.id, dirB)).toBe(folderB);
+
+    const FIXED_NOW_MS = 1798192800000;
+    const primaryDraftFile = brainstormDraftPath(primaryFolder);
+    mkdirSync(dirname(primaryDraftFile), { recursive: true });
+    writeFileSync(
+      primaryDraftFile,
+      JSON.stringify({
+        draft: "skewed",
+        draftUpdatedAt: new Date(FIXED_NOW_MS + 60_000).toISOString(),
+      }),
+      "utf8",
+    );
+
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(FIXED_NOW_MS);
+    try {
+      // Act
+      const primaryWrites = Array.from({ length: 24 }, (_, i) =>
+        writeBrainstormDraftAsync(
+          primary.id,
+          i === 23 ? "" : `burst-${i}`,
+          primaryDir,
+        ),
+      );
+      const dirAWrites = Array.from({ length: 8 }, (_, i) =>
+        writeBrainstormDraftAsync(colliding.id, `dirA-${i}`, dirA),
+      );
+      const dirBWrites = Array.from({ length: 8 }, (_, i) =>
+        writeBrainstormDraftAsync(colliding.id, `dirB-${i}`, dirB),
+      );
+
+      const [primaryResults, dirAResults, dirBResults] = await Promise.all([
+        Promise.all(primaryWrites),
+        Promise.all(dirAWrites),
+        Promise.all(dirBWrites),
+      ]);
+
+      // Assert
+      expect(primaryResults).toHaveLength(24);
+      for (let i = 0; i < 24; i++) {
+        const result = primaryResults[i];
+        expect(result).not.toBeNull();
+        expect(Date.parse(result!.draftUpdatedAt)).toBe(
+          FIXED_NOW_MS + 60_001 + i,
+        );
+      }
+      expect(readBrainstormDraft(primary.id, primaryDir)).toEqual(
+        primaryResults[23],
+      );
+      expect(primaryResults[23]!.draft).toBe("");
+      expect(readdirSync(join(primaryFolder, "brainstorm"))).toEqual([
+        "draft.json",
+      ]);
+
+      expect(dirAResults).toHaveLength(8);
+      expect(dirBResults).toHaveLength(8);
+      for (let i = 0; i < 8; i++) {
+        expect(dirAResults[i]).not.toBeNull();
+        expect(dirBResults[i]).not.toBeNull();
+        if (i > 0) {
+          expect(Date.parse(dirAResults[i]!.draftUpdatedAt)).toBeGreaterThan(
+            Date.parse(dirAResults[i - 1]!.draftUpdatedAt),
+          );
+          expect(Date.parse(dirBResults[i]!.draftUpdatedAt)).toBeGreaterThan(
+            Date.parse(dirBResults[i - 1]!.draftUpdatedAt),
+          );
+        }
+      }
+      expect(readBrainstormDraft(colliding.id, dirA)).toEqual(dirAResults[7]);
+      expect(readBrainstormDraft(colliding.id, dirA)?.draft).toBe("dirA-7");
+      expect(readBrainstormDraft(colliding.id, dirB)).toEqual(dirBResults[7]);
+      expect(readBrainstormDraft(colliding.id, dirB)?.draft).toBe("dirB-7");
+      expect(readdirSync(join(folderA, "brainstorm"))).toEqual(["draft.json"]);
+      expect(readdirSync(join(folderB, "brainstorm"))).toEqual(["draft.json"]);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

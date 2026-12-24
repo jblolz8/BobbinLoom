@@ -87,6 +87,7 @@ import {
   ConvertToBLModal,
 } from "./editor";
 import { useTagTaxonomy } from "../../hooks/useTagTaxonomy";
+import { markBrainstormDraftDeleted } from "../../engine/brainstormDrafts";
 import { sortTags } from "../../../engine/tagTaxonomy";
 
 export type CharacterLibraryProps = {
@@ -580,6 +581,7 @@ function CharacterLibraryInner({
     setConvertedSuccess(null);
     try {
       await deleteCharacter(id);
+      markBrainstormDraftDeleted("character", id);
       if (editingId === id) {
         closeEditor();
       }

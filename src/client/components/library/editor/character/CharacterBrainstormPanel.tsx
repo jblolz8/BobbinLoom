@@ -5,8 +5,13 @@ import type {
   BrainstormProposal,
 } from "../../../../../engine/brainstorm";
 import type { TagTaxonomyConfig } from "../../../../../engine/tagTaxonomy";
+import type {
+  BrainstormDraftController,
+  BrainstormDraftSyncQueue,
+  BrainstormRestoredDraft,
+  BrainstormServerDraftSnapshot,
+} from "../../../../engine/brainstormDrafts";
 import { formatDuration } from "../../../../engine/displayFormat";
-import type { BrainstormRestoredDraft } from "../../../../hooks/useCharacterBrainstorm";
 import { useElapsed } from "../../../../hooks/useElapsed";
 import {
   Button,
@@ -28,6 +33,7 @@ export type BrainstormApplyableField = BrainstormFieldKey;
 export type CharacterBrainstormPanelProps = {
   characterName: string;
   entityType?: "character" | "scenario";
+  editingId?: string | null;
   entityLabel?: string;
   taxonomy?: "character" | "playthrough";
   /** Whether the card has an original CCv2 copy at all — the setting is only meaningful with one. */
@@ -55,6 +61,11 @@ export type CharacterBrainstormPanelProps = {
   loading: boolean;
   loadingStartedAt?: number | null;
   restoredDraft?: BrainstormRestoredDraft | null;
+  draftController?: BrainstormDraftController;
+  serverDraft?: BrainstormServerDraftSnapshot | null;
+  draftSyncQueue?: BrainstormDraftSyncQueue;
+  tryConsumeServerDraftToken?: (loadToken: number) => boolean;
+  tryConsumeRestoredDraftToken?: (token: number) => boolean;
   error: string | null;
   onCancel: () => void;
 };
@@ -118,6 +129,7 @@ const BrainstormLoadingBubble = memo(function BrainstormLoadingBubble({
 export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
   characterName,
   entityType = "character",
+  editingId = null,
   entityLabel = entityType === "scenario" ? "Scenario" : "Character",
   taxonomy = entityType === "scenario" ? "playthrough" : "character",
   hasOriginalCcv2,
@@ -137,6 +149,11 @@ export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
   loading,
   loadingStartedAt = null,
   restoredDraft = null,
+  draftController,
+  serverDraft = null,
+  draftSyncQueue,
+  tryConsumeServerDraftToken,
+  tryConsumeRestoredDraftToken,
   error,
   onCancel,
 }: CharacterBrainstormPanelProps) {
@@ -366,6 +383,13 @@ export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
         onSendMessage={onSendMessage}
         onCancel={onCancel}
         restoredDraft={restoredDraft}
+        draftController={draftController}
+        entityType={entityType}
+        editingId={editingId}
+        serverDraft={serverDraft}
+        draftSyncQueue={draftSyncQueue}
+        tryConsumeServerDraftToken={tryConsumeServerDraftToken}
+        tryConsumeRestoredDraftToken={tryConsumeRestoredDraftToken}
       />
     </Card>
   );

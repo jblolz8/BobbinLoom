@@ -13,7 +13,17 @@ import {
   parseContentDispositionFilename,
   sanitizeFilenameSlug,
 } from "../utils/download";
-import type { BrainstormSession } from "../../engine/brainstorm";
+import type {
+  BrainstormSession,
+  BrainstormSessionResponse,
+} from "../../engine/brainstorm";
+import {
+  markBrainstormDraftDeleted,
+  type SaveBrainstormDraftOptions,
+  type SaveBrainstormDraftResult,
+} from "../engine/brainstormDrafts";
+
+export type { SaveBrainstormDraftOptions, SaveBrainstormDraftResult };
 
 const charactersUpdatedListeners = new Set<() => void>();
 
@@ -114,12 +124,11 @@ export function getCharacter(id: string): Promise<CharacterTemplate> {
   return request<CharacterTemplate>(`/api/characters/${id}`);
 }
 
-/** A character's brainstorm session, or null when it has never been brainstormed with. The session lives
- *  beside the character on the server, so it survives a cleared browser and is visible from any device. */
+/** A character's brainstorm session (with any merged draft), or null when it has never been brainstormed with. */
 export function getBrainstormSession(
   characterId: string,
-): Promise<BrainstormSession | null> {
-  return request<BrainstormSession | null>(
+): Promise<BrainstormSessionResponse | null> {
+  return request<BrainstormSessionResponse | null>(
     `/api/characters/${characterId}/brainstorm`,
   ).catch((err: unknown) => {
     if (err instanceof ApiError && err.status === 404) return null;
@@ -148,6 +157,30 @@ export function clearBrainstormSession(
   return request<{ ok: boolean }>(`/api/characters/${characterId}/brainstorm`, {
     method: "DELETE",
   });
+}
+
+/** Persists the unsent brainstorm composer draft for a character card (empty content clears it). */
+export function saveBrainstormDraft(
+  characterId: string,
+  content: string,
+  options?: SaveBrainstormDraftOptions,
+): Promise<SaveBrainstormDraftResult> {
+  const headers: Record<string, string> = {};
+  if (options?.clientId) {
+    headers["X-Brainstorm-Client-Id"] = options.clientId;
+  }
+  if (options?.clientSeq !== undefined) {
+    headers["X-Brainstorm-Client-Seq"] = String(options.clientSeq);
+  }
+  return request<SaveBrainstormDraftResult>(
+    `/api/characters/${encodeURIComponent(characterId)}/brainstorm/draft`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(options?.keepalive ? { keepalive: true } : {}),
+    },
+  );
 }
 
 export type CharacterCreateOptions = Omit<CharacterTemplateUpdate, "name">;
@@ -300,6 +333,7 @@ export async function downloadCharacterCcv2Export(
 
 export async function deleteCharacter(id: string): Promise<void> {
   await request<void>(`/api/characters/${id}`, { method: "DELETE" });
+  markBrainstormDraftDeleted("character", id);
   notifyCharactersUpdated();
 }
 

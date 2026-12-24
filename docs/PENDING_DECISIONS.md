@@ -66,3 +66,9 @@
   - [ ] Disable "Allow sections outside the current structure" in Character Brainstorm settings, then run Scenario Brainstorm and verify new `[Section]` proposals still arrive cleanly.
   - [ ] In Scenario Library -> Meta & Art, trigger a failed cover upload after clicking Apply in `ImageCropModal` and confirm the error banner displays inside the open crop modal without losing framing.
   - [ ] In PlayView -> Journal -> Setup, initiate a Scenario/Lorebooks save and switch playthroughs before it settles to confirm the destination playthrough is untouched.
+- **Brainstorm Composer Drafts & Editor `beforeunload` Safety (`2026-12-25`)**
+  - [ ] Open a Character Card and Scenario Card, type an unsent prompt in AI Brainstorm, refresh (`F5`), and confirm the draft restores immediately without triggering a browser leave warning.
+  - [ ] Confirm browser `beforeunload` warns when card fields are dirty or an AI Brainstorm turn is in flight, and clears once saved or cancelled.
+  - [ ] Start a brand-new unsaved Character or Scenario, type a Brainstorm draft, refresh to verify `:new` recovery, then Save to confirm migration to the saved card (and Discard Changes on a new card clears `:new`).
+  - [ ] Open the same card in two tabs, send a Brainstorm prompt in Tab A, and reload Tab B to confirm the newer empty server draft clears Tab B's stale local draft.
+  - [ ] Reset / Clear Chat on a card with an unsent composer draft and confirm the chat history clears while the composer draft remains untouched.

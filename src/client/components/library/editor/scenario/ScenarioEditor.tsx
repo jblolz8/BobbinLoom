@@ -22,6 +22,7 @@ import {
   getScenarioBrainstormSession,
   listLorebooks,
   onLorebooksUpdated,
+  saveScenarioBrainstormDraft,
   saveScenarioBrainstormSession,
   updateScenario,
   type ProposedSectionChange,
@@ -326,6 +327,7 @@ export function ScenarioEditor({
       loadSession: getScenarioBrainstormSession,
       saveSession: saveScenarioBrainstormSession,
       clearSession: deleteScenarioBrainstormSession,
+      saveDraft: saveScenarioBrainstormDraft,
     }),
     [],
   );
@@ -341,6 +343,8 @@ export function ScenarioEditor({
     loadingStartedAt,
     aiError,
     restoredDraft,
+    draftController,
+    discardUnsavedDraft,
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
@@ -371,6 +375,7 @@ export function ScenarioEditor({
     handleBrainstormProviderChange,
   } = useCardBrainstorm({
     editingId,
+    entityType: "scenario",
     form,
     setForm,
     adapter: brainstormAdapter,
@@ -462,6 +467,19 @@ export function ScenarioEditor({
     [form, initialForm],
   );
   const hasUnsavedWork = isFormDirty || (!editingId && aiMessages.length > 0);
+  const shouldWarnBeforeUnload = hasUnsavedWork || aiLoading;
+
+  useEffect(() => {
+    if (!shouldWarnBeforeUnload) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [shouldWarnBeforeUnload]);
   const estimatedTokens = useMemo(
     () => estimateScenarioTokens(form.content),
     [form.content],
@@ -811,6 +829,7 @@ export function ScenarioEditor({
                 <CharacterBrainstormPanel
                   characterName={form.name}
                   entityType="scenario"
+                  editingId={editingId}
                   entityLabel="Scenario"
                   taxonomy="playthrough"
                   hasOriginalCcv2={hasOriginalCcv2}
@@ -830,6 +849,7 @@ export function ScenarioEditor({
                   loading={aiLoading}
                   loadingStartedAt={loadingStartedAt}
                   restoredDraft={restoredDraft}
+                  draftController={draftController}
                   error={aiError}
                   onCancel={handleCancelBrainstorm}
                 />
@@ -940,6 +960,7 @@ export function ScenarioEditor({
             setDiscardConfirm(false);
             setEditTagsModalOpen(false);
             handleCancelBrainstorm();
+            discardUnsavedDraft();
             onClose();
           }}
           onCancel={() => setDiscardConfirm(false)}

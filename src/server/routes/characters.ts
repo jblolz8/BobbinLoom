@@ -38,7 +38,8 @@ import {
 } from "../../schemas";
 import {
   deleteBrainstormSession,
-  readBrainstormSession,
+  readBrainstormSessionWithDraft,
+  writeBrainstormDraftAsync,
   writeBrainstormSession,
 } from "../brainstormSessions";
 import {
@@ -696,14 +697,58 @@ export const characterRoutes: FastifyPluginAsync<
 
   // ── the brainstorm session: one per character, stored beside its record ──
   //
-  // No session yet is a 404 rather than an empty one: the panel treats "never brainstormed" and "the
-  // thread is empty" the same way, and a 404 keeps the file's absence honest.
+  // No session and no draft yet is a 404 rather than an empty one: the panel treats "never brainstormed"
+  // and "the thread is empty" the same way, and a 404 keeps the file's absence honest. When `draft.json`
+  // exists, it is merged transparently into the response with zero extra round-trip on editor open.
   app.get("/api/characters/:id/brainstorm", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const session = readBrainstormSession(params.id, charactersDir);
+    const session = readBrainstormSessionWithDraft(params.id, charactersDir);
     if (!session)
       return reply.code(404).send({ error: "No brainstorm session" });
     return session;
+  });
+
+  app.put("/api/characters/:id/brainstorm/draft", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = parseRouteBody(
+      z.object({
+        content: z.string(),
+        clientId: z.string().min(1).max(128).optional(),
+        clientSeq: z.number().int().positive().optional(),
+      }),
+      request.body ?? {},
+      reply,
+      "brainstorm draft payload",
+    );
+    if (!body) return;
+    const headerClientId = request.headers["x-brainstorm-client-id"];
+    const headerClientSeq = request.headers["x-brainstorm-client-seq"];
+    const parsedHeaderSeq =
+      typeof headerClientSeq === "string" && /^\d+$/.test(headerClientSeq)
+        ? Number.parseInt(headerClientSeq, 10)
+        : undefined;
+    const clientId =
+      body.clientId ??
+      (typeof headerClientId === "string" &&
+      headerClientId.length > 0 &&
+      headerClientId.length <= 128
+        ? headerClientId
+        : undefined);
+    const clientSeq =
+      body.clientSeq ??
+      (parsedHeaderSeq !== undefined &&
+      Number.isSafeInteger(parsedHeaderSeq) &&
+      parsedHeaderSeq > 0
+        ? parsedHeaderSeq
+        : undefined);
+    const saved = await writeBrainstormDraftAsync(
+      params.id,
+      body.content,
+      charactersDir,
+      clientId && clientSeq !== undefined ? { clientId, clientSeq } : undefined,
+    );
+    if (!saved) return reply.code(404).send({ error: "Character not found" });
+    return { ok: true, draftUpdatedAt: saved.draftUpdatedAt };
   });
 
   app.put("/api/characters/:id/brainstorm", async (request, reply) => {
