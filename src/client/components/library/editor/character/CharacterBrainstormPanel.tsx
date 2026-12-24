@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from "react";
 import type {
   BrainstormChatMessage,
   BrainstormFieldKey,
+  BrainstormProposal,
 } from "../../../../../engine/brainstorm";
 import type { TagTaxonomyConfig } from "../../../../../engine/tagTaxonomy";
 import { formatDuration } from "../../../../engine/displayFormat";
@@ -17,10 +18,7 @@ import {
   StatusMessage,
   Text,
 } from "../../../base";
-import type {
-  ProposedSectionChange,
-  CharacterBrainstormResult,
-} from "../../../../api";
+import type { ProposedSectionChange } from "../../../../api";
 import { BrainstormComposer } from "./BrainstormComposer";
 import { BrainstormMessageRow } from "./BrainstormMessageRow";
 
@@ -29,6 +27,9 @@ export type BrainstormApplyableField = BrainstormFieldKey;
 
 export type CharacterBrainstormPanelProps = {
   characterName: string;
+  entityType?: "character" | "scenario";
+  entityLabel?: string;
+  taxonomy?: "character" | "playthrough";
   /** Whether the card has an original CCv2 copy at all — the setting is only meaningful with one. */
   hasOriginalCcv2: boolean;
   includeOriginalCcv2: boolean;
@@ -42,11 +43,11 @@ export type CharacterBrainstormPanelProps = {
   onApplySection: (section: ProposedSectionChange, messageId: string) => void;
   onApplyField: (
     field: BrainstormFieldKey,
-    proposed: NonNullable<CharacterBrainstormResult["proposedChanges"]>,
+    proposed: BrainstormProposal,
     messageId: string,
   ) => void;
   onApplyAll: (
-    proposed: CharacterBrainstormResult["proposedChanges"],
+    proposed: BrainstormProposal | undefined,
     messageId: string,
   ) => void;
   onClearChat: () => void;
@@ -116,6 +117,9 @@ const BrainstormLoadingBubble = memo(function BrainstormLoadingBubble({
 
 export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
   characterName,
+  entityType = "character",
+  entityLabel = entityType === "scenario" ? "Scenario" : "Character",
+  taxonomy = entityType === "scenario" ? "playthrough" : "character",
   hasOriginalCcv2,
   includeOriginalCcv2,
   taxonomyConfig,
@@ -206,7 +210,7 @@ export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
           variant="panel"
           icon={<Icon name="Sparkles" size={16} />}
           title="AI Brainstorm Assistant"
-          subtitle={`Co-editing \u201c${characterName || "Character"}\u201d`}
+          subtitle={`Co-editing \u201c${characterName || entityLabel}\u201d`}
           actions={
             <Stack direction="row" align="center" gap="xs">
               <Button
@@ -300,9 +304,9 @@ export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
                   Brainstorm &amp; Refine
                 </Text>
                 <Text size="xs" tone="secondary" align="center">
-                  Ask for creative ideas, personality tweaks, backstory
-                  expansion, or surgical section edits. Proposed changes can be
-                  applied directly to your character sheet with one click.
+                  {entityType === "scenario"
+                    ? "Ask for worldbuilding ideas, premise hooks, greetings, or section edits. Proposed changes can be applied directly to your scenario card with one click."
+                    : "Ask for creative ideas, personality tweaks, backstory expansion, or surgical section edits. Proposed changes can be applied directly to your character sheet with one click."}
                 </Text>
               </Stack>
             </Card>
@@ -322,6 +326,8 @@ export const CharacterBrainstormPanel = memo(function CharacterBrainstormPanel({
                 key={msg.id}
                 message={msg}
                 characterName={msg.proposedChanges?.name ? characterName : ""}
+                entityType={entityType}
+                taxonomy={taxonomy}
                 taxonomyConfig={taxonomyConfig}
                 isLastAssistant={msg.id === lastAssistantId}
                 loading={loading}

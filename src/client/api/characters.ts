@@ -3,9 +3,11 @@ import type {
   CharacterTemplate,
   ClothingItem,
   Playthrough,
+  ScenarioCard,
 } from "../../schemas";
 import { ApiError, parseApiErrorMessage, request } from "./client";
 import { notifyLorebooksUpdated } from "./lorebooks";
+import { notifyScenariosUpdated } from "./scenarios";
 import {
   downloadBlob,
   parseContentDispositionFilename,
@@ -185,6 +187,20 @@ export async function duplicateCharacter(id: string): Promise<CharacterTemplate>
     method: "POST",
   });
   notifyCharactersUpdated();
+  return res;
+}
+
+/** Non-destructively copy a Character Card into the Scenario Library (ADR-0004). */
+export async function copyCharacterToScenario(
+  characterId: string,
+): Promise<{ record: ScenarioCard }> {
+  const res = await request<{ record: ScenarioCard }>(
+    `/api/characters/${encodeURIComponent(characterId)}/copy-to-scenario`,
+    {
+      method: "POST",
+    },
+  );
+  notifyScenariosUpdated();
   return res;
 }
 

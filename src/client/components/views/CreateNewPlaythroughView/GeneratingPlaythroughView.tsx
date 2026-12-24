@@ -12,6 +12,7 @@ export type GeneratingPlaythroughViewProps = {
   openingMode: "quick" | "fleshedOut";
   genProgressPhase?: string | null;
   personaName: string;
+  scenarioName?: string | null;
   selectedCastCount: number;
   selectedLorebookCount: number;
   textProviderLabel: string;
@@ -22,6 +23,7 @@ export function GeneratingPlaythroughView({
   openingMode,
   genProgressPhase,
   personaName,
+  scenarioName,
   selectedCastCount,
   selectedLorebookCount,
   textProviderLabel,
@@ -65,6 +67,26 @@ export function GeneratingPlaythroughView({
               {personaName || "None"}
             </Badge>
           </Stack>
+
+          {scenarioName ? (
+            <>
+              <Separator spacing="none" />
+              <Stack
+                direction="row"
+                align="center"
+                justify="between"
+                gap="sm"
+                fullWidth
+              >
+                <Text size="xs" tone="secondary">
+                  Scenario Card
+                </Text>
+                <Badge variant="accent" size="xs" truncate maxWidth={200}>
+                  {scenarioName}
+                </Badge>
+              </Stack>
+            </>
+          ) : null}
 
           <Separator spacing="none" />
 

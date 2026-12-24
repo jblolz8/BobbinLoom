@@ -354,8 +354,8 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
       expect(setSelectedLorebookIds).toHaveBeenCalledWith(["lb_harbor"]);
     });
 
-    // Switch to Step 3: Setting & Story
-    const settingTab = screen.getByRole("tab", { name: /3\. Setting/i });
+    // Switch to Step 4: Setting
+    const settingTab = screen.getByRole("tab", { name: /4\. Setting/i });
     fireEvent.click(settingTab);
 
     // Pick Alternate Greeting 2 and click "Start from Card Greeting"
@@ -373,6 +373,7 @@ describe("Phase 10A: Card Interop UI & Client Integration", () => {
     fireEvent.click(startGreetingBtn);
 
     expect(onStartFromCardGreeting).toHaveBeenCalledWith({
+      source: "character",
       characterTemplateId: "char_seraphina",
       greetingIndex: 1,
     });

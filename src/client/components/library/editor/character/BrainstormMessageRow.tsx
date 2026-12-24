@@ -14,19 +14,19 @@ import {
   TextArea,
 } from "../../../base";
 import { MarkdownView } from "../../../common";
-import type {
-  ProposedSectionChange,
-  CharacterBrainstormResult,
-} from "../../../../api";
+import type { ProposedSectionChange } from "../../../../api";
 import {
   brainstormSectionAppliedKey,
   type BrainstormChatMessage,
   type BrainstormFieldKey,
+  type BrainstormProposal,
 } from "../../../../../engine/brainstorm";
 
 export interface BrainstormMessageRowProps {
   message: BrainstormChatMessage;
   characterName: string;
+  entityType?: "character" | "scenario";
+  taxonomy?: "character" | "playthrough";
   taxonomyConfig?: TagTaxonomyConfig | null;
   isLastAssistant: boolean;
   loading: boolean;
@@ -36,11 +36,11 @@ export interface BrainstormMessageRowProps {
   onApplySection: (section: ProposedSectionChange, messageId: string) => void;
   onApplyField: (
     field: BrainstormFieldKey,
-    proposed: NonNullable<CharacterBrainstormResult["proposedChanges"]>,
+    proposed: BrainstormProposal,
     messageId: string,
   ) => void;
   onApplyAll: (
-    proposed: CharacterBrainstormResult["proposedChanges"],
+    proposed: BrainstormProposal | undefined,
     messageId: string,
   ) => void;
 }
@@ -48,6 +48,8 @@ export interface BrainstormMessageRowProps {
 export const BrainstormMessageRow = memo(function BrainstormMessageRow({
   message: msg,
   characterName,
+  entityType = "character",
+  taxonomy = "character",
   taxonomyConfig,
   isLastAssistant,
   loading,
@@ -184,23 +186,34 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
           )}
 
           {/* Proposed Changes Card */}
-          {msg.proposedChanges ? (
-            <Card
-              variant="elevated"
-              padding="sm"
-              style={{
-                borderColor: "var(--ai-accent-translucent)",
-              }}
-            >
-              {(() => {
+          {msg.proposedChanges
+            ? (() => {
                 const proposed = msg.proposedChanges!;
                 const applied = msg.appliedChanges ?? {};
+                const isScenario = entityType === "scenario";
                 const isAllFlagged = Boolean(applied.all);
                 const hasTagsProposal = Array.isArray(proposed.tags);
+                const hasCreatorNotesProposal =
+                  proposed.creatorNotes !== undefined;
+                const hasSummaryProposal =
+                  isScenario && proposed.summary !== undefined;
+                const hasFirstMesProposal =
+                  isScenario && proposed.firstMes !== undefined;
+                const hasAltGreetingsProposal =
+                  isScenario && Array.isArray(proposed.alternateGreetings);
+                const hasUnmappedHeaders = Boolean(
+                  msg.unmappedHeaders && msg.unmappedHeaders.length > 0,
+                );
                 const isNameApplied = Boolean(applied.name) || isAllFlagged;
+                const isSummaryApplied =
+                  Boolean(applied.summary) || isAllFlagged;
                 const isTagsApplied = Boolean(applied.tags) || isAllFlagged;
                 const isNotesApplied =
                   Boolean(applied.creatorNotes) || isAllFlagged;
+                const isFirstMesApplied =
+                  Boolean(applied.firstMes) || isAllFlagged;
+                const isAltGreetingsApplied =
+                  Boolean(applied.alternateGreetings) || isAllFlagged;
                 const isFullApplied =
                   Boolean(applied.fullContent) || isAllFlagged;
 
@@ -208,9 +221,16 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                 const totalProposedItems =
                   sectionCount +
                   (proposed.name ? 1 : 0) +
+                  (hasSummaryProposal ? 1 : 0) +
                   (hasTagsProposal ? 1 : 0) +
-                  (proposed.creatorNotes ? 1 : 0) +
+                  (hasCreatorNotesProposal ? 1 : 0) +
+                  (hasFirstMesProposal ? 1 : 0) +
+                  (hasAltGreetingsProposal ? 1 : 0) +
                   (proposed.fullContent ? 1 : 0);
+
+                if (totalProposedItems === 0 && !hasUnmappedHeaders) {
+                  return null;
+                }
 
                 // When fullContent is applied, the entire sheet was replaced so section buttons
                 // are not required to be individually marked for "all applied".
@@ -226,8 +246,11 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                   isAllFlagged ||
                   (allSectionsApplied &&
                     (!proposed.name || isNameApplied) &&
+                    (!hasSummaryProposal || isSummaryApplied) &&
                     (!hasTagsProposal || isTagsApplied) &&
-                    (!proposed.creatorNotes || isNotesApplied) &&
+                    (!hasCreatorNotesProposal || isNotesApplied) &&
+                    (!hasFirstMesProposal || isFirstMesApplied) &&
+                    (!hasAltGreetingsProposal || isAltGreetingsApplied) &&
                     (!proposed.fullContent || isFullApplied));
 
                 const applySingleField = (field: BrainstormFieldKey) => {
@@ -235,14 +258,23 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                 };
 
                 return (
-                  <Stack direction="column" align="stretch" gap="sm">
+                  <Card
+                    variant="elevated"
+                    padding="sm"
+                    style={{
+                      borderColor: "var(--ai-accent-translucent)",
+                    }}
+                  >
+                    <Stack direction="column" align="stretch" gap="sm">
                     <Stack direction="row" justify="between" align="center">
                       <Badge
                         variant="info"
                         size="xs"
                         leftIcon={<Icon name="Sliders" size={11} />}
                       >
-                        Proposed Sheet Updates
+                        {isScenario
+                          ? "Proposed Scenario Updates"
+                          : "Proposed Sheet Updates"}
                       </Badge>
                     </Stack>
 
@@ -358,7 +390,7 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                         >
                           <Stack direction="column" align="stretch" gap="2xs">
                             <Text size="xs" weight="semibold" tone="muted">
-                              Character Name:
+                              {isScenario ? "Scenario Name:" : "Character Name:"}
                             </Text>
                             <Stack
                               direction="row"
@@ -389,12 +421,53 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                             disabled={isNameApplied}
                             title={
                               isNameApplied
-                                ? "Character name applied to draft"
-                                : "Apply proposed character name"
+                                ? `${isScenario ? "Scenario" : "Character"} name applied to draft`
+                                : `Apply proposed ${isScenario ? "scenario" : "character"} name`
                             }
                           >
                             {isNameApplied ? "Applied" : "Apply Name"}
                           </Button>
+                        </Stack>
+                      </Card>
+                    ) : null}
+
+                    {/* Summary (Scenario Brainstorm only — DEC-008) */}
+                    {hasSummaryProposal ? (
+                      <Card variant="panel" padding="xs">
+                        <Stack direction="column" align="stretch" gap="xs">
+                          <Stack
+                            direction="row"
+                            justify="between"
+                            align="center"
+                            gap="xs"
+                            wrap
+                          >
+                            <Text size="xs" weight="semibold" tone="muted">
+                              Summary:
+                            </Text>
+                            <Button
+                              variant={isSummaryApplied ? "primary" : "secondary"}
+                              size="xs"
+                              leftIcon={
+                                <Icon
+                                  name={isSummaryApplied ? "Check" : "Plus"}
+                                  size={11}
+                                />
+                              }
+                              onClick={() => applySingleField("summary")}
+                              disabled={isSummaryApplied}
+                              title={
+                                isSummaryApplied
+                                  ? "Summary applied to draft"
+                                  : "Apply proposed scenario summary"
+                              }
+                            >
+                              {isSummaryApplied ? "Applied" : "Apply Summary"}
+                            </Button>
+                          </Stack>
+                          <Text size="xs" tone="secondary">
+                            {proposed.summary}
+                          </Text>
                         </Stack>
                       </Card>
                     ) : null}
@@ -428,7 +501,7 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                                 isTagsApplied
                                   ? "Tags applied to draft"
                                   : proposed.tags!.length === 0
-                                    ? "Clear all tags on this character"
+                                    ? `Clear all tags on this ${isScenario ? "scenario" : "character"}`
                                     : "Replace draft tags with proposed tag list"
                               }
                             >
@@ -445,6 +518,7 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                                 <TagChip
                                   key={tag}
                                   tag={tag}
+                                  taxonomy={taxonomy}
                                   userConfig={taxonomyConfig}
                                   size="sm"
                                 />
@@ -452,7 +526,8 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                             </Stack>
                           ) : (
                             <Text size="xs" tone="muted" italic>
-                              Clears all tags on the character draft.
+                              Clears all tags on the{" "}
+                              {isScenario ? "scenario" : "character"} draft.
                             </Text>
                           )}
                         </Stack>
@@ -460,7 +535,7 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                     ) : null}
 
                     {/* Creator Notes */}
-                    {proposed.creatorNotes ? (
+                    {hasCreatorNotesProposal ? (
                       <Card variant="panel" padding="xs">
                         <Stack direction="column" align="stretch" gap="xs">
                           <Stack
@@ -487,15 +562,167 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                               title={
                                 isNotesApplied
                                   ? "Creator's Notes applied to draft"
-                                  : "Apply proposed Creator's Notes"
+                                  : proposed.creatorNotes === ""
+                                    ? `Clear Creator's Notes on this ${isScenario ? "scenario" : "character"}`
+                                    : "Apply proposed Creator's Notes"
                               }
                             >
-                              {isNotesApplied ? "Applied" : "Apply Notes"}
+                              {isNotesApplied
+                                ? "Applied"
+                                : proposed.creatorNotes === ""
+                                  ? "Clear Notes"
+                                  : "Apply Notes"}
                             </Button>
                           </Stack>
-                          <Text size="xs" tone="secondary" italic>
-                            {proposed.creatorNotes}
-                          </Text>
+                          {proposed.creatorNotes ? (
+                            <Text size="xs" tone="secondary" italic>
+                              {proposed.creatorNotes}
+                            </Text>
+                          ) : (
+                            <Text size="xs" tone="muted" italic>
+                              Clears Creator&apos;s Notes on the{" "}
+                              {isScenario ? "scenario" : "character"} draft.
+                            </Text>
+                          )}
+                        </Stack>
+                      </Card>
+                    ) : null}
+
+                    {/* Primary Greeting (Scenario Brainstorm only — DEC-008) */}
+                    {hasFirstMesProposal ? (
+                      <Card variant="panel" padding="xs">
+                        <Stack direction="column" align="stretch" gap="xs">
+                          <Stack
+                            direction="row"
+                            justify="between"
+                            align="center"
+                            gap="xs"
+                            wrap
+                          >
+                            <Text size="xs" weight="semibold" tone="muted">
+                              Opening Greeting:
+                            </Text>
+                            <Button
+                              variant={isFirstMesApplied ? "primary" : "secondary"}
+                              size="xs"
+                              leftIcon={
+                                <Icon
+                                  name={isFirstMesApplied ? "Check" : "Plus"}
+                                  size={11}
+                                />
+                              }
+                              onClick={() => applySingleField("firstMes")}
+                              disabled={isFirstMesApplied}
+                              title={
+                                isFirstMesApplied
+                                  ? "Opening greeting applied to draft"
+                                  : "Apply proposed opening greeting"
+                              }
+                            >
+                              {isFirstMesApplied
+                                ? "Applied"
+                                : "Apply Opening Greeting"}
+                            </Button>
+                          </Stack>
+                          <pre
+                            style={{
+                              margin: 0,
+                              fontFamily: "inherit",
+                              fontSize: "0.76rem",
+                              color: "var(--text-secondary)",
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                              background: "var(--bg-surface-elevated)",
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              border: "1px solid var(--border-subtle)",
+                              maxHeight: 140,
+                              overflowY: "auto",
+                            }}
+                          >
+                            {proposed.firstMes}
+                          </pre>
+                        </Stack>
+                      </Card>
+                    ) : null}
+
+                    {/* Alternate Greetings (Scenario Brainstorm only — DEC-008) */}
+                    {hasAltGreetingsProposal ? (
+                      <Card variant="panel" padding="xs">
+                        <Stack direction="column" align="stretch" gap="xs">
+                          <Stack
+                            direction="row"
+                            justify="between"
+                            align="center"
+                            gap="xs"
+                            wrap
+                          >
+                            <Text size="xs" weight="semibold" tone="muted">
+                              Alternate Greetings (
+                              {proposed.alternateGreetings!.length}):
+                            </Text>
+                            <Button
+                              variant={
+                                isAltGreetingsApplied ? "primary" : "secondary"
+                              }
+                              size="xs"
+                              leftIcon={
+                                <Icon
+                                  name={
+                                    isAltGreetingsApplied ? "Check" : "Plus"
+                                  }
+                                  size={11}
+                                />
+                              }
+                              onClick={() =>
+                                applySingleField("alternateGreetings")
+                              }
+                              disabled={isAltGreetingsApplied}
+                              title={
+                                isAltGreetingsApplied
+                                  ? "Alternate greetings applied to draft"
+                                  : proposed.alternateGreetings!.length === 0
+                                    ? "Clear all alternate greetings"
+                                    : "Replace alternate greetings with proposed list"
+                              }
+                            >
+                              {isAltGreetingsApplied
+                                ? "Applied"
+                                : proposed.alternateGreetings!.length === 0
+                                  ? "Clear Alternate Greetings"
+                                  : "Apply Alternate Greetings"}
+                            </Button>
+                          </Stack>
+                          {proposed.alternateGreetings!.length > 0 ? (
+                            <Stack direction="column" align="stretch" gap="2xs">
+                              {proposed.alternateGreetings!.map((alt, idx) => (
+                                <pre
+                                  key={`alt-${idx}`}
+                                  style={{
+                                    margin: 0,
+                                    fontFamily: "inherit",
+                                    fontSize: "0.76rem",
+                                    color: "var(--text-secondary)",
+                                    whiteSpace: "pre-wrap",
+                                    wordBreak: "break-word",
+                                    background: "var(--bg-surface-elevated)",
+                                    padding: "6px 8px",
+                                    borderRadius: 6,
+                                    border: "1px solid var(--border-subtle)",
+                                    maxHeight: 110,
+                                    overflowY: "auto",
+                                  }}
+                                >
+                                  {alt}
+                                </pre>
+                              ))}
+                            </Stack>
+                          ) : (
+                            <Text size="xs" tone="muted" italic>
+                              Clears all alternate greetings on the scenario
+                              draft.
+                            </Text>
+                          )}
                         </Stack>
                       </Card>
                     ) : null}
@@ -609,11 +836,11 @@ export const BrainstormMessageRow = memo(function BrainstormMessageRow({
                         </Stack>
                       </>
                     ) : null}
-                  </Stack>
+                    </Stack>
+                  </Card>
                 );
-              })()}
-            </Card>
-          ) : null}
+              })()
+            : null}
 
           {/* Message actions */}
           {editing ? null : (

@@ -55,6 +55,8 @@ export type PromoteDraftResult = FleshOutDraftResult;
 export type ScenarioPreferences = {
   name: string;
   setting?: string;
+  scenarioId?: string;
+  tags?: string[];
   allowAdditionalCharacters?: boolean;
 };
 
@@ -117,9 +119,21 @@ export function getPlaythrough(id: string): Promise<Playthrough> {
   return request<Playthrough>(`/api/playthroughs/${id}`);
 }
 
-export type CardGreetingOption = {
-  characterTemplateId: string;
-  greetingIndex?: number;
+export type CardGreetingOption =
+  | {
+      source?: "character";
+      characterTemplateId: string;
+      greetingIndex?: number;
+    }
+  | {
+      source: "scenario";
+      scenarioId: string;
+      greetingIndex?: number;
+    };
+
+export type CreatePlaythroughOptions = {
+  scenarioId?: string;
+  tags?: string[];
 };
 
 export function createPlaythrough(
@@ -130,6 +144,7 @@ export function createPlaythrough(
   lorebookIds?: string[],
   setting?: string,
   cardGreeting?: CardGreetingOption,
+  options?: CreatePlaythroughOptions,
 ): Promise<Playthrough> {
   return request<Playthrough>("/api/playthroughs", {
     method: "POST",
@@ -141,6 +156,10 @@ export function createPlaythrough(
       lorebookIds,
       setting,
       ...(cardGreeting ? { cardGreeting } : {}),
+      ...(options?.scenarioId ? { scenarioId: options.scenarioId } : {}),
+      ...(options?.tags && options.tags.length > 0
+        ? { tags: options.tags }
+        : {}),
     }),
   });
 }
@@ -966,6 +985,7 @@ export function resummarizeChapter(
 }
 
 export type PlaythroughContextPayload = {
+  scenarioId?: string | null;
   scenarioDescription?: string;
   lorebookIds?: string[];
   authorNote?: AuthorNote | null;

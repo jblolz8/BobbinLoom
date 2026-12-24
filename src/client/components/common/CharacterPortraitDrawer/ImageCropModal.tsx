@@ -17,6 +17,8 @@ export type ImageCropModalProps = {
   onApply: (dataBase64: string) => void;
   onClose: () => void;
   loading?: boolean;
+  /** Optional upload/apply error shown visibly inside the crop modal without losing framing. */
+  error?: string | null;
   /** The reader's avatar shape, for the preview. Absent, the modal reads the shape the page is currently
    *  wearing off the root — the server paints it into the first frame, so no caller has to thread it. */
   avatarShape?: AvatarShape;
@@ -30,6 +32,7 @@ export function ImageCropModal({
   onApply,
   onClose,
   loading = false,
+  error = null,
   avatarShape,
 }: ImageCropModalProps) {
   const [imageLoaded, setImageLoaded] = useState(false);
@@ -317,6 +320,11 @@ export function ImageCropModal({
       <Modal.Body>
         <Modal.Content>
           <div className="image-crop-body">
+            {error && !loadError ? (
+              <StatusMessage variant="banner" tone="err" icon="AlertTriangle">
+                {error}
+              </StatusMessage>
+            ) : null}
             {loadError ? (
               <StatusMessage variant="banner" tone="err">
                 {loadError}

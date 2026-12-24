@@ -13,6 +13,7 @@ import type {
   LorebookSummary,
 } from "../../../../../schemas";
 import {
+  copyCharacterToScenario,
   createCharacter,
   downloadCharacterCcv2Export,
   downloadCharacterExport,
@@ -173,6 +174,7 @@ export function CharacterEditor({
   const [exporting, setExporting] = useState<CharacterExportFormatKey | null>(
     null,
   );
+  const [copyingToScenarios, setCopyingToScenarios] = useState(false);
 
   const activeTabRef = useRef<CharacterEditorTab>(activeTab);
   activeTabRef.current = activeTab;
@@ -508,6 +510,27 @@ export function CharacterEditor({
     }
   }
 
+  async function handleCopyToScenarios() {
+    const targetId = editingId ?? createdIdRef.current;
+    if (!targetId || copyingToScenarios) return;
+    setCopyingToScenarios(true);
+    setStatus(null);
+    try {
+      const res = await copyCharacterToScenario(targetId);
+      setStatus({
+        text: `Copied "${res.record.name}" to Scenarios.`,
+        isError: false,
+      });
+    } catch (e) {
+      setStatus({
+        text: e instanceof Error ? e.message : String(e),
+        isError: true,
+      });
+    } finally {
+      setCopyingToScenarios(false);
+    }
+  }
+
   async function handleExportNative(format: "webp" | "png" | "json") {
     const targetId = editingId ?? createdIdRef.current;
     if (!targetId) return;
@@ -689,12 +712,14 @@ export function CharacterEditor({
           status={status}
           convertLoading={convertLoading}
           exporting={exporting}
+          copyingToScenarios={copyingToScenarios}
           aiBrainstormOpen={aiBrainstormOpen}
           aiLoading={aiLoading}
           aiMessageCount={aiMessages.length}
           onBack={handleBackClick}
           onToggleAiBrainstorm={() => setAiBrainstormOpen((v) => !v)}
           onRequestConvert={onRequestConvert}
+          onCopyToScenarios={() => void handleCopyToScenarios()}
           onExportNative={(fmt) => void handleExportNative(fmt)}
           onExportCcv2={(fmt) => void handleExportCcv2(fmt)}
           onSave={() => void handleSave()}

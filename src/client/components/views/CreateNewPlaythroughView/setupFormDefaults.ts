@@ -1,6 +1,7 @@
 export type SetupFormState = {
   name: string;
   setting: string;
+  tags: string[];
   allowAdditionalCharacters: boolean;
   generateOpeningChoices: boolean;
   openingMode: "quick" | "fleshedOut";
@@ -13,6 +14,7 @@ export type SetupFormState = {
 export const defaultSetupForm: SetupFormState = {
   name: "",
   setting: "",
+  tags: [],
   allowAdditionalCharacters: true,
   generateOpeningChoices: false,
   openingMode: "fleshedOut",

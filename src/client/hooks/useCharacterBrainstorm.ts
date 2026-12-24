@@ -15,7 +15,6 @@ import {
   getBrainstormSettings,
   saveBrainstormSession,
   setBrainstormSettings,
-  type CharacterBrainstormResult,
   type ProposedSectionChange,
 } from "../api";
 import {
@@ -33,6 +32,8 @@ import {
   type BrainstormChatMessage,
   type BrainstormFieldKey,
   type BrainstormFormSlice,
+  type BrainstormProposal,
+  type BrainstormSession,
 } from "../../engine/brainstorm";
 import {
   sortTags,
@@ -42,6 +43,36 @@ import {
 export type BrainstormRestoredDraft = {
   token: number;
   text: string;
+};
+
+export type CardBrainstormTurnRequest<TForm extends BrainstormFormSlice> = {
+  form: TForm;
+  chatHistory: Array<{ role: "user" | "assistant"; content: string }>;
+  userMessage: string;
+  includeOriginalCard: boolean;
+  allowNewSections: boolean;
+  signal: AbortSignal;
+};
+
+export type CardBrainstormTurnResponse = {
+  reply: string;
+  unmappedHeaders?: string[];
+  newSections?: string[];
+  model?: string;
+  proposedChanges?: BrainstormProposal;
+};
+
+export type CardBrainstormAdapter<TForm extends BrainstormFormSlice> = {
+  sendTurn: (
+    req: CardBrainstormTurnRequest<TForm>,
+  ) => Promise<CardBrainstormTurnResponse>;
+  loadSession: (id: string) => Promise<BrainstormSession | null>;
+  saveSession: (
+    id: string,
+    messages: unknown[],
+  ) => Promise<BrainstormSession>;
+  clearSession: (id: string) => Promise<{ ok: boolean }>;
+  legacyStorageKey?: (id: string) => string;
 };
 
 /** Merge any live `appliedChanges` flags onto a target message array (used on both settle and rollback). */
@@ -59,23 +90,52 @@ function mergeAppliedOnto(
   });
 }
 
-export interface UseCharacterBrainstormOptions<TForm extends BrainstormFormSlice> {
+export interface UseCardBrainstormOptions<TForm extends BrainstormFormSlice> {
   editingId: string | null;
-  template: CharacterTemplate | null;
   form: TForm;
   setForm: Dispatch<SetStateAction<TForm>>;
-  targetFormat: CharacterFormat;
-  taxonomyConfig: TagTaxonomyConfig | null;
+  adapter: CardBrainstormAdapter<TForm>;
+  sectionOrder?: readonly string[];
+  inlineHeaders?: readonly string[];
+  sortTags?: (tags: string[]) => string[];
+  /** Optional allowlist filter applied before any field or "Apply All" mutation (`DEC-008`). */
+  filterProposal?: (
+    proposal: BrainstormProposal,
+  ) => BrainstormProposal | undefined;
 }
 
-export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
+/**
+ * Character Brainstorm 5-field allowlist (`DEC-008`): strips Scenario-only fields
+ * (`summary`, `firstMes`, `alternateGreetings`) before applying any proposal onto
+ * a Character draft, even when loaded from persisted sessions or custom adapters.
+ */
+export function filterCharacterBrainstormProposal(
+  proposal: BrainstormProposal,
+): BrainstormProposal | undefined {
+  const filtered: BrainstormProposal = {
+    ...(proposal.sections && proposal.sections.length > 0
+      ? { sections: proposal.sections }
+      : {}),
+    ...(proposal.name ? { name: proposal.name } : {}),
+    ...(proposal.creatorNotes !== undefined
+      ? { creatorNotes: proposal.creatorNotes }
+      : {}),
+    ...(Array.isArray(proposal.tags) ? { tags: proposal.tags } : {}),
+    ...(proposal.fullContent ? { fullContent: proposal.fullContent } : {}),
+  };
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+export function useCardBrainstorm<TForm extends BrainstormFormSlice>({
   editingId,
-  template,
   form,
   setForm,
-  targetFormat,
-  taxonomyConfig,
-}: UseCharacterBrainstormOptions<TForm>) {
+  adapter,
+  sectionOrder,
+  inlineHeaders,
+  sortTags: sortTagsFn,
+  filterProposal,
+}: UseCardBrainstormOptions<TForm>) {
   const [aiMessages, setAiMessages] = useState<BrainstormChatMessage[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [loadingStartedAt, setLoadingStartedAt] = useState<number | null>(null);
@@ -107,8 +167,8 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   const formRef = useRef<TForm>(form);
   formRef.current = form;
 
-  const templateRef = useRef<CharacterTemplate | null>(template);
-  templateRef.current = template;
+  const adapterRef = useRef<CardBrainstormAdapter<TForm>>(adapter);
+  adapterRef.current = adapter;
 
   const editingIdRef = useRef<string | null>(editingId);
   editingIdRef.current = editingId;
@@ -128,35 +188,29 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   const savedAppliedByMsgRef = useRef<Map<string, Record<string, boolean>>>(
     new Map(),
   );
+  // Write-guard: when loadSession fails for an existing card, refuse overwriting disk history
+  // until the card switches, loads cleanly, or the user explicitly clears/resets the session.
+  const sessionLoadFailedRef = useRef<boolean>(false);
 
   const settingsRef = useRef({
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
     brainstormConfirmReset,
-    targetFormat,
-    taxonomyConfig,
+    sortTagsFn,
+    filterProposal,
   });
   settingsRef.current = {
     includeOriginalCcv2,
     brainstormProviderId,
     brainstormAllowNewSections,
     brainstormConfirmReset,
-    targetFormat,
-    taxonomyConfig,
+    sortTagsFn,
+    filterProposal,
   };
 
-  const formatSectionOpts = useMemo(
-    () => ({
-      sectionOrder: targetFormat.sections.map((s) => s.name),
-      inlineHeaders: targetFormat.sections
-        .filter((s) => s.inline)
-        .map((s) => s.name),
-    }),
-    [targetFormat],
-  );
-  const formatSectionOptsRef = useRef(formatSectionOpts);
-  formatSectionOptsRef.current = formatSectionOpts;
+  const formatSectionOptsRef = useRef({ sectionOrder, inlineHeaders });
+  formatSectionOptsRef.current = { sectionOrder, inlineHeaders };
 
   const brainstormSettingsOpenRef = useRef(brainstormSettingsOpen);
   brainstormSettingsOpenRef.current = brainstormSettingsOpen;
@@ -237,12 +291,12 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   /** Mid-session persist: strips uncommitted draft `appliedChanges` so Discard/reload never leaves stale Applied badges on disk. */
   const persistMidSession = useCallback(
     (messages: BrainstormChatMessage[], id = editingIdRef.current) => {
-      if (!id) return;
+      if (!id || sessionLoadFailedRef.current) return;
       const projected = stripUncommittedAppliedChanges(
         trimBrainstormMessages(messages),
         savedAppliedByMsgRef.current,
       );
-      void saveBrainstormSession(id, projected).catch(() => {});
+      void adapterRef.current.saveSession(id, projected).catch(() => {});
     },
     [],
   );
@@ -250,71 +304,83 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   /** Commit live `appliedChanges` + thread to disk on Save (awaited BEFORE `onSaved(savedId)`). */
   const commitSession = useCallback(
     async (targetId: string) => {
+      if (sessionLoadFailedRef.current) return;
       const trimmed = trimBrainstormMessages(aiMessagesRef.current);
       recordCommittedApplied(trimmed);
       if (trimmed.length === 0) return;
       try {
-        await saveBrainstormSession(targetId, trimmed);
+        await adapterRef.current.saveSession(targetId, trimmed);
       } catch {
-        /* Don't block character save if auxiliary session persist fails. */
+        /* Don't block card save if auxiliary session persist fails. */
       }
     },
     [recordCommittedApplied],
   );
 
-  // Load brainstorm session for an existing character; skip clobber on new -> saved promotion.
+  // Load brainstorm session for an existing card; skip clobber on new -> saved promotion.
   useEffect(() => {
     const prevId = prevEditingIdRef.current;
     prevEditingIdRef.current = editingId;
 
-    // Promoting an unsaved character (`null` -> `<created.id>`) keeps in-memory chat intact.
+    // Promoting an unsaved card (`null` -> `<created.id>`) keeps in-memory chat intact.
     if (prevId === null && editingId !== null) {
       return;
     }
 
+    // Abort and fence any in-flight turn on entity switch or reset to unsaved card.
+    if (aiAbortControllerRef.current) {
+      aiAbortControllerRef.current.abort();
+      aiAbortControllerRef.current = null;
+    }
+    ++turnTokenRef.current;
+    sessionLoadFailedRef.current = false;
+    setAiLoading(false);
+    setLoadingStartedAt(null);
+    setAiError(null);
+    setRestoredDraft(null);
+    setRevertRetryTarget(null);
     setResetConfirmOpen(false);
+    savedAppliedByMsgRef.current = new Map();
+    setAiMessages([]);
 
     if (!editingId) {
-      aiAbortControllerRef.current?.abort();
-      aiAbortControllerRef.current = null;
-      savedAppliedByMsgRef.current = new Map();
-      setAiMessages([]);
-      setAiLoading(false);
-      setLoadingStartedAt(null);
-      setAiError(null);
-      setRevertRetryTarget(null);
-      setResetConfirmOpen(false);
       return;
     }
 
     let cancelled = false;
-    const key = brainstormStorageKey(editingId);
-    const legacy = (
-      decodeLegacyBrainstormSession(window.localStorage.getItem(key)) ?? []
-    ).filter(isBrainstormMessage) as BrainstormChatMessage[];
+    const legacyKey = adapterRef.current.legacyStorageKey?.(editingId) ?? null;
+    const legacy = legacyKey
+      ? ((
+          decodeLegacyBrainstormSession(window.localStorage.getItem(legacyKey)) ??
+          []
+        ).filter(isBrainstormMessage) as BrainstormChatMessage[])
+      : [];
 
     void (async () => {
       try {
-        const fromServer = await getBrainstormSession(editingId);
+        const fromServer = await adapterRef.current.loadSession(editingId);
         if (cancelled) return;
+        sessionLoadFailedRef.current = false;
         if (fromServer && fromServer.messages.length > 0) {
           const loaded = trimBrainstormMessages(
             fromServer.messages as BrainstormChatMessage[],
           );
           recordCommittedApplied(loaded);
           setAiMessages(loaded);
-          try {
-            window.localStorage.removeItem(key);
-          } catch {
-            /* Ignore storage errors. */
+          if (legacyKey) {
+            try {
+              window.localStorage.removeItem(legacyKey);
+            } catch {
+              /* Ignore storage errors. */
+            }
           }
-        } else if (legacy.length > 0) {
+        } else if (legacy.length > 0 && legacyKey) {
           const adopted = trimBrainstormMessages(legacy);
           recordCommittedApplied(adopted);
           setAiMessages(adopted);
           try {
-            await saveBrainstormSession(editingId, adopted);
-            window.localStorage.removeItem(key);
+            await adapterRef.current.saveSession(editingId, adopted);
+            window.localStorage.removeItem(legacyKey);
           } catch {
             /* Keep legacy copy until migration write succeeds. */
           }
@@ -324,7 +390,8 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
         }
       } catch (err) {
         if (cancelled) return;
-        // Surface load failures instead of wiping state or overwriting disk on next send.
+        // Guard disk writes so subsequent sends/saves cannot overwrite unreadable history.
+        sessionLoadFailedRef.current = true;
         setAiError(
           err instanceof Error
             ? `Failed to load brainstorm history: ${err.message}`
@@ -338,10 +405,12 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     };
   }, [editingId, recordCommittedApplied]);
 
-  // Abort any in-flight brainstorm call on unmount.
+  // Abort and fence any in-flight brainstorm call on unmount.
   useEffect(() => {
     return () => {
       aiAbortControllerRef.current?.abort();
+      aiAbortControllerRef.current = null;
+      ++turnTokenRef.current;
     };
   }, []);
 
@@ -366,6 +435,7 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
       const controller = new AbortController();
       aiAbortControllerRef.current = controller;
       const myToken = ++turnTokenRef.current;
+      const originEditingId = editingIdRef.current;
 
       const rollbackMessages = aiMessagesRef.current;
       const optimisticHistory = trimBrainstormMessages([
@@ -380,62 +450,38 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
 
       try {
         const currentForm = formRef.current;
-        const currentTemplate = templateRef.current;
         const cfg = settingsRef.current;
 
-        const res = await brainstormCharacter(
-          {
-            character: {
-              name: currentForm.name,
-              content: currentForm.content,
-              creatorNotes: currentForm.creatorNotes,
-              tags: currentForm.tags,
-              ...(cfg.includeOriginalCcv2 && currentTemplate
-                ? {
-                    ...(currentTemplate.ccv2Content
-                      ? { ccv2Content: currentTemplate.ccv2Content }
-                      : {}),
-                    ...(currentTemplate.scenario
-                      ? { scenario: currentTemplate.scenario }
-                      : {}),
-                    ...(currentTemplate.personality
-                      ? { personality: currentTemplate.personality }
-                      : {}),
-                    ...(currentTemplate.mesExample
-                      ? { mesExample: currentTemplate.mesExample }
-                      : {}),
-                    ...(currentTemplate.firstMes
-                      ? { firstMes: currentTemplate.firstMes }
-                      : {}),
-                    ...(currentTemplate.alternateGreetings?.length
-                      ? {
-                          alternateGreetings:
-                            currentTemplate.alternateGreetings,
-                        }
-                      : {}),
-                    ...(currentTemplate.ccv2CreatorNotes
-                      ? { ccv2CreatorNotes: currentTemplate.ccv2CreatorNotes }
-                      : {}),
-                    ...(currentTemplate.ccv2Tags?.length
-                      ? { ccv2Tags: currentTemplate.ccv2Tags }
-                      : {}),
-                  }
-                : {}),
-            },
-            chatHistory: history.map((m) => ({
-              role: m.role,
-              content: brainstormHistoryContent(m),
-            })),
-            userMessage: userMessage.content,
-            includeOriginalCard: cfg.includeOriginalCcv2,
-            allowNewSections: cfg.brainstormAllowNewSections,
-            // Omit `providerId` so persisted `brainstormTextProviderId` on the server stays the single source of truth across Settings & Brainstorm modals.
-            format: cfg.targetFormat,
-          },
-          { signal: controller.signal },
-        );
+        const res = await adapterRef.current.sendTurn({
+          form: currentForm,
+          chatHistory: history.map((m) => ({
+            role: m.role,
+            content: brainstormHistoryContent(m),
+          })),
+          userMessage: userMessage.content,
+          includeOriginalCard: cfg.includeOriginalCcv2,
+          allowNewSections: cfg.brainstormAllowNewSections,
+          signal: controller.signal,
+        });
 
-        if (turnTokenRef.current !== myToken) return;
+        if (
+          turnTokenRef.current !== myToken ||
+          (originEditingId !== null && editingIdRef.current !== originEditingId)
+        ) {
+          return;
+        }
+
+        // Guard late-resolving cancelled turns (e.g. microtask settle or adapters ignoring signal).
+        if (controller.signal.aborted) {
+          setAiMessages((prev) => mergeAppliedOnto(rollbackMessages, prev));
+          if (mode === "send") {
+            setRestoredDraft({
+              token: ++draftTokenRef.current,
+              text: userMessage.content,
+            });
+          }
+          return;
+        }
 
         const assistantMsg: BrainstormChatMessage = {
           id: crypto.randomUUID(),
@@ -458,9 +504,29 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
             assistantMsg,
           ]),
         );
-        persistMidSession(settledForPersist);
+        persistMidSession(
+          settledForPersist,
+          originEditingId ?? editingIdRef.current,
+        );
       } catch (e) {
-        if (turnTokenRef.current !== myToken) return;
+        if (
+          turnTokenRef.current !== myToken ||
+          (originEditingId !== null && editingIdRef.current !== originEditingId)
+        ) {
+          return;
+        }
+
+        // Guard late-resolving cancelled turns (e.g. microtask settle or adapters ignoring signal).
+        if (controller.signal.aborted) {
+          setAiMessages((prev) => mergeAppliedOnto(rollbackMessages, prev));
+          if (mode === "send") {
+            setRestoredDraft({
+              token: ++draftTokenRef.current,
+              text: userMessage.content,
+            });
+          }
+          return;
+        }
 
         // Roll back optimistic state while preserving any `appliedChanges` clicked mid-flight.
         setAiMessages((prev) => mergeAppliedOnto(rollbackMessages, prev));
@@ -595,13 +661,16 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   const handleApplyBrainstormField = useCallback(
     (
       field: BrainstormFieldKey,
-      proposed: NonNullable<CharacterBrainstormResult["proposedChanges"]>,
+      proposed: BrainstormProposal,
       messageId: string,
     ) => {
-      if (!collectAppliedProposalKeys(proposed)[field]) return;
+      const effective = settingsRef.current.filterProposal
+        ? settingsRef.current.filterProposal(proposed)
+        : proposed;
+      if (!effective || !collectAppliedProposalKeys(effective)[field]) return;
       setForm((f) =>
-        applyBrainstormField(f, proposed, field, {
-          sortTags: (tags) => sortTags(tags, settingsRef.current.taxonomyConfig),
+        applyBrainstormField(f, effective, field, {
+          sortTags: settingsRef.current.sortTagsFn,
         }),
       );
       setAiMessages((prev) =>
@@ -622,18 +691,18 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   );
 
   const handleApplyAllProposed = useCallback(
-    (
-      proposed: CharacterBrainstormResult["proposedChanges"],
-      messageId: string,
-    ) => {
+    (proposed: BrainstormProposal | undefined, messageId: string) => {
       if (!proposed) return;
+      const effective = settingsRef.current.filterProposal
+        ? settingsRef.current.filterProposal(proposed)
+        : proposed;
+      if (!effective) return;
       const applyOpts = {
         ...formatSectionOptsRef.current,
-        sortTags: (tags: string[]) =>
-          sortTags(tags, settingsRef.current.taxonomyConfig),
+        sortTags: settingsRef.current.sortTagsFn,
       };
-      const appliedKeys = collectAppliedProposalKeys(proposed);
-      setForm((f) => applyAllBrainstormChanges(f, proposed, applyOpts).form);
+      const appliedKeys = collectAppliedProposalKeys(effective);
+      setForm((f) => applyAllBrainstormChanges(f, effective, applyOpts).form);
       setAiMessages((prev) =>
         prev.map((msg) =>
           msg.id === messageId
@@ -653,12 +722,21 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
   );
 
   const handleClearBrainstormChat = useCallback(() => {
+    if (aiAbortControllerRef.current) {
+      aiAbortControllerRef.current.abort();
+      aiAbortControllerRef.current = null;
+    }
+    ++turnTokenRef.current;
+    sessionLoadFailedRef.current = false;
+    setAiLoading(false);
+    setLoadingStartedAt(null);
+    setRevertRetryTarget(null);
     savedAppliedByMsgRef.current = new Map();
     setAiMessages([]);
     setAiError(null);
     const id = editingIdRef.current;
     if (!id) return;
-    void clearBrainstormSession(id).catch((err: unknown) => {
+    void adapterRef.current.clearSession(id).catch((err: unknown) => {
       setAiError(
         err instanceof Error
           ? `Failed to clear brainstorm session on disk: ${err.message}`
@@ -848,4 +926,121 @@ export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
     handleToggleBrainstormConfirmReset,
     handleBrainstormProviderChange,
   };
+}
+
+export interface UseCharacterBrainstormOptions<TForm extends BrainstormFormSlice> {
+  editingId: string | null;
+  template: CharacterTemplate | null;
+  form: TForm;
+  setForm: Dispatch<SetStateAction<TForm>>;
+  targetFormat: CharacterFormat;
+  taxonomyConfig: TagTaxonomyConfig | null;
+}
+
+export function useCharacterBrainstorm<TForm extends BrainstormFormSlice>({
+  editingId,
+  template,
+  form,
+  setForm,
+  targetFormat,
+  taxonomyConfig,
+}: UseCharacterBrainstormOptions<TForm>) {
+  const templateRef = useRef<CharacterTemplate | null>(template);
+  templateRef.current = template;
+
+  const targetFormatRef = useRef<CharacterFormat>(targetFormat);
+  targetFormatRef.current = targetFormat;
+
+  const sectionOrder = useMemo(
+    () => targetFormat.sections.map((s) => s.name),
+    [targetFormat],
+  );
+  const inlineHeaders = useMemo(
+    () => targetFormat.sections.filter((s) => s.inline).map((s) => s.name),
+    [targetFormat],
+  );
+
+  const adapter = useMemo<CardBrainstormAdapter<TForm>>(
+    () => ({
+      sendTurn: ({
+        form: currentForm,
+        chatHistory,
+        userMessage,
+        includeOriginalCard,
+        allowNewSections,
+        signal,
+      }) => {
+        const currentTemplate = templateRef.current;
+        return brainstormCharacter(
+          {
+            character: {
+              name: currentForm.name,
+              content: currentForm.content,
+              creatorNotes: currentForm.creatorNotes,
+              tags: currentForm.tags,
+              ...(includeOriginalCard && currentTemplate
+                ? {
+                    ...(currentTemplate.ccv2Content
+                      ? { ccv2Content: currentTemplate.ccv2Content }
+                      : {}),
+                    ...(currentTemplate.scenario
+                      ? { scenario: currentTemplate.scenario }
+                      : {}),
+                    ...(currentTemplate.personality
+                      ? { personality: currentTemplate.personality }
+                      : {}),
+                    ...(currentTemplate.mesExample
+                      ? { mesExample: currentTemplate.mesExample }
+                      : {}),
+                    ...(currentTemplate.firstMes
+                      ? { firstMes: currentTemplate.firstMes }
+                      : {}),
+                    ...(currentTemplate.alternateGreetings?.length
+                      ? {
+                          alternateGreetings:
+                            currentTemplate.alternateGreetings,
+                        }
+                      : {}),
+                    ...(currentTemplate.ccv2CreatorNotes
+                      ? { ccv2CreatorNotes: currentTemplate.ccv2CreatorNotes }
+                      : {}),
+                    ...(currentTemplate.ccv2Tags?.length
+                      ? { ccv2Tags: currentTemplate.ccv2Tags }
+                      : {}),
+                  }
+                : {}),
+            },
+            chatHistory,
+            userMessage,
+            includeOriginalCard,
+            allowNewSections,
+            // Omit `providerId` so persisted `brainstormTextProviderId` on the server stays the single source of truth across Settings & Brainstorm modals.
+            format: targetFormatRef.current,
+          },
+          { signal },
+        );
+      },
+      loadSession: getBrainstormSession,
+      saveSession: saveBrainstormSession,
+      clearSession: clearBrainstormSession,
+      legacyStorageKey: brainstormStorageKey,
+    }),
+    [],
+  );
+
+  const sortTagsForCharacter = useCallback(
+    (tags: string[]) => sortTags(tags, taxonomyConfig),
+    [taxonomyConfig],
+  );
+
+  return useCardBrainstorm({
+    editingId,
+    form,
+    setForm,
+    adapter,
+    sectionOrder,
+    inlineHeaders,
+    sortTags: sortTagsForCharacter,
+    filterProposal: filterCharacterBrainstormProposal,
+  });
 }

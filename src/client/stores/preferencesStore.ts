@@ -4,6 +4,7 @@ import type { TagTaxonomyConfig, ViewPreferences } from "../../schemas";
 import { onCharactersUpdated } from "../api/characters";
 import { onLorebooksUpdated } from "../api/lorebooks";
 import { onProvidersUpdated } from "../api/providers";
+import { onScenariosUpdated } from "../api/scenarios";
 import {
   applyMessageFontSize,
   CHAT_PREFERENCE_DEFAULTS,
@@ -51,6 +52,7 @@ export interface PreferencesState {
   presetsRevision: number;
   lorebooksRevision: number;
   charactersRevision: number;
+  scenariosRevision: number;
   themeRevision: number;
   settingsSavedRevision: number;
   /** Transient in-memory Settings modal tab memory for the current session (ADR-0003: never written to disk). */
@@ -70,6 +72,7 @@ export interface PreferencesState {
   bumpPresetsRevision: () => void;
   bumpLorebooksRevision: () => void;
   bumpCharactersRevision: () => void;
+  bumpScenariosRevision: () => void;
   bumpThemeRevision: () => void;
   bumpSettingsSavedRevision: () => void;
   resetForTests: () => void;
@@ -98,6 +101,7 @@ export function createPreferencesStore(
     presetsRevision: 0,
     lorebooksRevision: 0,
     charactersRevision: 0,
+    scenariosRevision: 0,
     themeRevision: 0,
     settingsSavedRevision: 0,
     lastSettingsTab: "provider",
@@ -292,6 +296,10 @@ export function createPreferencesStore(
       set((prev) => ({ charactersRevision: prev.charactersRevision + 1 }));
     },
 
+    bumpScenariosRevision() {
+      set((prev) => ({ scenariosRevision: prev.scenariosRevision + 1 }));
+    },
+
     bumpThemeRevision() {
       set((prev) => ({ themeRevision: prev.themeRevision + 1 }));
     },
@@ -321,6 +329,7 @@ export function createPreferencesStore(
         presetsRevision: 0,
         lorebooksRevision: 0,
         charactersRevision: 0,
+        scenariosRevision: 0,
         themeRevision: 0,
         settingsSavedRevision: 0,
         lastSettingsTab: "provider",
@@ -353,6 +362,9 @@ onLorebooksUpdated(() => {
 });
 onCharactersUpdated(() => {
   preferencesStore.getState().bumpCharactersRevision();
+});
+onScenariosUpdated(() => {
+  preferencesStore.getState().bumpScenariosRevision();
 });
 
 export function usePreferencesStore<T>(

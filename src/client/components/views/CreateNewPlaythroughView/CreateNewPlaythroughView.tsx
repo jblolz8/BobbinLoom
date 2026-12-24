@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   CharacterTemplate,
   LorebookSummary,
+  ScenarioCard,
   ViewPreferences,
 } from "../../../../schemas";
 import type {
@@ -36,6 +37,7 @@ import {
   collectCharacterGreetings,
 } from "../../../../engine/ccv2Interop";
 import { PersonaStepPanel } from "./PersonaStepPanel";
+import { ScenarioStepPanel } from "./ScenarioStepPanel";
 import { CastStepPanel } from "./CastStepPanel";
 import { SettingStepPanel } from "./SettingStepPanel";
 import { GeneratingPlaythroughView } from "./GeneratingPlaythroughView";
@@ -46,7 +48,7 @@ import {
 
 export { defaultSetupForm, type SetupFormState };
 
-export type SetupStepTab = "persona" | "cast" | "setting";
+export type SetupStepTab = "persona" | "scenario" | "cast" | "setting";
 
 export type CreateNewPlaythroughViewProps = {
   open: boolean;
@@ -54,6 +56,9 @@ export type CreateNewPlaythroughViewProps = {
   personas: Persona[];
   selectedPersonaId: string;
   onSelectPersona: (id: string) => void;
+  scenarioLibrary?: ScenarioCard[];
+  selectedScenarioId?: string;
+  onSelectScenario?: (id: string) => void;
   castLibrary: CharacterTemplate[];
   selectedCastIds: string[];
   onToggleCastId: (id: string) => void;
@@ -74,9 +79,12 @@ export type CreateNewPlaythroughViewProps = {
   onStartFromCardGreeting?: (greeting: CardGreetingOption) => void;
   onBack: () => void;
   onOpenPersonaManager: () => void;
+  onOpenScenarioManager?: () => void;
   onOpenLorebookManager: () => void;
   onOpenTagSettings?: () => void;
 };
+
+const EMPTY_SCENARIOS: ScenarioCard[] = [];
 
 export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
   const {
@@ -85,6 +93,9 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     personas,
     selectedPersonaId,
     onSelectPersona,
+    scenarioLibrary = EMPTY_SCENARIOS,
+    selectedScenarioId = "",
+    onSelectScenario,
     castLibrary,
     selectedCastIds,
     onToggleCastId,
@@ -104,6 +115,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     onStartBlank,
     onStartFromCardGreeting,
     onOpenPersonaManager,
+    onOpenScenarioManager,
     onOpenLorebookManager,
     onOpenTagSettings,
   } = props;
@@ -388,29 +400,40 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     return personas.find((p) => p.id === selectedPersonaId);
   }, [personas, selectedPersonaId]);
 
+  const selectedScenario = useMemo(() => {
+    return scenarioLibrary.find((s) => s.id === selectedScenarioId) ?? null;
+  }, [scenarioLibrary, selectedScenarioId]);
+
   const selectedCastTemplates = useMemo(() => {
     return castLibrary.filter((t) => selectedCastIds.includes(t.id));
   }, [castLibrary, selectedCastIds]);
 
   // Auto-select linked lorebooks when cast member(s) with `linkedLorebookIds` are selected.
-  // Track processed cast IDs so manually unchecking a lorebook afterwards is always respected.
-  const autoLinkedCastIdsRef = useRef<Set<string>>(new Set());
+  // Track processed `(castId, lorebookId)` pairs so newly arriving lorebooks still auto-select
+  // after a warm cache while manually unchecking a previously seen lorebook is always respected.
+  const autoLinkedCastPairsRef = useRef<Set<string>>(new Set());
   const selectedLorebookIdsRef = useRef(selectedLorebookIds);
   selectedLorebookIdsRef.current = selectedLorebookIds;
   const setSelectedLorebookIdsRef = useRef(setSelectedLorebookIds);
   setSelectedLorebookIdsRef.current = setSelectedLorebookIds;
   const onToggleLorebookIdRef = useRef(onToggleLorebookId);
   onToggleLorebookIdRef.current = onToggleLorebookId;
+  const selectedCastTemplatesRef = useRef(selectedCastTemplates);
+  selectedCastTemplatesRef.current = selectedCastTemplates;
+  const setupFormRef = useRef(setupForm);
+  setupFormRef.current = setupForm;
 
   useEffect(() => {
     if (!open) {
-      autoLinkedCastIdsRef.current.clear();
+      autoLinkedCastPairsRef.current.clear();
       return;
     }
     const currentCastSet = new Set(selectedCastIds);
-    for (const prevId of autoLinkedCastIdsRef.current) {
-      if (!currentCastSet.has(prevId)) {
-        autoLinkedCastIdsRef.current.delete(prevId);
+    for (const pairKey of autoLinkedCastPairsRef.current) {
+      const sepIdx = pairKey.indexOf(":");
+      const castId = sepIdx === -1 ? pairKey : pairKey.slice(0, sepIdx);
+      if (!currentCastSet.has(castId)) {
+        autoLinkedCastPairsRef.current.delete(pairKey);
       }
     }
     if (lorebookLibrary.length === 0) return;
@@ -420,24 +443,24 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
     const toAdd: string[] = [];
 
     for (const castId of selectedCastIds) {
-      if (autoLinkedCastIdsRef.current.has(castId)) continue;
       const tpl = castLibrary.find((t) => t.id === castId);
       if (!tpl) continue;
-      autoLinkedCastIdsRef.current.add(castId);
       for (const lbId of tpl.linkedLorebookIds ?? []) {
-        if (
-          existingLorebookIds.has(lbId) &&
-          !currentSelectedLbs.includes(lbId) &&
-          !toAdd.includes(lbId)
-        ) {
+        if (!existingLorebookIds.has(lbId)) continue;
+        const pairKey = `${castId}:${lbId}`;
+        if (autoLinkedCastPairsRef.current.has(pairKey)) continue;
+        autoLinkedCastPairsRef.current.add(pairKey);
+        if (!currentSelectedLbs.includes(lbId) && !toAdd.includes(lbId)) {
           toAdd.push(lbId);
         }
       }
     }
 
     if (toAdd.length > 0) {
+      const next = [...currentSelectedLbs, ...toAdd];
+      selectedLorebookIdsRef.current = next;
       if (setSelectedLorebookIdsRef.current) {
-        setSelectedLorebookIdsRef.current([...currentSelectedLbs, ...toAdd]);
+        setSelectedLorebookIdsRef.current(next);
       } else {
         for (const id of toAdd) {
           onToggleLorebookIdRef.current(id);
@@ -445,6 +468,191 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
       }
     }
   }, [open, selectedCastIds, castLibrary, lorebookLibrary]);
+
+  // Auto-select linked lorebooks when a Scenario Card is selected, and swap/clean
+  // auto-contributed lorebooks when switching or clearing the Scenario without
+  // removing Cast-linked or manually-added lorebooks.
+  const autoScenarioLorebooksRef = useRef<{
+    scenarioId: string;
+    addedIds: string[];
+    seenLinkIds: Set<string>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      autoScenarioLorebooksRef.current = null;
+      return;
+    }
+    if (selectedScenarioId && !selectedScenario) {
+      return;
+    }
+    if (
+      (selectedScenario?.linkedLorebookIds?.length ?? 0) > 0 &&
+      lorebookLibrary.length === 0
+    ) {
+      return;
+    }
+
+    const existingLorebookIds = new Set(lorebookLibrary.map((lb) => lb.id));
+    const currentSelectedLbs = selectedLorebookIdsRef.current;
+    const nextScenarioLinked = (selectedScenario?.linkedLorebookIds ?? []).filter(
+      (id) => existingLorebookIds.has(id),
+    );
+
+    // Same scenario already processed: still pick up any newly arrived linked lorebooks
+    // that were not in the warm cache on render #1, without re-adding manually unchecked ones.
+    if (autoScenarioLorebooksRef.current?.scenarioId === selectedScenarioId) {
+      const seen = autoScenarioLorebooksRef.current.seenLinkIds;
+      const newlyAvailable = nextScenarioLinked.filter((id) => !seen.has(id));
+      if (newlyAvailable.length === 0) return;
+
+      const toAdd: string[] = [];
+      for (const id of newlyAvailable) {
+        seen.add(id);
+        if (!currentSelectedLbs.includes(id) && !toAdd.includes(id)) {
+          toAdd.push(id);
+          autoScenarioLorebooksRef.current.addedIds.push(id);
+        }
+      }
+      if (toAdd.length > 0) {
+        const nextList = [...currentSelectedLbs, ...toAdd];
+        selectedLorebookIdsRef.current = nextList;
+        if (setSelectedLorebookIdsRef.current) {
+          setSelectedLorebookIdsRef.current(nextList);
+        } else {
+          for (const id of toAdd) {
+            onToggleLorebookIdRef.current(id);
+          }
+        }
+      }
+      return;
+    }
+
+    const prevAdded = autoScenarioLorebooksRef.current?.addedIds ?? [];
+    const castLinkedSet = new Set<string>();
+    for (const tpl of selectedCastTemplatesRef.current) {
+      for (const lbId of tpl.linkedLorebookIds ?? []) {
+        castLinkedSet.add(lbId);
+      }
+    }
+
+    const toRemoveSet = new Set(
+      prevAdded.filter((id) => !castLinkedSet.has(id)),
+    );
+    const remaining = currentSelectedLbs.filter((id) => !toRemoveSet.has(id));
+    const toAdd = nextScenarioLinked.filter((id) => !remaining.includes(id));
+
+    autoScenarioLorebooksRef.current = {
+      scenarioId: selectedScenarioId,
+      addedIds: [...toAdd],
+      seenLinkIds: new Set(nextScenarioLinked),
+    };
+
+    const nextList = [...remaining, ...toAdd];
+    const changed =
+      nextList.length !== currentSelectedLbs.length ||
+      nextList.some((id, idx) => id !== currentSelectedLbs[idx]);
+    if (changed) {
+      selectedLorebookIdsRef.current = nextList;
+      if (setSelectedLorebookIdsRef.current) {
+        setSelectedLorebookIdsRef.current(nextList);
+      } else {
+        for (const id of currentSelectedLbs) {
+          if (!nextList.includes(id)) onToggleLorebookIdRef.current(id);
+        }
+        for (const id of nextList) {
+          if (!currentSelectedLbs.includes(id))
+            onToggleLorebookIdRef.current(id);
+        }
+      }
+    }
+  }, [open, selectedScenarioId, selectedScenario, lorebookLibrary]);
+
+  // Pre-seed playthrough tags and suggest Title from the selected Scenario Card
+  // without clobbering user-typed titles or manual tags.
+  const autoScenarioMetaRef = useRef<{
+    scenarioId: string;
+    addedTags: string[];
+    suggestedTitle: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      autoScenarioMetaRef.current = null;
+      return;
+    }
+    if (selectedScenarioId && !selectedScenario) {
+      return;
+    }
+    if (autoScenarioMetaRef.current?.scenarioId === selectedScenarioId) {
+      return;
+    }
+
+    const currentForm = setupFormRef.current;
+    const prevMeta = autoScenarioMetaRef.current;
+    const prevAddedTags = new Set(prevMeta?.addedTags ?? []);
+    const prevSuggestedTitle = prevMeta?.suggestedTitle ?? null;
+
+    const currentTags = currentForm.tags ?? [];
+    const remainingTags = currentTags.filter((t) => !prevAddedTags.has(t));
+    const nextScenarioTags = Array.from(
+      new Set(
+        (selectedScenario?.tags ?? [])
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+    const newlyAddedTags = nextScenarioTags.filter(
+      (t) => !remainingTags.includes(t),
+    );
+    const shouldUpdateTitle =
+      currentForm.name.trim() === "" ||
+      (prevSuggestedTitle !== null && currentForm.name === prevSuggestedTitle);
+    const nextSuggestedTitle = shouldUpdateTitle
+      ? (selectedScenario?.name ?? null)
+      : null;
+
+    autoScenarioMetaRef.current = {
+      scenarioId: selectedScenarioId,
+      addedTags: newlyAddedTags,
+      suggestedTitle: nextSuggestedTitle,
+    };
+
+    const nextTags = [...remainingTags, ...newlyAddedTags];
+    const tagsChanged =
+      nextTags.length !== currentTags.length ||
+      nextTags.some((t, idx) => t !== currentTags[idx]);
+    const nextName = shouldUpdateTitle
+      ? (selectedScenario?.name ?? "")
+      : currentForm.name;
+    const nameChanged = nextName !== currentForm.name;
+
+    if (tagsChanged || nameChanged) {
+      onSetupFormChangeRef.current((f) => {
+        const fTags = f.tags ?? [];
+        const fRemaining = fTags.filter((t) => !prevAddedTags.has(t));
+        const fAdded = nextScenarioTags.filter(
+          (t) => !fRemaining.includes(t),
+        );
+        const fShouldUpdateTitle =
+          f.name.trim() === "" ||
+          (prevSuggestedTitle !== null && f.name === prevSuggestedTitle);
+        return {
+          ...f,
+          ...(fShouldUpdateTitle ? { name: selectedScenario?.name ?? "" } : {}),
+          tags: [...fRemaining, ...fAdded],
+        };
+      });
+    }
+  }, [open, selectedScenarioId, selectedScenario]);
+
+  const scenarioGreetingOption = useMemo(() => {
+    if (!selectedScenario) return null;
+    const greetings = collectCharacterGreetings(selectedScenario);
+    return greetings.length > 0
+      ? { scenario: selectedScenario, greetings }
+      : null;
+  }, [selectedScenario]);
 
   const greetingCastOptions = useMemo(() => {
     return selectedCastTemplates
@@ -455,22 +663,125 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
       .filter((item) => item.greetings.length > 0);
   }, [selectedCastTemplates]);
 
-  const [selectedGreetingCastId, setSelectedGreetingCastId] = useState("");
+  const unifiedGreetingSources = useMemo(() => {
+    const list: Array<
+      | {
+          kind: "scenario";
+          key: string;
+          scenario: ScenarioCard;
+          greetings: string[];
+        }
+      | {
+          kind: "character";
+          key: string;
+          template: CharacterTemplate;
+          greetings: string[];
+        }
+    > = [];
+    if (scenarioGreetingOption) {
+      list.push({
+        kind: "scenario",
+        key: `scenario:${scenarioGreetingOption.scenario.id}`,
+        scenario: scenarioGreetingOption.scenario,
+        greetings: scenarioGreetingOption.greetings,
+      });
+    }
+    for (const opt of greetingCastOptions) {
+      list.push({
+        kind: "character",
+        key: `character:${opt.template.id}`,
+        template: opt.template,
+        greetings: opt.greetings,
+      });
+    }
+    return list;
+  }, [scenarioGreetingOption, greetingCastOptions]);
+
+  const [selectedGreetingSourceKey, setSelectedGreetingSourceKey] =
+    useState("");
   const [selectedGreetingIndex, setSelectedGreetingIndex] = useState(0);
+  const selectedGreetingSourceKeyRef = useRef(selectedGreetingSourceKey);
+  selectedGreetingSourceKeyRef.current = selectedGreetingSourceKey;
 
-  const effectiveGreetingCast = useMemo(() => {
-    if (greetingCastOptions.length === 0) return null;
+  const effectiveGreetingSource = useMemo(() => {
+    if (unifiedGreetingSources.length === 0) return null;
     return (
-      greetingCastOptions.find(
-        (opt) => opt.template.id === selectedGreetingCastId,
-      ) ?? greetingCastOptions[0]
+      unifiedGreetingSources.find(
+        (src) => src.key === selectedGreetingSourceKey,
+      ) ?? unifiedGreetingSources[0]
     );
-  }, [greetingCastOptions, selectedGreetingCastId]);
+  }, [unifiedGreetingSources, selectedGreetingSourceKey]);
 
-  const effectiveGreetingIndex = effectiveGreetingCast
+  const effectiveGreetingSourceKey = effectiveGreetingSource?.key ?? "";
+  const effectiveGreetingCount = effectiveGreetingSource?.greetings.length ?? 0;
+
+  // When the selected Scenario changes, default to the new Scenario's first greeting
+  // if it has greetings; otherwise reset any stale Scenario greeting key/index.
+  // Also reset index whenever the effective greeting source changes (e.g. the same
+  // Scenario ID loses or regains greetings in-place) and clamp if greetings shrink.
+  const prevScenarioIdForGreetingRef = useRef(selectedScenarioId);
+  const prevEffectiveGreetingSourceKeyRef = useRef(effectiveGreetingSourceKey);
+  useEffect(() => {
+    const prevEffectiveKey = prevEffectiveGreetingSourceKeyRef.current;
+    const scenarioChanged =
+      prevScenarioIdForGreetingRef.current !== selectedScenarioId;
+    const sourceKeyChanged = prevEffectiveKey !== effectiveGreetingSourceKey;
+
+    prevScenarioIdForGreetingRef.current = selectedScenarioId;
+    prevEffectiveGreetingSourceKeyRef.current = effectiveGreetingSourceKey;
+
+    if (scenarioChanged) {
+      if (scenarioGreetingOption) {
+        setSelectedGreetingSourceKey(
+          `scenario:${scenarioGreetingOption.scenario.id}`,
+        );
+        setSelectedGreetingIndex(0);
+      } else if (
+        !selectedGreetingSourceKeyRef.current ||
+        selectedGreetingSourceKeyRef.current.startsWith("scenario:")
+      ) {
+        setSelectedGreetingSourceKey("");
+        setSelectedGreetingIndex(0);
+      }
+      return;
+    }
+
+    if (sourceKeyChanged) {
+      const involvesScenario =
+        prevEffectiveKey.startsWith("scenario:") ||
+        effectiveGreetingSourceKey.startsWith("scenario:") ||
+        selectedGreetingSourceKeyRef.current.startsWith("scenario:");
+      if (
+        selectedGreetingSourceKeyRef.current &&
+        !unifiedGreetingSources.some(
+          (src) => src.key === selectedGreetingSourceKeyRef.current,
+        )
+      ) {
+        setSelectedGreetingSourceKey("");
+      }
+      if (involvesScenario) {
+        setSelectedGreetingIndex(0);
+        return;
+      }
+    }
+
+    if (effectiveGreetingCount > 0) {
+      setSelectedGreetingIndex((prev) =>
+        clampGreetingIndex(prev, effectiveGreetingCount),
+      );
+    }
+  }, [
+    selectedScenarioId,
+    scenarioGreetingOption,
+    effectiveGreetingSourceKey,
+    effectiveGreetingCount,
+    unifiedGreetingSources,
+  ]);
+
+  const effectiveGreetingIndex = effectiveGreetingSource
     ? clampGreetingIndex(
         selectedGreetingIndex,
-        effectiveGreetingCast.greetings.length,
+        effectiveGreetingSource.greetings.length,
       )
     : 0;
 
@@ -537,6 +848,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
               openingMode={setupForm.openingMode}
               genProgressPhase={genProgressPhase}
               personaName={selectedPersona?.name || "None"}
+              scenarioName={selectedScenario?.name ?? null}
               selectedCastCount={selectedCastCount}
               selectedLorebookCount={selectedLorebookCount}
               textProviderLabel={textProviderLabel}
@@ -573,9 +885,27 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                 ) : undefined,
               },
               {
+                id: "scenario",
+                icon: "Compass",
+                label: "2. Scenario",
+                badge: selectedScenario ? (
+                  <Stack inline hideBelow="sm">
+                    <Badge
+                      variant="accent"
+                      size="xs"
+                      pill
+                      truncate
+                      maxWidth={110}
+                    >
+                      {selectedScenario.name}
+                    </Badge>
+                  </Stack>
+                ) : undefined,
+              },
+              {
                 id: "cast",
                 icon: "Users",
-                label: "2. Cast",
+                label: "3. Cast",
                 badge: (
                   <Badge
                     variant={selectedCastCount > 0 ? "accent" : "neutral"}
@@ -589,7 +919,7 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
               {
                 id: "setting",
                 icon: "BookOpen",
-                label: "3. Setting & Story",
+                label: "4. Setting",
                 badge:
                   selectedLorebookCount > 0 ? (
                     <Badge variant="accent" size="xs" pill>
@@ -613,6 +943,25 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                         ? () => {
                             returningFromSubModalRef.current = true;
                             onOpenPersonaManager();
+                          }
+                        : undefined
+                    }
+                  />
+                ) : null}
+              </Tabs.Panel>
+
+              <Tabs.Panel active={activeTab === "scenario"}>
+                {activeTab === "scenario" ? (
+                  <ScenarioStepPanel
+                    scenarios={scenarioLibrary}
+                    selectedScenarioId={selectedScenarioId}
+                    onSelectScenario={(id) => onSelectScenario?.(id)}
+                    taxonomyConfig={taxonomyConfig}
+                    onOpenScenarioManager={
+                      onOpenScenarioManager
+                        ? () => {
+                            returningFromSubModalRef.current = true;
+                            onOpenScenarioManager();
                           }
                         : undefined
                     }
@@ -683,6 +1032,9 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                     }
                     showLorebooks={showLorebooks}
                     onChangeShowLorebooks={setShowLorebooks}
+                    selectedScenario={selectedScenario}
+                    onChangeScenarioStep={() => setActiveTab("scenario")}
+                    taxonomyConfig={taxonomyConfig}
                     cardSettings={cardSettings}
                     setupForm={setupForm}
                     onSetupFormChange={onSetupFormChange}
@@ -695,12 +1047,13 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                     genError={genError}
                     onGenerate={onGenerate}
                     onStartBlank={onStartBlank}
+                    scenarioGreetingOption={scenarioGreetingOption}
                     greetingCastOptions={greetingCastOptions}
-                    selectedGreetingCastId={
-                      effectiveGreetingCast?.template.id ?? ""
+                    selectedGreetingSourceKey={
+                      effectiveGreetingSource?.key ?? ""
                     }
-                    onSelectGreetingCastId={(id) => {
-                      setSelectedGreetingCastId(id);
+                    onSelectGreetingSourceKey={(key) => {
+                      setSelectedGreetingSourceKey(key);
                       setSelectedGreetingIndex(0);
                     }}
                     selectedGreetingIndex={effectiveGreetingIndex}
@@ -725,14 +1078,14 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                   variant="primary"
                   size="sm"
                   rightIcon="ArrowRight"
-                  onClick={() => setActiveTab("cast")}
+                  onClick={() => setActiveTab("scenario")}
                 >
-                  Next: Choose Cast
+                  Next: Choose Scenario
                 </Button>
               </Stack>
             ) : null}
 
-            {activeTab === "cast" ? (
+            {activeTab === "scenario" ? (
               <Stack
                 direction="row"
                 align="center"
@@ -753,9 +1106,37 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                   variant="primary"
                   size="sm"
                   rightIcon="ArrowRight"
+                  onClick={() => setActiveTab("cast")}
+                >
+                  Next: Choose Cast
+                </Button>
+              </Stack>
+            ) : null}
+
+            {activeTab === "cast" ? (
+              <Stack
+                direction="row"
+                align="center"
+                justify="between"
+                gap="sm"
+                wrap
+                fullWidth
+              >
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  leftIcon="ArrowLeft"
+                  onClick={() => setActiveTab("scenario")}
+                >
+                  Back: Scenario
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  rightIcon="ArrowRight"
                   onClick={() => setActiveTab("setting")}
                 >
-                  Next: Setting &amp; Story
+                  Next: Setting
                 </Button>
               </Stack>
             ) : null}
@@ -789,20 +1170,29 @@ export function CreateNewPlaythroughView(props: CreateNewPlaythroughViewProps) {
                   >
                     Start Blank
                   </Button>
-                  {effectiveGreetingCast && onStartFromCardGreeting ? (
+                  {effectiveGreetingSource && onStartFromCardGreeting ? (
                     <Button
                       variant="secondary"
                       size="sm"
                       leftIcon="MessageSquare"
-                      onClick={() =>
-                        onStartFromCardGreeting({
-                          characterTemplateId:
-                            effectiveGreetingCast.template.id,
-                          greetingIndex: effectiveGreetingIndex,
-                        })
-                      }
+                      onClick={() => {
+                        if (effectiveGreetingSource.kind === "scenario") {
+                          onStartFromCardGreeting({
+                            source: "scenario",
+                            scenarioId: effectiveGreetingSource.scenario.id,
+                            greetingIndex: effectiveGreetingIndex,
+                          });
+                        } else {
+                          onStartFromCardGreeting({
+                            source: "character",
+                            characterTemplateId:
+                              effectiveGreetingSource.template.id,
+                            greetingIndex: effectiveGreetingIndex,
+                          });
+                        }
+                      }}
                       disabled={generating}
-                      title="Start immediately with the selected character's card greeting (skips AI opening generation)"
+                      title="Start immediately with the selected card greeting (skips AI opening generation)"
                     >
                       Start from Card Greeting
                     </Button>

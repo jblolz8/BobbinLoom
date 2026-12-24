@@ -1587,8 +1587,9 @@ describe("AppHeader and base primitives (Header, Text, Stack, Button)", () => {
     expect(wizardHtml).toContain("Create New Playthrough");
     expect(wizardHtml).toContain("base-tabs--segmented");
     expect(wizardHtml).toContain("1. Persona");
-    expect(wizardHtml).toContain("2. Cast");
-    expect(wizardHtml).toContain("3. Setting &amp; Story");
+    expect(wizardHtml).toContain("2. Scenario");
+    expect(wizardHtml).toContain("3. Cast");
+    expect(wizardHtml).toContain("4. Setting");
     expect(wizardHtml).toContain("Manage Personas");
     expect(wizardHtml).toContain("base-card__select-indicator--checked");
     expect(wizardHtml).not.toContain("setup-wizard-modal");

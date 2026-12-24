@@ -55,6 +55,7 @@ vi.mock("../../src/client/api/providers", async (importOriginal) => {
   };
 });
 
+import type { CardGreetingOption } from "../../src/client/api";
 import { CharacterEditor } from "../../src/client/components/library/editor/character/CharacterEditor";
 import {
   CreateNewPlaythroughView,
@@ -102,10 +103,7 @@ function CreateNewPlaythroughHarness({
   initialCastIds: string[];
   initialLorebooks?: LorebookSummary[];
   initialLorebookIds?: string[];
-  onStartFromCardGreeting: (greeting: {
-    characterTemplateId: string;
-    greetingIndex?: number;
-  }) => void;
+  onStartFromCardGreeting: (greeting: CardGreetingOption) => void;
 }) {
   const [selectedCastIds, setSelectedCastIds] =
     useState<string[]>(initialCastIds);
@@ -461,7 +459,7 @@ describe("Phase 10A Hardening: Card Interop UI Boundaries", () => {
     expect(getSelectedCastIds()).toEqual(["char_seraphina", "char_kael"]);
 
     // 4. Open Setting tab, pick char_kael & greeting "2", verify literal dollar tokens
-    fireEvent.click(screen.getByRole("tab", { name: /3\. Setting/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /4\. Setting/i }));
 
     const greetingCastTrigger = screen.getByRole("combobox", {
       name: /Greeting Character/i,
@@ -517,6 +515,7 @@ describe("Phase 10A Hardening: Card Interop UI Boundaries", () => {
     );
     expect(onStartFromCardGreeting).toHaveBeenCalledTimes(1);
     expect(onStartFromCardGreeting).toHaveBeenCalledWith({
+      source: "character",
       characterTemplateId: "char_seraphina",
       greetingIndex: 1,
     });

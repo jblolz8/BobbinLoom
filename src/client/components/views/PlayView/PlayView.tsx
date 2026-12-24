@@ -60,6 +60,7 @@ export type PlayViewProps = {
     personaId: string | undefined,
     initialCastIds: string[] | undefined,
     originalName: string,
+    scenarioId?: string,
   ) => void;
   isMobile: boolean;
   mobileTab: "scene" | "chat" | "info";
@@ -187,6 +188,7 @@ export function PlayView({
     (s) => s.settingsSavedRevision,
   );
   const lorebooksRevision = usePreferencesStore((s) => s.lorebooksRevision);
+  const scenariosRevision = usePreferencesStore((s) => s.scenariosRevision);
 
   const continueTurn = useMemo(
     () => (playthrough ? resolveContinueTurn(playthrough.messages) : null),
@@ -281,6 +283,7 @@ export function PlayView({
 
   const activePlaythroughId = playthrough?.id ?? null;
   const attachedLorebookCount = playthrough?.lorebookIds?.length ?? 0;
+  const linkedScenarioId = playthrough?.scenarioId?.trim() || null;
   const lastMeterRevisionsRef = useRef<{
     playthroughId: string | null;
     settingsSavedRevision: number;
@@ -336,6 +339,23 @@ export function PlayView({
     activePlaythroughId,
     lorebooksRevision,
     attachedLorebookCount,
+    refreshContextUsage,
+  ]);
+
+  useEffect(() => {
+    if (
+      !activePlaythroughId ||
+      scenariosRevision === 0 ||
+      !linkedScenarioId
+    ) {
+      return;
+    }
+    // A linked scenario card may have been edited or deleted in the Scenarios modal.
+    refreshContextUsage(activePlaythroughId);
+  }, [
+    activePlaythroughId,
+    scenariosRevision,
+    linkedScenarioId,
     refreshContextUsage,
   ]);
 
@@ -534,8 +554,8 @@ export function PlayView({
             void handleResummarizeChapter(chapterId);
           }}
           resummarizingChapterId={resummarizingChapterId}
-          onStartNewWithSameScenario={(sd, pid, cids, name) =>
-            handleStartNewWithSameScenario(sd, pid, cids, name)
+          onStartNewWithSameScenario={(sd, pid, cids, name, scenarioId) =>
+            handleStartNewWithSameScenario(sd, pid, cids, name, scenarioId)
           }
           onOpenLibrary={(templateId) => openCharacterManager(templateId)}
           onOpenTimelines={() => setTimelinesOpen(true)}

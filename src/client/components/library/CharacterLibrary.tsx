@@ -4,6 +4,7 @@ import type { CharacterTemplate, ExportFormat } from "../../../schemas";
 import type { CharacterFormat } from "../../../schemas";
 import type { ViewPreferences } from "../../../schemas";
 import {
+  copyCharacterToScenario,
   deleteCharacter,
   detachCharacterCcv2,
   downloadCharacterCcv2Export,
@@ -253,6 +254,11 @@ function CharacterLibraryInner({
 
   // ── Delete success banner state ──
   const [deleteSuccess, setDeleteSuccess] = useState<{
+    recordName: string;
+  } | null>(null);
+
+  // ── Copy to Scenarios success banner state ──
+  const [copyToScenarioSuccess, setCopyToScenarioSuccess] = useState<{
     recordName: string;
   } | null>(null);
 
@@ -525,6 +531,20 @@ function CharacterLibraryInner({
 
   function requestOpenEdit(template: CharacterTemplate) {
     openEdit(template);
+  }
+
+  async function handleCopyToScenarios(template: CharacterTemplate) {
+    setLibraryError(null);
+    setDeleteSuccess(null);
+    setImportSuccess(null);
+    setConvertedSuccess(null);
+    setCopyToScenarioSuccess(null);
+    try {
+      const res = await copyCharacterToScenario(template.id);
+      setCopyToScenarioSuccess({ recordName: res.record.name });
+    } catch (e) {
+      setLibraryError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async function handleDuplicateAsVariant(template: CharacterTemplate) {
@@ -1125,6 +1145,11 @@ function CharacterLibraryInner({
         icon: "Copy",
         onClick: () => void handleDuplicateAsVariant(latest),
       },
+      {
+        label: "Copy to Scenarios",
+        icon: "Compass",
+        onClick: () => void handleCopyToScenarios(latest),
+      },
       entryKind(latest) === "bl"
         ? {
             label: "Export",
@@ -1366,6 +1391,19 @@ function CharacterLibraryInner({
               Open in Editor
             </Button>
           </Stack>
+        </StatusMessage>
+      ) : null}
+
+      {copyToScenarioSuccess ? (
+        <StatusMessage
+          variant="banner"
+          tone="ok"
+          icon="CheckCircle2"
+          onDismiss={() => setCopyToScenarioSuccess(null)}
+        >
+          Copied{" "}
+          <strong>&quot;{copyToScenarioSuccess.recordName}&quot;</strong> to the
+          Scenario Library.
         </StatusMessage>
       ) : null}
 

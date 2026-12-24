@@ -20,11 +20,15 @@ export function TagDiffViewer({
   originalTags,
   currentTags,
   onRestore,
+  taxonomy = "character",
+  rightHeading = "BL Format Tags",
   taxonomyConfig,
 }: {
   originalTags: string[];
   currentTags: string[];
   onRestore: () => void;
+  taxonomy?: "character" | "playthrough";
+  rightHeading?: string;
   taxonomyConfig?: TagTaxonomyConfig | null;
 }) {
   const normOriginal = useMemo(
@@ -90,6 +94,7 @@ export function TagDiffViewer({
                     >
                       <TagChip
                         tag={tag}
+                        taxonomy={taxonomy}
                         userConfig={taxonomyConfig}
                         size="sm"
                       />
@@ -104,7 +109,7 @@ export function TagDiffViewer({
         <Card variant="panel" padding="sm">
           <Stack direction="column" gap="xs">
             <Text as="span" size="xs" weight="semibold" tone="secondary">
-              BL Format Tags ({currentTags.length})
+              {rightHeading} ({currentTags.length})
             </Text>
             <Stack direction="row" gap="2xs" wrap align="center">
               {currentTags.length === 0 ? (
@@ -128,6 +133,7 @@ export function TagDiffViewer({
                     >
                       <TagChip
                         tag={tag}
+                        taxonomy={taxonomy}
                         userConfig={taxonomyConfig}
                         size="sm"
                       />

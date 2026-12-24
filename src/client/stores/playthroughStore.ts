@@ -121,6 +121,7 @@ function createDefaultDeps(): ResolvedPlaythroughStoreDeps {
         presetsRevision: s.presetsRevision,
         settingsSavedRevision: s.settingsSavedRevision,
         lorebooksRevision: s.lorebooksRevision,
+        scenariosRevision: s.scenariosRevision,
       };
     },
     setAlwaysDiscardOldImage: (val) =>

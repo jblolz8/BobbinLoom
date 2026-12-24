@@ -18,12 +18,14 @@ export type BrainstormSettingsModalProps = {
   /** Whether this card has an original CCv2 copy — the context setting needs one to mean anything. */
   hasOriginalCcv2: boolean;
   includeOriginalCard: boolean;
-  allowNewSections: boolean;
+  allowNewSections?: boolean;
+  showAllowNewSections?: boolean;
+  entityLabel?: string;
   confirmReset: boolean;
   providerId: string | null;
   errorMessage?: string | null;
   onToggleIncludeOriginalCard: (include: boolean) => void;
-  onToggleAllowNewSections: (allow: boolean) => void;
+  onToggleAllowNewSections?: (allow: boolean) => void;
   onToggleConfirmReset: (confirm: boolean) => void;
   onProviderChange: (id: string | null) => void;
   onClose: () => void;
@@ -40,7 +42,9 @@ export type BrainstormSettingsModalProps = {
 export function BrainstormSettingsModal({
   hasOriginalCcv2,
   includeOriginalCard,
-  allowNewSections,
+  allowNewSections = true,
+  showAllowNewSections = true,
+  entityLabel = "character",
   confirmReset,
   providerId,
   errorMessage,
@@ -143,18 +147,22 @@ export function BrainstormSettingsModal({
             }
             description={
               hasOriginalCcv2
-                ? "Sends the imported CCv2 card alongside the current sheet, so the assistant can see what the character was."
+                ? `Sends the imported CCv2 card alongside the current ${entityLabel === "scenario" ? "scenario" : "sheet"}, so the assistant can see what the ${entityLabel} was.`
                 : "This card has no imported CCv2 original to send."
             }
           />
 
-          <CheckboxRow
-            icon="ListPlus"
-            title="Allow sections outside the current structure"
-            checked={allowNewSections}
-            onChange={(event) => onToggleAllowNewSections(event.target.checked)}
-            description="The assistant may propose a section the format does not list — [Daily Life], [Cat Traits] — and it is added at the end of the sheet. A name that nearly matches one of the format's own sections is applied to that section instead."
-          />
+          {showAllowNewSections && onToggleAllowNewSections ? (
+            <CheckboxRow
+              icon="ListPlus"
+              title="Allow sections outside the current structure"
+              checked={allowNewSections}
+              onChange={(event) =>
+                onToggleAllowNewSections(event.target.checked)
+              }
+              description="The assistant may propose a section the format does not list — [Daily Life], [Cat Traits] — and it is added at the end of the sheet. A name that nearly matches one of the format's own sections is applied to that section instead."
+            />
+          ) : null}
 
           <CheckboxRow
             icon="ShieldAlert"

@@ -1,5 +1,6 @@
 export const HOME_TABS = [
   "playthroughs",
+  "scenarios",
   "characters",
   "lorebooks",
   "personas",

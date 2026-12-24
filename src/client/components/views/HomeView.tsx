@@ -8,6 +8,11 @@ import { PlaythroughLibrary } from "../library/PlaythroughLibrary";
 
 export type { HomeTab };
 
+const ScenarioLibrary = lazy(() =>
+  import("../library/ScenarioLibrary").then((m) => ({
+    default: m.ScenarioLibrary,
+  })),
+);
 const CharacterLibrary = lazy(() =>
   import("../library/CharacterLibrary").then((m) => ({
     default: m.CharacterLibrary,
@@ -86,7 +91,18 @@ export function HomeView({
         fallbackTitle="This section ran into a display error"
         showReload
       >
-        {activeTab === "characters" ? (
+        {activeTab === "scenarios" ? (
+          <Suspense fallback={<SectionLoadingFallback label="Scenarios" />}>
+            <PageShell.Section>
+              <ScenarioLibrary
+                variant="page"
+                onOpenTagSettings={() =>
+                  onOpenSettings("tags", { taxonomyScope: "playthrough" })
+                }
+              />
+            </PageShell.Section>
+          </Suspense>
+        ) : activeTab === "characters" ? (
           <Suspense fallback={<SectionLoadingFallback label="Characters" />}>
             <PageShell.Section>
               <CharacterLibrary

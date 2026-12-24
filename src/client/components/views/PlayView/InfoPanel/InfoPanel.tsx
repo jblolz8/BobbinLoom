@@ -31,6 +31,7 @@ export type InfoPanelProps = {
     personaId: string | undefined,
     initialCastIds: string[] | undefined,
     originalName: string,
+    scenarioId?: string,
   ) => void;
   onOpenLibrary?: (templateId: string) => void;
   onOpenTimelines?: () => void;

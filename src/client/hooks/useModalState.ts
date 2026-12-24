@@ -5,6 +5,7 @@ import type { TaxonomyScope } from "../../engine/tagTaxonomy";
 export type ModalType =
   | "settings"
   | "persona"
+  | "scenario"
   | "character"
   | "lorebook"
   | "setup"
@@ -22,6 +23,9 @@ export function useModalState() {
   const [characterEditingId, setCharacterEditingId] = useState<
     string | undefined
   >(undefined);
+  const [scenarioEditingId, setScenarioEditingId] = useState<
+    string | undefined
+  >(undefined);
   const [requestedSettingsTab, setRequestedSettingsTab] = useState<
     RequestedSettingsTab | undefined
   >(undefined);
@@ -37,6 +41,7 @@ export function useModalState() {
 
   function closeModal() {
     setCharacterEditingId(undefined);
+    setScenarioEditingId(undefined);
     setRequestedSettingsTab(undefined);
     setActiveModal((prev) => {
       if (prev !== "setup" && returnToSetup) {
@@ -51,9 +56,11 @@ export function useModalState() {
   return {
     activeModal,
     characterEditingId,
+    scenarioEditingId,
     requestedSettingsTab,
     settingsOpen: activeModal === "settings",
     personaManagerOpen: activeModal === "persona",
+    scenarioManagerOpen: activeModal === "scenario",
     characterManagerOpen: activeModal === "character",
     lorebookManagerOpen: activeModal === "lorebook",
     setupOpen: activeModal === "setup",
@@ -73,6 +80,10 @@ export function useModalState() {
       openSubModal("settings");
     },
     openPersona: () => openSubModal("persona"),
+    openScenario: (editingId?: string) => {
+      setScenarioEditingId(editingId);
+      openSubModal("scenario");
+    },
     openCharacter: (editingId?: string) => {
       setCharacterEditingId(editingId);
       openSubModal("character");
@@ -89,6 +100,10 @@ export function useModalState() {
     },
     setPersonaManagerOpen: (open: boolean) => {
       if (open) openSubModal("persona");
+      else closeModal();
+    },
+    setScenarioManagerOpen: (open: boolean) => {
+      if (open) openSubModal("scenario");
       else closeModal();
     },
     setCharacterManagerOpen: (open: boolean) => {

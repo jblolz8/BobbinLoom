@@ -64,6 +64,7 @@ export function JournalTab({
     personaId: string | undefined,
     initialCastIds: string[] | undefined,
     originalName: string,
+    scenarioId?: string,
   ) => void;
   onOpenTimelines?: () => void;
 }) {

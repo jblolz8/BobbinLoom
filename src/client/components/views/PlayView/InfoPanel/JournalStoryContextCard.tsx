@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import type { LorebookSummary, Playthrough } from "../../../../../schemas";
-import { listLorebooks, updatePlaythroughContext } from "../../../../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type {
+  LorebookSummary,
+  Playthrough,
+  ScenarioCard,
+} from "../../../../../schemas";
+import {
+  fetchScenarios,
+  listLorebooks,
+  updatePlaythroughContext,
+} from "../../../../api";
 import { usePreferencesStore } from "../../../../stores/preferencesStore";
 import {
   Badge,
@@ -9,6 +17,8 @@ import {
   CheckboxRow,
   Icon,
   SearchBar,
+  Separator,
+  SimpleSelect,
   Stack,
   StatusMessage,
   Text,
@@ -17,7 +27,7 @@ import {
 
 export type JournalStoryContextCardProps = {
   playthrough: Playthrough;
-  /** Defers `listLorebooks()` until the Journal tab is first opened (defaults true for standalone renders). */
+  /** Defers `listLorebooks()` and `fetchScenarios()` until the Journal tab is first opened (defaults true for standalone renders). */
   isPanelActive?: boolean;
   actionLoading?: boolean;
   onPlaythroughChange: (updated: Playthrough) => void;
@@ -26,6 +36,7 @@ export type JournalStoryContextCardProps = {
     personaId: string | undefined,
     initialCastIds: string[] | undefined,
     originalName: string,
+    scenarioId?: string,
   ) => void;
 };
 
@@ -41,9 +52,13 @@ export function JournalStoryContextCard({
   onStartNewWithSameScenario,
 }: JournalStoryContextCardProps) {
   const lorebooksRevision = usePreferencesStore((s) => s.lorebooksRevision);
+  const scenariosRevision = usePreferencesStore((s) => s.scenariosRevision);
   const [lorebookSummaries, setLorebookSummaries] = useState<LorebookSummary[]>(
     [],
   );
+  const [scenarios, setScenarios] = useState<ScenarioCard[]>([]);
+  const [scenariosLoaded, setScenariosLoaded] = useState(false);
+  const [scenariosLoadFailed, setScenariosLoadFailed] = useState(false);
 
   // Lorebooks inline checklist edit state
   const [editingLorebooks, setEditingLorebooks] = useState(false);
@@ -56,10 +71,14 @@ export function JournalStoryContextCard({
 
   // Setting & Scenario inline edit state
   const [editingScenario, setEditingScenario] = useState(false);
+  const [scenarioIdDraft, setScenarioIdDraft] = useState(
+    playthrough.scenarioId?.trim() ?? "",
+  );
   const [scenarioDraft, setScenarioDraft] = useState(
     playthrough.scenarioDescription ?? "",
   );
   const [savingScenario, setSavingScenario] = useState(false);
+  const [savingScenarioLink, setSavingScenarioLink] = useState(false);
   const [scenarioError, setScenarioError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -70,23 +89,93 @@ export function JournalStoryContextCard({
         if (!cancelled) setLorebookSummaries(list);
       })
       .catch(() => {
-        if (!cancelled) setLorebookSummaries([]);
+        /* Preserve loaded lorebook summaries on transient refresh failure. */
       });
     return () => {
       cancelled = true;
     };
   }, [isPanelActive, playthrough.id, lorebooksRevision]);
 
+  useEffect(() => {
+    if (!isPanelActive) return;
+    let cancelled = false;
+    setScenariosLoadFailed(false);
+    fetchScenarios()
+      .then((list) => {
+        if (!cancelled) {
+          setScenarios(list);
+          setScenariosLoaded(true);
+          setScenariosLoadFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setScenariosLoaded(false);
+          setScenariosLoadFailed(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPanelActive, playthrough.id, scenariosRevision]);
+
+  // Track active playthrough ID so in-flight context saves cannot clobber a switched playthrough.
+  const activePlaythroughIdRef = useRef(playthrough.id);
+  activePlaythroughIdRef.current = playthrough.id;
+
   // Reset inline edit states whenever switching playthroughs.
   useEffect(() => {
     setEditingLorebooks(false);
     setLorebookDraftIds(playthrough.lorebookIds ?? []);
     setLorebookSearch("");
+    setSavingLorebooks(false);
     setLorebookError(null);
     setEditingScenario(false);
+    setScenarioIdDraft(playthrough.scenarioId?.trim() ?? "");
     setScenarioDraft(playthrough.scenarioDescription ?? "");
+    setSavingScenario(false);
+    setSavingScenarioLink(false);
     setScenarioError(null);
   }, [playthrough.id]);
+
+  // Keep scenarioIdDraft synced when playthrough.scenarioId changes externally while not editing.
+  useEffect(() => {
+    if (!editingScenario) {
+      setScenarioIdDraft(playthrough.scenarioId?.trim() ?? "");
+    }
+  }, [editingScenario, playthrough.scenarioId]);
+
+  const linkedScenarioId = playthrough.scenarioId?.trim() ?? "";
+  const activeScenarioId = editingScenario ? scenarioIdDraft : linkedScenarioId;
+
+  const matchedScenario = useMemo(
+    () =>
+      activeScenarioId
+        ? (scenarios.find((s) => s.id === activeScenarioId) ?? null)
+        : null,
+    [scenarios, activeScenarioId],
+  );
+
+  const isMissingScenario = Boolean(
+    activeScenarioId && scenariosLoaded && !matchedScenario,
+  );
+
+  const scenarioSelectOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: "", label: "None (Local Story Hook only)" },
+      ...scenarios.map((s) => ({
+        value: s.id,
+        label: s.name,
+      })),
+    ];
+    if (activeScenarioId && !scenarios.some((s) => s.id === activeScenarioId)) {
+      options.push({
+        value: activeScenarioId,
+        label: `${activeScenarioId} (${scenariosLoaded ? "missing" : scenariosLoadFailed ? "unavailable" : "loading…"})`,
+      });
+    }
+    return options;
+  }, [scenarios, activeScenarioId, scenariosLoaded, scenariosLoadFailed]);
 
   const attachedLorebooks = useMemo(
     () =>
@@ -109,34 +198,77 @@ export function JournalStoryContextCard({
   }
 
   async function handleSaveLorebooks() {
+    const originId = playthrough.id;
     setSavingLorebooks(true);
     setLorebookError(null);
     try {
-      const updated = await updatePlaythroughContext(playthrough.id, {
+      const updated = await updatePlaythroughContext(originId, {
         lorebookIds: lorebookDraftIds,
       });
+      if (activePlaythroughIdRef.current !== originId) return;
       onPlaythroughChange(updated);
       setEditingLorebooks(false);
     } catch (e) {
+      if (activePlaythroughIdRef.current !== originId) return;
       setLorebookError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSavingLorebooks(false);
+      if (activePlaythroughIdRef.current === originId) {
+        setSavingLorebooks(false);
+      }
     }
   }
 
+  async function handleSelectScenarioCard(nextScenarioId: string) {
+    if (editingScenario) {
+      setScenarioIdDraft(nextScenarioId);
+      return;
+    }
+    const originId = playthrough.id;
+    setSavingScenarioLink(true);
+    setScenarioError(null);
+    try {
+      const updated = await updatePlaythroughContext(originId, {
+        scenarioId: nextScenarioId || null,
+      });
+      if (activePlaythroughIdRef.current !== originId) return;
+      onPlaythroughChange(updated);
+    } catch (e) {
+      if (activePlaythroughIdRef.current !== originId) return;
+      setScenarioError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (activePlaythroughIdRef.current === originId) {
+        setSavingScenarioLink(false);
+      }
+    }
+  }
+
+  async function handleDetachMissingScenario() {
+    setScenarioIdDraft("");
+    if (editingScenario) {
+      return;
+    }
+    await handleSelectScenarioCard("");
+  }
+
   async function handleSaveScenario() {
+    const originId = playthrough.id;
     setSavingScenario(true);
     setScenarioError(null);
     try {
-      const updated = await updatePlaythroughContext(playthrough.id, {
+      const updated = await updatePlaythroughContext(originId, {
+        scenarioId: scenarioIdDraft || null,
         scenarioDescription: scenarioDraft,
       });
+      if (activePlaythroughIdRef.current !== originId) return;
       onPlaythroughChange(updated);
       setEditingScenario(false);
     } catch (e) {
+      if (activePlaythroughIdRef.current !== originId) return;
       setScenarioError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSavingScenario(false);
+      if (activePlaythroughIdRef.current === originId) {
+        setSavingScenario(false);
+      }
     }
   }
 
@@ -288,7 +420,7 @@ export function JournalStoryContextCard({
         )}
       </Card>
 
-      {/* Setting & Scenario (Always visible so scenarios can be added or edited mid-story) */}
+      {/* Setting & Scenario (Always visible so scenarios can be attached, swapped, or edited mid-story) */}
       <Card
         as="article"
         variant="elevated"
@@ -321,8 +453,9 @@ export function JournalStoryContextCard({
               variant="ghost"
               size="xs"
               leftIcon="Pencil"
-              disabled={actionLoading}
+              disabled={actionLoading || savingScenarioLink}
               onClick={() => {
+                setScenarioIdDraft(playthrough.scenarioId?.trim() ?? "");
                 setScenarioDraft(playthrough.scenarioDescription ?? "");
                 setScenarioError(null);
                 setEditingScenario(true);
@@ -343,44 +476,117 @@ export function JournalStoryContextCard({
           </StatusMessage>
         )}
 
-        {editingScenario ? (
-          <Stack direction="column" align="stretch" gap="xs" fullWidth>
-            <TextArea
-              size="sm"
-              rows={4}
-              value={scenarioDraft}
-              onChange={(e) => setScenarioDraft(e.target.value)}
-              placeholder="Describe the world premise, tone, or current situation sent into the live prompt…"
-              aria-label="Setting and Scenario"
-            />
-            <Stack direction="row" align="center" justify="end" gap="xs">
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={savingScenario}
-                onClick={() => {
-                  setEditingScenario(false);
-                  setScenarioError(null);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="xs"
-                leftIcon="Check"
-                disabled={savingScenario}
-                onClick={() => void handleSaveScenario()}
-              >
-                {savingScenario ? "Saving…" : "Save Scenario"}
-              </Button>
+        {/* Live-Linked Scenario Card Selector (attach / swap / detach mid-story) */}
+        <Stack direction="column" align="stretch" gap="2xs" fullWidth>
+          <SimpleSelect
+            size="sm"
+            variant="filled"
+            fullWidth
+            label="Scenario Card"
+            aria-label="Scenario Card"
+            value={activeScenarioId}
+            options={scenarioSelectOptions}
+            disabled={actionLoading || savingScenario || savingScenarioLink}
+            onChange={(nextId) => void handleSelectScenarioCard(nextId)}
+          />
+
+          {isMissingScenario ? (
+            <StatusMessage variant="banner" tone="warn">
+              <Stack direction="column" align="stretch" gap="xs" fullWidth>
+                <Text size="xs">
+                  Linked scenario card &ldquo;{activeScenarioId}&rdquo; was not
+                  found in the Scenario Library. Swap to another card above or
+                  detach it.
+                </Text>
+                <Stack direction="row" align="center" justify="end">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    aria-label="Detach missing scenario"
+                    disabled={
+                      actionLoading || savingScenario || savingScenarioLink
+                    }
+                    onClick={() => void handleDetachMissingScenario()}
+                  >
+                    Detach Scenario
+                  </Button>
+                </Stack>
+              </Stack>
+            </StatusMessage>
+          ) : matchedScenario ? (
+            <Stack direction="column" align="stretch" gap="2xs" fullWidth>
+              {matchedScenario.summary?.trim() ? (
+                <Text as="p" size="xs" tone="secondary" lineClamp={2}>
+                  {matchedScenario.summary}
+                </Text>
+              ) : null}
+              <Text as="p" size="xs" tone="muted">
+                Live-linked — edits in the Scenario Library update this
+                playthrough automatically.
+              </Text>
             </Stack>
-          </Stack>
-        ) : playthrough.scenarioDescription ? (
-          <>
+          ) : null}
+        </Stack>
+
+        <Separator spacing="none" />
+
+        {/* Per-Playthrough Local Story Hook */}
+        <Stack direction="column" align="stretch" gap="xs" fullWidth>
+          <Text size="xs" weight="semibold" tone="secondary">
+            Local Story Hook
+          </Text>
+
+          {editingScenario ? (
+            <Stack direction="column" align="stretch" gap="xs" fullWidth>
+              <TextArea
+                size="sm"
+                rows={4}
+                value={scenarioDraft}
+                onChange={(e) => setScenarioDraft(e.target.value)}
+                placeholder="Describe the local premise, tone, or starting hook sent into the live prompt…"
+                aria-label="Setting and Scenario"
+              />
+              <Stack direction="row" align="center" justify="end" gap="xs">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={savingScenario}
+                  onClick={() => {
+                    setEditingScenario(false);
+                    setScenarioIdDraft(playthrough.scenarioId?.trim() ?? "");
+                    setScenarioError(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="xs"
+                  leftIcon="Check"
+                  disabled={savingScenario}
+                  onClick={() => void handleSaveScenario()}
+                >
+                  {savingScenario ? "Saving…" : "Save Scenario"}
+                </Button>
+              </Stack>
+            </Stack>
+          ) : playthrough.scenarioDescription ? (
             <Text as="p" size="xs" tone="secondary" leading="relaxed" preWrap>
               {playthrough.scenarioDescription}
             </Text>
+          ) : linkedScenarioId ? (
+            <Text as="p" size="xs" tone="muted">
+              No local story hook — using the linked Scenario Card alone.
+            </Text>
+          ) : (
+            <StatusMessage variant="inline" tone="neutral" icon="Compass">
+              No scenario set — link a Scenario Card above or add a Local Story
+              Hook to anchor this story&apos;s setting in the live prompt
+            </StatusMessage>
+          )}
+
+          {!editingScenario &&
+          (playthrough.scenarioDescription || linkedScenarioId) ? (
             <Stack direction="row" align="center" justify="end" fullWidth>
               <Button
                 variant="primary"
@@ -388,10 +594,11 @@ export function JournalStoryContextCard({
                 leftIcon="Copy"
                 onClick={() =>
                   onStartNewWithSameScenario(
-                    playthrough.scenarioDescription!,
+                    playthrough.scenarioDescription ?? "",
                     playthrough.personaId,
                     playthrough.initialCastIds,
                     playthrough.name,
+                    playthrough.scenarioId,
                   )
                 }
                 title="Start a new game using this scenario, cast, and persona"
@@ -399,13 +606,8 @@ export function JournalStoryContextCard({
                 Start New with Same Scenario
               </Button>
             </Stack>
-          </>
-        ) : (
-          <StatusMessage variant="inline" tone="neutral" icon="Compass">
-            No scenario set — add one to anchor this story&apos;s setting in the
-            live prompt
-          </StatusMessage>
-        )}
+          ) : null}
+        </Stack>
       </Card>
     </Stack>
   );

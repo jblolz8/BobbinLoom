@@ -28,6 +28,7 @@ import {
 const PROMPT_CONTEXT_KEYS = [
   "textProviderId",
   "presetId",
+  "scenarioId",
   "scenarioDescription",
   "authorNote",
   "lorebookIds",
@@ -107,7 +108,9 @@ export function didPromptContextChange(
     const nextVal = next[key];
     if (prevVal === nextVal) continue;
     if (
-      (key === "textProviderId" || key === "presetId") &&
+      (key === "textProviderId" ||
+        key === "presetId" ||
+        key === "scenarioId") &&
       (prevVal ?? null) === (nextVal ?? null)
     ) {
       continue;

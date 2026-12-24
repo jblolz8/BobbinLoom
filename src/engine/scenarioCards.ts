@@ -15,10 +15,13 @@ import {
 } from "./ccv2Interop";
 import {
   displayTitle,
+  matchesTag,
   normalizeCreator,
   normalizeTags,
+  parseQueryTerms,
 } from "./characterCards";
 import { expandMacros } from "./macros";
+import { canonicalizePlaythroughTag } from "./playthroughTagTaxonomy";
 
 export type Ccv2FoldInput = {
   description?: string;
@@ -231,4 +234,99 @@ export function buildScenarioCcv2Input(
     creator: card.creator ?? "",
     cardVersion: card.cardVersion ?? "",
   };
+}
+
+type ParsedScenarioFilter =
+  | { kind: "tag"; negate: boolean; raw: string; canonical: string }
+  | { kind: "creator"; negate: boolean; value: string }
+  | { kind: "text"; negate: boolean; value: string };
+
+/**
+ * Shared Booru-style filter for Scenario Cards supporting quoted phrases,
+ * `-negation`, `tag:` (with canonical playthrough-tag equivalence & `*` wildcards),
+ * `creator:`, and plain-text matching across name, summary, creator, creatorNotes, and tags.
+ */
+export function filterScenarios(
+  cards: readonly ScenarioCard[],
+  query: string,
+): ScenarioCard[] {
+  const terms = parseQueryTerms(query);
+  if (terms.length === 0) return [...cards];
+
+  const filters: ParsedScenarioFilter[] = [];
+  let hasTagFilters = false;
+  let hasTextFilters = false;
+
+  for (const raw of terms) {
+    const negate = raw.startsWith("-");
+    const term = negate ? raw.slice(1) : raw;
+    if (!term) continue;
+    if (term.startsWith("tag:") && term.length > 4) {
+      const target = term.slice(4);
+      hasTagFilters = true;
+      filters.push({
+        kind: "tag",
+        negate,
+        raw: target,
+        canonical: canonicalizePlaythroughTag(target),
+      });
+    } else if (term.startsWith("creator:") && term.length > 8) {
+      filters.push({
+        kind: "creator",
+        negate,
+        value: term.slice(8),
+      });
+    } else {
+      hasTextFilters = true;
+      filters.push({
+        kind: "text",
+        negate,
+        value: term,
+      });
+    }
+  }
+
+  if (filters.length === 0) return [...cards];
+
+  return cards.filter((card) => {
+    const rawTags =
+      hasTagFilters || hasTextFilters
+        ? (card.tags ?? []).map((t) => t.toLowerCase())
+        : null;
+    const canonicalTags =
+      hasTagFilters && rawTags
+        ? rawTags.map((t) => canonicalizePlaythroughTag(t))
+        : null;
+    const creator = (card.creator ?? "").toLowerCase();
+    const haystack = hasTextFilters
+      ? [
+          card.name,
+          card.summary ?? "",
+          card.creator ?? "",
+          card.creatorNotes ?? "",
+          ...(rawTags ?? []),
+        ]
+          .join("\n")
+          .toLowerCase()
+      : "";
+
+    for (const f of filters) {
+      let hit: boolean;
+      if (f.kind === "tag") {
+        hit = (rawTags ?? []).some(
+          (t, idx) =>
+            matchesTag(t, f.raw) ||
+            (f.canonical !== "" && canonicalTags?.[idx] === f.canonical),
+        );
+      } else if (f.kind === "creator") {
+        hit = creator.includes(f.value);
+      } else {
+        hit =
+          (rawTags ?? []).some((t) => matchesTag(t, f.value)) ||
+          haystack.includes(f.value);
+      }
+      if (f.negate ? hit : !hit) return false;
+    }
+    return true;
+  });
 }

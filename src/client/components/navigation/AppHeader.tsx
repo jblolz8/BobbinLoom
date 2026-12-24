@@ -25,6 +25,7 @@ export type AppHeaderProps = {
   onOpenModal: (
     modal:
       | "playthroughs"
+      | "scenarios"
       | "characters"
       | "lorebooks"
       | "personas"
@@ -41,6 +42,7 @@ export type AppHeaderProps = {
 
 const NAV_TABS: TabItem<HomeTab>[] = [
   { id: "playthroughs", label: "Playthroughs", icon: "Gamepad2" },
+  { id: "scenarios", label: "Scenarios", icon: "Compass" },
   { id: "characters", label: "Characters", icon: "Users" },
   { id: "lorebooks", label: "Lorebooks", icon: "BookMarked" },
   { id: "personas", label: "Personas", icon: "User" },

@@ -44,6 +44,9 @@ function didConcurrentJournalContextChange(
   if ((before.presetId ?? null) !== (after.presetId ?? null)) {
     return true;
   }
+  if ((before.scenarioId ?? null) !== (after.scenarioId ?? null)) {
+    return true;
+  }
   if ((before.scenarioDescription ?? "") !== (after.scenarioDescription ?? "")) {
     return true;
   }
@@ -95,6 +98,7 @@ export function createPlaythroughTurnActions(
       presetsRevision: 0,
       settingsSavedRevision: 0,
       lorebooksRevision: 0,
+      scenariosRevision: 0,
     };
 
   function didPromptRevisionsChange(
@@ -106,7 +110,8 @@ export function createPlaythroughTurnActions(
       before.providersRevision !== after.providersRevision ||
       before.presetsRevision !== after.presetsRevision ||
       before.settingsSavedRevision !== after.settingsSavedRevision ||
-      before.lorebooksRevision !== after.lorebooksRevision
+      before.lorebooksRevision !== after.lorebooksRevision ||
+      (before.scenariosRevision ?? 0) !== (after.scenariosRevision ?? 0)
     );
   }
 

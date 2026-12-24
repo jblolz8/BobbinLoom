@@ -174,6 +174,7 @@ export interface PlaythroughStoreDeps {
     presetsRevision: number;
     settingsSavedRevision: number;
     lorebooksRevision: number;
+    scenariosRevision?: number;
   };
   setAlwaysDiscardOldImage: (val: boolean) => void;
   getDraftStorage: () => DraftStorageLike | null;

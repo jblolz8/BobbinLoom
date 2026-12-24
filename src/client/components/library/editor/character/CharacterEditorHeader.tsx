@@ -35,12 +35,14 @@ export type CharacterEditorHeaderProps = {
   status: EditorStatus | null;
   convertLoading: boolean;
   exporting: CharacterExportFormatKey | null;
+  copyingToScenarios?: boolean;
   aiBrainstormOpen: boolean;
   aiLoading: boolean;
   aiMessageCount: number;
   onBack: () => void;
   onToggleAiBrainstorm: () => void;
   onRequestConvert: (template: CharacterTemplate) => void;
+  onCopyToScenarios?: () => void;
   onExportNative: (format: "webp" | "png" | "json") => void;
   onExportCcv2: (format: "png" | "json") => void;
   onSave: () => void;
@@ -61,12 +63,14 @@ export const CharacterEditorHeader = forwardRef<
     status,
     convertLoading,
     exporting,
+    copyingToScenarios = false,
     aiBrainstormOpen,
     aiLoading,
     aiMessageCount,
     onBack,
     onToggleAiBrainstorm,
     onRequestConvert,
+    onCopyToScenarios,
     onExportNative,
     onExportCcv2,
     onSave,
@@ -160,6 +164,22 @@ export const CharacterEditorHeader = forwardRef<
                   {aiMessageCount}
                 </Badge>
               ) : null}
+            </Button>
+          ) : null}
+
+          {editingId && onCopyToScenarios ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              leftIcon="Compass"
+              onClick={onCopyToScenarios}
+              disabled={saving || copyingToScenarios}
+              isLoading={copyingToScenarios}
+              title="Create a non-destructive copy of this character in the Scenario Library"
+              className="whitespace-nowrap shrink-0"
+            >
+              Copy to Scenarios
             </Button>
           ) : null}
 

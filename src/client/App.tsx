@@ -4,13 +4,16 @@ import type {
   CharacterTemplate,
   LorebookSummary,
   Playthrough,
+  ScenarioCard,
 } from "../schemas";
 import {
   applyAvatarShapeTheme,
   applyCoverAspect,
   applyTheme,
   applyWorkspaceWidth,
+  type CardGreetingOption,
   createPlaythrough,
+  fetchScenarios,
   generatePlaythrough,
   getAppearanceSettings,
   getGenerationProgress,
@@ -57,6 +60,11 @@ const CreateNewPlaythroughView = lazy(() =>
 const SettingsModal = lazy(() =>
   import("./components/modals/SettingsModal").then((m) => ({
     default: m.SettingsModal,
+  })),
+);
+const ScenarioLibrary = lazy(() =>
+  import("./components/library/ScenarioLibrary").then((m) => ({
+    default: m.ScenarioLibrary,
   })),
 );
 const CharacterLibrary = lazy(() =>
@@ -109,6 +117,33 @@ function syncBrowserHistory(next: AppRoute, mode: "push" | "replace"): void {
   }
 }
 
+export function buildSameScenarioSetupOptions(
+  scenarioDescription: string,
+  personaId: string | undefined,
+  initialCastIds: string[] | undefined,
+  originalName: string,
+  activePlaythrough: Pick<Playthrough, "scenarioId" | "lorebookIds"> | null,
+  scenarioId?: string,
+  lorebookIds?: string[],
+): {
+  form: Partial<SetupFormState>;
+  personaId?: string;
+  scenarioId?: string;
+  castIds?: string[];
+  lorebookIds?: string[];
+} {
+  return {
+    form: {
+      name: `${originalName} (new)`,
+      setting: scenarioDescription,
+    },
+    personaId,
+    scenarioId: scenarioId ?? activePlaythrough?.scenarioId,
+    castIds: initialCastIds,
+    lorebookIds: lorebookIds ?? activePlaythrough?.lorebookIds,
+  };
+}
+
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(getInitialRoute);
   const [lastHomeTab, setLastHomeTab] = useState<HomeTab>(() =>
@@ -145,6 +180,10 @@ export default function App() {
   // Persona picker state (setup view)
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>("");
+
+  // Scenario picker state (setup view)
+  const [scenarioLibrary, setScenarioLibrary] = useState<ScenarioCard[]>([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>("");
 
   // Cast & Lorebook pickers (setup view)
   const [castLibrary, setCastLibrary] = useState<CharacterTemplate[]>([]);
@@ -326,26 +365,61 @@ export default function App() {
 
   // --- New Playthrough Setup ---
 
+  const setupLoadSeqRef = useRef(0);
+
   function openSetup(initial?: {
     form?: Partial<SetupFormState>;
     personaId?: string;
+    scenarioId?: string;
     castIds?: string[];
     lorebookIds?: string[];
   }) {
+    const seq = ++setupLoadSeqRef.current;
     setSetupForm({ ...defaultSetupForm, ...initial?.form });
     setGenError(null);
+    setSelectedScenarioId(initial?.scenarioId ?? "");
     setSelectedCastIds(initial?.castIds ?? []);
     setSelectedLorebookIds(initial?.lorebookIds ?? []);
     modalHook.openSetup();
     if (initial?.personaId) setSelectedPersonaId(initial.personaId);
-    void loadPersonasForPicker(initial?.personaId);
-    void loadCastLibrary(initial?.castIds);
-    void loadLorebookLibrary(initial?.lorebookIds);
+    void loadPersonasForPicker(initial?.personaId, seq);
+    void loadScenarioLibrary(seq);
+    void loadCastLibrary(seq);
+    void loadLorebookLibrary(seq);
   }
 
-  async function loadPersonasForPicker(preSelectPersonaId?: string) {
+  async function loadScenarioLibrary(seq: number) {
+    try {
+      const library = await fetchScenarios();
+      if (seq !== setupLoadSeqRef.current) return;
+      setScenarioLibrary(library);
+      setSelectedScenarioId((prev) =>
+        prev && library.some((s) => s.id === prev) ? prev : "",
+      );
+    } catch {
+      /* Preserve warm-cached scenarios and pre-selection on transient failure. */
+    }
+  }
+
+  const refreshScenarioLibraryPreservingSelection = useCallback(async () => {
+    try {
+      const library = await fetchScenarios();
+      setScenarioLibrary(library);
+      setSelectedScenarioId((prev) =>
+        prev && library.some((s) => s.id === prev) ? prev : "",
+      );
+    } catch {
+      /* keep current list on transient failure */
+    }
+  }, []);
+
+  async function loadPersonasForPicker(
+    preSelectPersonaId: string | undefined,
+    seq: number,
+  ) {
     try {
       const all = await listPersonas();
+      if (seq !== setupLoadSeqRef.current) return;
       setPersonas(all);
       if (preSelectPersonaId && all.some((p) => p.id === preSelectPersonaId)) {
         setSelectedPersonaId(preSelectPersonaId);
@@ -358,23 +432,16 @@ export default function App() {
     }
   }
 
-  async function loadCastLibrary(preSelectIds?: string[]) {
+  async function loadCastLibrary(seq: number) {
     try {
       const library = await listCharacters();
+      if (seq !== setupLoadSeqRef.current) return;
       setCastLibrary(library);
       setCardSettings(collectCardSettings(library));
-      if (preSelectIds && preSelectIds.length > 0) {
-        const available = preSelectIds.filter((id) =>
-          library.some((t) => t.id === id),
-        );
-        setSelectedCastIds(available);
-      } else {
-        setSelectedCastIds([]);
-      }
+      const validIds = new Set(library.map((t) => t.id));
+      setSelectedCastIds((prev) => prev.filter((id) => validIds.has(id)));
     } catch {
-      setCastLibrary([]);
-      setCardSettings([]);
-      setSelectedCastIds([]);
+      /* Preserve warm-cached cast library and pre-selections on transient failure. */
     }
   }
 
@@ -384,21 +451,15 @@ export default function App() {
     );
   }
 
-  async function loadLorebookLibrary(preSelectIds?: string[]) {
+  async function loadLorebookLibrary(seq: number) {
     try {
       const library = await listLorebooks();
+      if (seq !== setupLoadSeqRef.current) return;
       setLorebookLibrary(library);
-      if (preSelectIds && preSelectIds.length > 0) {
-        const available = preSelectIds.filter((id) =>
-          library.some((lb) => lb.id === id),
-        );
-        setSelectedLorebookIds(available);
-      } else {
-        setSelectedLorebookIds([]);
-      }
+      const validIds = new Set(library.map((lb) => lb.id));
+      setSelectedLorebookIds((prev) => prev.filter((id) => validIds.has(id)));
     } catch {
-      setLorebookLibrary([]);
-      setSelectedLorebookIds([]);
+      /* Preserve warm-cached lorebook library and pre-selections on transient failure. */
     }
   }
 
@@ -445,6 +506,8 @@ export default function App() {
       const prefs: ScenarioPreferences = {
         name: setupForm.name || "New Adventure",
         setting: setupForm.setting || undefined,
+        scenarioId: selectedScenarioId || undefined,
+        tags: setupForm.tags.length > 0 ? setupForm.tags : undefined,
         allowAdditionalCharacters: setupForm.allowAdditionalCharacters,
       };
       const response = await generatePlaythrough(
@@ -493,6 +556,11 @@ export default function App() {
         true,
         selectedLorebookIds,
         setupForm.setting || undefined,
+        undefined,
+        {
+          scenarioId: selectedScenarioId || undefined,
+          tags: setupForm.tags.length > 0 ? setupForm.tags : undefined,
+        },
       );
       activateLoadedPlaythrough(created);
       modalHook.closeModal();
@@ -503,10 +571,7 @@ export default function App() {
     }
   }
 
-  async function handleStartFromCardGreeting(greeting: {
-    characterTemplateId: string;
-    greetingIndex?: number;
-  }) {
+  async function handleStartFromCardGreeting(greeting: CardGreetingOption) {
     setGenError(null);
     try {
       const created = await createPlaythrough(
@@ -517,6 +582,10 @@ export default function App() {
         selectedLorebookIds,
         setupForm.setting || undefined,
         greeting,
+        {
+          scenarioId: selectedScenarioId || undefined,
+          tags: setupForm.tags.length > 0 ? setupForm.tags : undefined,
+        },
       );
       activateLoadedPlaythrough(created);
       modalHook.closeModal();
@@ -532,19 +601,22 @@ export default function App() {
     personaId: string | undefined,
     initialCastIds: string[] | undefined,
     originalName: string,
+    scenarioId?: string,
     lorebookIds?: string[],
   ) {
+    const activePt = playthroughStore.getState().playthrough;
     setSelectedPersonaId(personaId ?? "");
-    openSetup({
-      form: {
-        name: `${originalName} (new)`,
-        setting: scenarioDescription,
-      },
-      personaId,
-      castIds: initialCastIds,
-      lorebookIds:
-        lorebookIds ?? playthroughStore.getState().playthrough?.lorebookIds,
-    });
+    openSetup(
+      buildSameScenarioSetupOptions(
+        scenarioDescription,
+        personaId,
+        initialCastIds,
+        originalName,
+        activePt,
+        scenarioId,
+        lorebookIds,
+      ),
+    );
   }
 
   function handlePersonasChanged(refreshed: Persona[]) {
@@ -571,6 +643,22 @@ export default function App() {
     refreshLorebookLibraryPreservingSelection,
   ]);
 
+  const prevScenarioModalOpenRef = useRef(modalHook.scenarioManagerOpen);
+  useEffect(() => {
+    if (
+      prevScenarioModalOpenRef.current &&
+      !modalHook.scenarioManagerOpen &&
+      modalHook.setupOpen
+    ) {
+      void refreshScenarioLibraryPreservingSelection();
+    }
+    prevScenarioModalOpenRef.current = modalHook.scenarioManagerOpen;
+  }, [
+    modalHook.scenarioManagerOpen,
+    modalHook.setupOpen,
+    refreshScenarioLibraryPreservingSelection,
+  ]);
+
   // Signal PlayView when Settings closes so prompt config, regex scripts, pane swipe,
   // and context usage refresh without prop-drilling `settingsOpen`.
   const prevSettingsOpenRef = useRef(modalHook.settingsOpen);
@@ -584,6 +672,7 @@ export default function App() {
   function handleOpenModal(
     modal:
       | "playthroughs"
+      | "scenarios"
       | "characters"
       | "lorebooks"
       | "personas"
@@ -592,6 +681,9 @@ export default function App() {
     switch (modal) {
       case "playthroughs":
         setSaveLoadOpen(true);
+        break;
+      case "scenarios":
+        modalHook.openScenario();
         break;
       case "characters":
         modalHook.openCharacter();
@@ -696,6 +788,9 @@ export default function App() {
               personas={personas}
               selectedPersonaId={selectedPersonaId}
               onSelectPersona={setSelectedPersonaId}
+              scenarioLibrary={scenarioLibrary}
+              selectedScenarioId={selectedScenarioId}
+              onSelectScenario={setSelectedScenarioId}
               castLibrary={castLibrary}
               selectedCastIds={selectedCastIds}
               onToggleCastId={toggleCastId}
@@ -722,6 +817,7 @@ export default function App() {
               }}
               onBack={modalHook.closeModal}
               onOpenPersonaManager={modalHook.openPersona}
+              onOpenScenarioManager={modalHook.openScenario}
               onOpenLorebookManager={modalHook.openLorebook}
               onOpenTagSettings={() =>
                 modalHook.openSettings("tags", { taxonomyScope: "character" })
@@ -747,6 +843,20 @@ export default function App() {
               open={modalHook.personaManagerOpen}
               onClose={modalHook.closeModal}
               onPersonasChanged={handlePersonasChanged}
+            />
+          </Suspense>
+        ) : null}
+
+        {modalHook.scenarioManagerOpen ? (
+          <Suspense fallback={null}>
+            <ScenarioLibrary
+              variant="dialog"
+              open={modalHook.scenarioManagerOpen}
+              initialEditingId={modalHook.scenarioEditingId}
+              onClose={modalHook.closeModal}
+              onOpenTagSettings={() =>
+                modalHook.openSettings("tags", { taxonomyScope: "playthrough" })
+              }
             />
           </Suspense>
         ) : null}

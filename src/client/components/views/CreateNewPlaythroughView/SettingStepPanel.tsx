@@ -2,7 +2,12 @@ import { useMemo, useState } from "react";
 import { clampGreetingIndex } from "../../../../engine/ccv2Interop";
 import { displayTitle } from "../../../../engine/characterCards";
 import { expandMacros } from "../../../../engine/macros";
-import type { CharacterTemplate, LorebookSummary } from "../../../../schemas";
+import type { TagTaxonomyConfig } from "../../../../engine/tagTaxonomy";
+import type {
+  CharacterTemplate,
+  LorebookSummary,
+  ScenarioCard,
+} from "../../../../schemas";
 import { usePagination } from "../../../hooks/usePagination";
 import {
   Accordion,
@@ -10,6 +15,7 @@ import {
   Button,
   Card,
   CheckboxRow,
+  CoverArt,
   FormGrid,
   FormSection,
   Icon,
@@ -20,6 +26,7 @@ import {
   SimpleSelect,
   Stack,
   StatusMessage,
+  TagInput,
   Text,
   TextArea,
   TextInput,
@@ -31,6 +38,28 @@ export type GreetingCastOption = {
   greetings: string[];
 };
 
+export type ScenarioGreetingOption = {
+  scenario: ScenarioCard;
+  greetings: string[];
+};
+
+type ResolvedGreetingSource =
+  | {
+      kind: "scenario";
+      key: string;
+      label: string;
+      macroCharName: string;
+      greetings: string[];
+    }
+  | {
+      kind: "character";
+      key: string;
+      legacyId: string;
+      label: string;
+      macroCharName: string;
+      greetings: string[];
+    };
+
 export type SettingStepPanelProps = {
   lorebookLibrary: LorebookSummary[];
   selectedLorebookIds: string[];
@@ -38,6 +67,9 @@ export type SettingStepPanelProps = {
   onOpenLorebookManager?: () => void;
   showLorebooks?: boolean;
   onChangeShowLorebooks?: (open: boolean) => void;
+  selectedScenario?: ScenarioCard | null;
+  onChangeScenarioStep?: () => void;
+  taxonomyConfig?: TagTaxonomyConfig | null;
   cardSettings: Array<{ title: string; scenario: string }>;
   setupForm: SetupFormState;
   onSetupFormChange: (updater: (f: SetupFormState) => SetupFormState) => void;
@@ -50,7 +82,10 @@ export type SettingStepPanelProps = {
   genError: string | null;
   onGenerate: () => void;
   onStartBlank: () => void;
+  scenarioGreetingOption?: ScenarioGreetingOption | null;
   greetingCastOptions?: GreetingCastOption[];
+  selectedGreetingSourceKey?: string;
+  onSelectGreetingSourceKey?: (key: string) => void;
   selectedGreetingCastId?: string;
   onSelectGreetingCastId?: (id: string) => void;
   selectedGreetingIndex?: number;
@@ -65,6 +100,9 @@ export function SettingStepPanel({
   onOpenLorebookManager,
   showLorebooks,
   onChangeShowLorebooks,
+  selectedScenario = null,
+  onChangeScenarioStep,
+  taxonomyConfig = null,
   cardSettings,
   setupForm,
   onSetupFormChange,
@@ -77,7 +115,10 @@ export function SettingStepPanel({
   genError,
   onGenerate,
   onStartBlank,
+  scenarioGreetingOption = null,
   greetingCastOptions = [],
+  selectedGreetingSourceKey = "",
+  onSelectGreetingSourceKey,
   selectedGreetingCastId = "",
   onSelectGreetingCastId,
   selectedGreetingIndex = 0,
@@ -86,39 +127,72 @@ export function SettingStepPanel({
 }: SettingStepPanelProps) {
   const [lorebookSearch, setLorebookSearch] = useState("");
 
-  const usableGreetingCastOptions = useMemo(
-    () => greetingCastOptions.filter((opt) => opt.greetings.length > 0),
-    [greetingCastOptions],
+  const usableGreetingSources = useMemo<ResolvedGreetingSource[]>(() => {
+    const sources: ResolvedGreetingSource[] = [];
+    if (scenarioGreetingOption && scenarioGreetingOption.greetings.length > 0) {
+      sources.push({
+        kind: "scenario",
+        key: `scenario:${scenarioGreetingOption.scenario.id}`,
+        label: `Scenario: ${scenarioGreetingOption.scenario.name} (${scenarioGreetingOption.greetings.length})`,
+        macroCharName: scenarioGreetingOption.scenario.name,
+        greetings: scenarioGreetingOption.greetings,
+      });
+    }
+    for (const opt of greetingCastOptions) {
+      if (opt.greetings.length > 0) {
+        sources.push({
+          kind: "character",
+          key: `character:${opt.template.id}`,
+          legacyId: opt.template.id,
+          label: `${displayTitle(opt.template)} (${opt.greetings.length})`,
+          macroCharName: opt.template.name,
+          greetings: opt.greetings,
+        });
+      }
+    }
+    return sources;
+  }, [scenarioGreetingOption, greetingCastOptions]);
+
+  const hasScenarioGreeting = usableGreetingSources.some(
+    (s) => s.kind === "scenario",
   );
 
-  const activeGreetingOption = useMemo(() => {
-    if (usableGreetingCastOptions.length === 0) return null;
-    return (
-      usableGreetingCastOptions.find(
-        (opt) => opt.template.id === selectedGreetingCastId,
-      ) ?? usableGreetingCastOptions[0]
-    );
-  }, [usableGreetingCastOptions, selectedGreetingCastId]);
+  const activeGreetingSource = useMemo(() => {
+    if (usableGreetingSources.length === 0) return null;
+    if (selectedGreetingSourceKey) {
+      const byKey = usableGreetingSources.find(
+        (s) => s.key === selectedGreetingSourceKey,
+      );
+      if (byKey) return byKey;
+    }
+    if (selectedGreetingCastId) {
+      const byLegacyId = usableGreetingSources.find(
+        (s) => s.kind === "character" && s.legacyId === selectedGreetingCastId,
+      );
+      if (byLegacyId) return byLegacyId;
+    }
+    return usableGreetingSources[0];
+  }, [usableGreetingSources, selectedGreetingSourceKey, selectedGreetingCastId]);
 
-  const effectiveGreetingIndex = activeGreetingOption
+  const effectiveGreetingIndex = activeGreetingSource
     ? clampGreetingIndex(
         selectedGreetingIndex,
-        activeGreetingOption.greetings.length,
+        activeGreetingSource.greetings.length,
       )
     : 0;
 
-  const greetingCastSelectOptions = useMemo(
+  const greetingSourceSelectOptions = useMemo(
     () =>
-      usableGreetingCastOptions.map((opt) => ({
-        value: opt.template.id,
-        label: `${displayTitle(opt.template)} (${opt.greetings.length})`,
+      usableGreetingSources.map((src) => ({
+        value: src.key,
+        label: src.label,
       })),
-    [usableGreetingCastOptions],
+    [usableGreetingSources],
   );
 
   const greetingIndexSelectOptions = useMemo(() => {
-    if (!activeGreetingOption) return [];
-    return activeGreetingOption.greetings.map((greeting, idx) => {
+    if (!activeGreetingSource) return [];
+    return activeGreetingSource.greetings.map((greeting, idx) => {
       const prefix = idx === 0 ? "Greeting 1" : `Alternate ${idx + 1}`;
       const normalized = greeting.replace(/\s+/g, " ").trim();
       const chars = Array.from(normalized);
@@ -131,20 +205,20 @@ export function SettingStepPanel({
         label: `${prefix}${snippet}`,
       };
     });
-  }, [activeGreetingOption]);
+  }, [activeGreetingSource]);
 
   const activeGreetingPreview = useMemo(() => {
-    if (!activeGreetingOption) return "";
+    if (!activeGreetingSource) return "";
     const raw =
-      activeGreetingOption.greetings[effectiveGreetingIndex] ??
-      activeGreetingOption.greetings[0] ??
+      activeGreetingSource.greetings[effectiveGreetingIndex] ??
+      activeGreetingSource.greetings[0] ??
       "";
     return expandMacros(
       raw,
-      activeGreetingOption.template.name,
+      activeGreetingSource.macroCharName,
       selectedPersonaName,
     );
-  }, [activeGreetingOption, effectiveGreetingIndex, selectedPersonaName]);
+  }, [activeGreetingSource, effectiveGreetingIndex, selectedPersonaName]);
 
   const selectedLorebooks = useMemo(
     () => lorebookLibrary.filter((lb) => selectedLorebookIds.includes(lb.id)),
@@ -376,9 +450,69 @@ export function SettingStepPanel({
       <FormSection
         icon="Sparkles"
         title="World Setting & Opening Scene"
-        description="Name your playthrough, describe the initial premise, and configure opening generation options."
+        description="Name your playthrough, add an optional Local Story Hook, and configure opening generation options."
       >
         <Stack direction="column" align="stretch" gap="sm" fullWidth>
+          {selectedScenario ? (
+            <Card variant="panel" padding="sm" fullWidth>
+              <Stack
+                direction="row"
+                align="center"
+                justify="between"
+                gap="sm"
+                fullWidth
+              >
+                <Stack direction="row" align="center" gap="sm" className="min-w-0 flex-1">
+                  <CoverArt
+                    cover={
+                      selectedScenario.customPortrait ||
+                      selectedScenario.avatarUpdatedAt
+                        ? {
+                            source: "scenario",
+                            scenario: {
+                              id: selectedScenario.id,
+                              name: selectedScenario.name,
+                              avatarUpdatedAt: selectedScenario.avatarUpdatedAt,
+                            },
+                          }
+                        : null
+                    }
+                    size="thumb"
+                  />
+                  <Stack direction="column" align="stretch" gap="2xs" className="min-w-0 flex-1">
+                    <Stack direction="row" align="center" gap="xs" wrap>
+                      <Text size="sm" weight="semibold" truncate>
+                        {selectedScenario.name}
+                      </Text>
+                      <Badge variant="accent" size="xs" pill>
+                        Live-linked Scenario
+                      </Badge>
+                    </Stack>
+                    {selectedScenario.summary?.trim() ? (
+                      <Text size="xs" tone="secondary" lineClamp={2}>
+                        {selectedScenario.summary}
+                      </Text>
+                    ) : (
+                      <Text size="xs" tone="muted">
+                        Library edits to this Scenario Card update the playthrough automatically.
+                      </Text>
+                    )}
+                  </Stack>
+                </Stack>
+                {onChangeScenarioStep ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={onChangeScenarioStep}
+                    className="shrink-0"
+                  >
+                    Change
+                  </Button>
+                ) : null}
+              </Stack>
+            </Card>
+          ) : null}
+
           <TextInput
             label="Playthrough Name"
             value={setupForm.name}
@@ -388,12 +522,22 @@ export function SettingStepPanel({
                 name: e.target.value,
               }))
             }
-            placeholder="e.g. Dragon's Rest"
+            placeholder={
+              selectedScenario ? selectedScenario.name : "e.g. Dragon's Rest"
+            }
           />
 
           <TextArea
-            label="World Setting & Starting Scenario"
-            helperText="Describe the world, tone, genre, factions, and initial situation. The AI uses this to craft your scenario."
+            label={
+              selectedScenario
+                ? "Local Story Hook (Optional)"
+                : "Local Story Hook / World Setting"
+            }
+            helperText={
+              selectedScenario
+                ? "Optional per-playthrough premise, starting twist, or local details appended alongside the linked Scenario Card."
+                : "Describe the world, tone, genre, factions, and initial situation. The AI uses this to craft your scenario."
+            }
             value={setupForm.setting}
             onChange={(e) =>
               onSetupFormChange((f) => ({
@@ -404,13 +548,32 @@ export function SettingStepPanel({
             rows={4}
             autoGrow
             autoGrowMax={240}
-            placeholder="Describe the world, tone, genre, factions, and initial situation. Include starting location or goals..."
+            placeholder={
+              selectedScenario
+                ? "Optional starting hook, local twist, or opening situation for this run…"
+                : "Describe the world, tone, genre, factions, and initial situation. Include starting location or goals..."
+            }
+          />
+
+          <TagInput
+            label="Playthrough Tags"
+            taxonomy="playthrough"
+            userConfig={taxonomyConfig}
+            value={setupForm.tags ?? []}
+            onChange={(tags) =>
+              onSetupFormChange((f) => ({
+                ...f,
+                tags,
+              }))
+            }
+            placeholder="Add tags (comma or Enter)…"
+            sortOnChange
           />
 
           {cardSettings.length > 0 ? (
             <SimpleSelect
               label="Use Existing Card Scenario"
-              helperText="Optionally populate the world setting from an imported character card's scenario."
+              helperText="Optionally populate the local story hook from an imported character card's scenario."
               value=""
               placeholder="Choose a card scenario…"
               fullWidth
@@ -434,7 +597,7 @@ export function SettingStepPanel({
             />
           ) : null}
 
-          {activeGreetingOption ? (
+          {activeGreetingSource ? (
             <Card variant="panel" padding="sm" fullWidth>
               <Stack direction="column" align="stretch" gap="xs" fullWidth>
                 <Stack
@@ -452,33 +615,46 @@ export function SettingStepPanel({
                     </Text>
                   </Stack>
                   <Badge variant="accent" size="xs" pill>
-                    {activeGreetingOption.greetings.length}{" "}
-                    {activeGreetingOption.greetings.length === 1
+                    {activeGreetingSource.greetings.length}{" "}
+                    {activeGreetingSource.greetings.length === 1
                       ? "greeting"
                       : "greetings"}
                   </Badge>
                 </Stack>
                 <Text size="xs" tone="secondary">
-                  Skip AI opening generation and start turn 0 directly with a
-                  cast card&apos;s greeting.
-                  {activeGreetingOption.greetings.length > 1
+                  {activeGreetingSource.kind === "scenario"
+                    ? "Skip AI opening generation and start turn 0 directly with this scenario card's greeting."
+                    : "Skip AI opening generation and start turn 0 directly with a cast card's greeting."}
+                  {activeGreetingSource.greetings.length > 1
                     ? " All alternate greetings will be available as turn-0 swipes."
                     : ""}
                 </Text>
 
                 <FormGrid
-                  cols={usableGreetingCastOptions.length > 1 ? 2 : 1}
+                  cols={usableGreetingSources.length > 1 ? 2 : 1}
                   gap="sm"
                 >
-                  {usableGreetingCastOptions.length > 1 ? (
+                  {usableGreetingSources.length > 1 ? (
                     <SimpleSelect
-                      label="Greeting Character"
+                      label={
+                        hasScenarioGreeting
+                          ? "Greeting Source"
+                          : "Greeting Character"
+                      }
                       size="sm"
                       variant="filled"
                       fullWidth
-                      value={activeGreetingOption.template.id}
-                      options={greetingCastSelectOptions}
-                      onChange={(id) => onSelectGreetingCastId?.(id)}
+                      value={activeGreetingSource.key}
+                      options={greetingSourceSelectOptions}
+                      onChange={(key) => {
+                        onSelectGreetingSourceKey?.(key);
+                        const chosen = usableGreetingSources.find(
+                          (s) => s.key === key,
+                        );
+                        if (chosen?.kind === "character") {
+                          onSelectGreetingCastId?.(chosen.legacyId);
+                        }
+                      }}
                     />
                   ) : null}
 
@@ -655,7 +831,7 @@ export function SettingStepPanel({
           <FormGrid cols={2} gap="md">
             <SimpleSelect
               label="Playthrough Creation"
-              helperText="Writes the world and the opening scene. Later turns follow the active connection."
+              helperText="Writes the world and the opening scene. Later turns follow the playthrough's pinned text provider, or the active connection when set to Follow Global."
               size="sm"
               variant="filled"
               fullWidth

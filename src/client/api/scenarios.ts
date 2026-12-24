@@ -2,7 +2,220 @@ import type {
   BrainstormProposal,
   BrainstormSession,
 } from "../../engine/brainstorm";
-import { ApiError, request } from "./client";
+import type { ScenarioCard } from "../../schemas";
+import {
+  downloadBlob,
+  parseContentDispositionFilename,
+  sanitizeFilenameSlug,
+} from "../utils/download";
+import { ApiError, parseApiErrorMessage, request } from "./client";
+import { notifyLorebooksUpdated } from "./lorebooks";
+
+const scenariosUpdatedListeners = new Set<() => void>();
+
+export function onScenariosUpdated(listener: () => void): () => void {
+  scenariosUpdatedListeners.add(listener);
+  return () => {
+    scenariosUpdatedListeners.delete(listener);
+  };
+}
+
+export function notifyScenariosUpdated() {
+  for (const listener of scenariosUpdatedListeners) {
+    try {
+      listener();
+    } catch {
+      /* isolate observer errors from API callers */
+    }
+  }
+}
+
+export type ScenarioCardUpdate = Partial<
+  Pick<
+    ScenarioCard,
+    | "name"
+    | "summary"
+    | "content"
+    | "tags"
+    | "creator"
+    | "creatorNotes"
+    | "cardVersion"
+    | "firstMes"
+    | "alternateGreetings"
+    | "linkedLorebookIds"
+    | "ccv2Content"
+    | "ccv2Scenario"
+    | "ccv2Personality"
+    | "ccv2MesExample"
+    | "ccv2CreatorNotes"
+    | "ccv2Tags"
+  >
+>;
+
+export type ScenarioCreateInput = ScenarioCardUpdate & {
+  name: string;
+};
+
+export type ImportedScenarioLorebookSummary = {
+  id: string;
+  name: string;
+  entryCount: number;
+};
+
+export type ImportScenarioResult = {
+  record: ScenarioCard;
+  created: boolean;
+  importedLorebook?: ImportedScenarioLorebookSummary;
+};
+
+export type ScenarioExportFormat =
+  | "webp"
+  | "png"
+  | "json"
+  | "ccv2-png"
+  | "ccv2-json";
+
+export type ScenarioExportOptions = {
+  format?: ScenarioExportFormat;
+  includeLorebooks?: boolean;
+};
+
+export function fetchScenarios(): Promise<ScenarioCard[]> {
+  return request<ScenarioCard[]>("/api/scenarios");
+}
+
+export function fetchScenario(id: string): Promise<ScenarioCard> {
+  return request<ScenarioCard>(`/api/scenarios/${encodeURIComponent(id)}`);
+}
+
+export async function createScenario(
+  input: ScenarioCreateInput,
+): Promise<ScenarioCard> {
+  const res = await request<ScenarioCard>("/api/scenarios", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  notifyScenariosUpdated();
+  return res;
+}
+
+export async function updateScenario(
+  id: string,
+  updates: ScenarioCardUpdate,
+): Promise<ScenarioCard> {
+  const res = await request<ScenarioCard>(
+    `/api/scenarios/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(updates),
+    },
+  );
+  notifyScenariosUpdated();
+  return res;
+}
+
+export async function deleteScenario(id: string): Promise<void> {
+  await request<void>(`/api/scenarios/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  notifyScenariosUpdated();
+}
+
+export async function duplicateScenario(id: string): Promise<ScenarioCard> {
+  const res = await request<ScenarioCard>(
+    `/api/scenarios/${encodeURIComponent(id)}/duplicate`,
+    {
+      method: "POST",
+    },
+  );
+  notifyScenariosUpdated();
+  return res;
+}
+
+export async function importScenario(
+  fileName: string,
+  dataBase64: string,
+): Promise<ImportScenarioResult> {
+  const res = await request<ImportScenarioResult>("/api/scenarios/import", {
+    method: "POST",
+    body: JSON.stringify({ fileName, dataBase64 }),
+  });
+  notifyScenariosUpdated();
+  if (res.importedLorebook) {
+    notifyLorebooksUpdated();
+  }
+  return res;
+}
+
+export async function exportScenario(
+  id: string,
+  name: string,
+  options: ScenarioExportOptions = {},
+): Promise<ScenarioExportFormat> {
+  const format: ScenarioExportFormat = options.format ?? "webp";
+  const query = new URLSearchParams();
+  query.set("format", format);
+  if (options.includeLorebooks !== undefined) {
+    query.set("includeLorebooks", options.includeLorebooks ? "true" : "false");
+  }
+
+  const res = await fetch(
+    `/api/scenarios/${encodeURIComponent(id)}/export?${query.toString()}`,
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      parseApiErrorMessage(text, res.status, "Failed to export scenario card."),
+    );
+  }
+
+  const actualFormat = (res.headers.get("X-Export-Format") ||
+    format) as ScenarioExportFormat;
+  const fallbackSlug = sanitizeFilenameSlug(name, "scenario");
+  const fallbackExt =
+    actualFormat === "ccv2-png"
+      ? "ccv2.png"
+      : actualFormat === "ccv2-json"
+        ? "ccv2.json"
+        : `scenario.${actualFormat}`;
+  const filename = parseContentDispositionFilename(
+    res.headers.get("Content-Disposition"),
+    `${fallbackSlug}.${fallbackExt}`,
+  );
+
+  const blob = await res.blob();
+  downloadBlob(blob, filename);
+  return actualFormat;
+}
+
+export async function uploadScenarioCover(
+  id: string,
+  dataBase64: string,
+  fileName?: string,
+): Promise<{ record: ScenarioCard }> {
+  const res = await request<{ record: ScenarioCard }>(
+    `/api/scenarios/${encodeURIComponent(id)}/cover`,
+    {
+      method: "POST",
+      body: JSON.stringify({ dataBase64, ...(fileName ? { fileName } : {}) }),
+    },
+  );
+  notifyScenariosUpdated();
+  return res;
+}
+
+export async function deleteScenarioCover(
+  id: string,
+): Promise<{ record: ScenarioCard }> {
+  const res = await request<{ record: ScenarioCard }>(
+    `/api/scenarios/${encodeURIComponent(id)}/cover`,
+    {
+      method: "DELETE",
+    },
+  );
+  notifyScenariosUpdated();
+  return res;
+}
 
 /**
  * Build the URL for a Scenario Card's cover image (`GET /api/scenarios/:id/cover`).
